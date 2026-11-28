@@ -31,6 +31,8 @@ if ! root=$(kit_root 2>/dev/null); then
     kit_result fail 'doctor cannot find the project: kit-lib.mjs did not load (its error is above); run scripts/agents/kit update to repair the kit' || :
   elif (( node_status == 3 )); then
     kit_result fail "doctor cannot find the project without Node >=24: $kit_node_skipped" || :
+  elif (( node_status == 4 )); then
+    kit_result fail "doctor cannot find the project without Node >=24: $kit_node_unstarted" || :
   else
     kit_result fail 'doctor cannot find the project without Node >=24 (system, npx cache or nvm); install Node 24 (nvm) or fix PATH' || :
   fi
@@ -178,6 +180,8 @@ if (( node_status == 0 )); then
   pass node "$(kit_node_version "$node")"
 elif (( node_status == 3 )); then
   fail node 'Node >=24 not found' "$kit_node_skipped"
+elif (( node_status == 4 )); then
+  fail node 'Node >=24 not found' "$kit_node_unstarted"
 else
   fail node 'Node >=24 not found' 'install Node 24 (nvm) or fix PATH'
 fi

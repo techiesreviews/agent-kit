@@ -61,14 +61,15 @@ if [[ $mode == install-timer ]]; then
   fi
   source_units=$(dirname -- "${BASH_SOURCE[0]}")/../systemd
   # The front door needs Node 24 or newer: the service's PATH starts with the PATH folder that leads to the one the
-  # front door found (KIT_NODE, or found here when this runs on its own; kit_node_folder), which a user service's own
-  # PATH may not reach, and not the Node's real folder, which can be named after one version an upgrade removes.
+  # front door found (KIT_NODE, or found here when this runs on its own; kit_node_folder), a shim's folder such as
+  # ~/.volta/bin included, since the service starts outside every project, which a user service's own PATH may not
+  # reach, and not the Node's real folder, which can be named after one version an upgrade removes.
   node=${KIT_NODE:-}
   if [[ -z $node ]] && ! node=$(kit_node_find); then
     kit_node_missing
     exit 2
   fi
-  path=$(kit_node_folder "$node"):/usr/local/bin:/usr/bin:/bin
+  path=$(kit_node_folder "$node" probe):/usr/local/bin:/usr/bin:/bin
   # Quoted unit values cannot hold a quote, a backslash or a control character, and a placeholder's name would
   # be filled in again by the next one.
   for value in "$data" "$repo" "$path"; do
