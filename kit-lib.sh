@@ -158,7 +158,7 @@ kit_node_places() {
 # (one found on PATH could be a build's too), and the walk goes on through it; a `..` climbs from where the walk has
 # got to. A relative path, more than 40 links, a part that is not there, a missing readlink, or an end that is not an
 # executable file counts as inside. What it prints holds no `..` and no link, except the last link named node when
-# the walk ends at a program with another name (a launcher such as volta-shim), whose folder the walk checked; so a
+# the walk ends at Volta's volta-shim or snap, whose folder the walk checked; so a
 # caller that runs only that path runs the program this walk checked, whatever a link it passed is changed to later
 # (README, "Programs by name"; TOOLS-412). It starts no program but readlink and leaves the current folder alone.
 kit_node_real() {
@@ -193,9 +193,11 @@ kit_node_real() {
       return 1
     fi
   done
-  # A launcher reached by a link named node (Volta's volta-shim, a mise shim, /snap/bin/node) picks what to run by the
-  # name it was started as, so it keeps that link: the last one named node, which sits in a folder this walk checked.
-  [[ ${at##*/} == node || -z $named ]] || at=$named
+  # Volta's volta-shim and snap (/snap/bin/node) pick what to run by the name they were started as, so they keep that
+  # link: the last one named node, which sits in a folder this walk checked. They start only a Node installed outside
+  # the project. Any other program a link named node ends at runs under its own name: Debian's nodejs works so, and a
+  # mise shim's mise then never runs a program named in the project's files (`node path:<worktree>/...`).
+  [[ -z $named || ${at##*/} == node ]] || case ${at##*/} in volta-shim | snap) at=$named ;; esac
   [[ -n $at && -f $at && -x $at ]] || return 1
   printf '%s\n' "$at"
 }
@@ -216,10 +218,10 @@ kit_node_trusted() {
 # the worktree or its Git folder (kit_node_places: a worktree's node_modules/.bin, a direnv bin there, a link there,
 # even one that leads outside, or a link leading there) is dropped, so a build cannot plant the Node the kit runs, even
 # when an older Node comes first and every later one is asked for its version. Only the path that check gives (the
-# real path; a launcher keeps its last link named node, in a checked folder: kit_node_real) is asked for its version
-# and printed, never the path as PATH named it, so a link changed after the check cannot change which program runs.
-# A launcher's own choice of Node, which Volta or mise make from the project's files, is trusted, as the Git folder's
-# files are in kit_node_places. With no Node found, the status is 3 when such a node was dropped (kit_node_none says
+# real path; Volta's and snap's launchers keep their last link named node, in a checked folder: kit_node_real) is asked
+# for its version and printed, never the path as PATH named it, so a link changed after the check cannot change which
+# program runs. A shim that is itself a script named node (asdf, nodenv) is a file like any other: what it then starts
+# from the project's files is out of this check's sight (a known limit; TOOLS-412). With no Node found, the status is 3 when such a node was dropped (kit_node_none says
 # so), else 1.
 # When KIT_NODE_PIN is set (by a guarded kit pr to its own trusted Node), only that path is checked, the same way, so
 # later PATH entries are never executed.

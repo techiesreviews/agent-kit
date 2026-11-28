@@ -813,8 +813,8 @@ test("the Node lookup puts the PATH folder it checked first on PATH, never the r
   assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', alone).stdout, `${dirname(real)}:${alone.PATH}\n`);
 });
 
-// A launcher picks what to run by the name it was started as: Volta's node links to volta-shim, a mise shim to mise,
-// /snap/bin/node to snap. The lookup keeps the last link named node, in a folder it checked, so the launcher still
+// A launcher picks what to run by the name it was started as: Volta's node links to volta-shim, /snap/bin/node to
+// snap. The lookup keeps the last link named node, in a folder it checked, so the launcher still
 // starts as node (TOOLS-412 review).
 test("the Node lookup starts a launcher reached by a link named node under that name", (t) => {
   const directory = join(temp(t), "a b");
@@ -839,14 +839,51 @@ test("the Node lookup starts a launcher reached by a link named node under that 
     assert.equal(found.stdout, `${join(bin, "node")}\n`);
     assert.equal(nodeFound(pathEnv), join(bin, "node"));
     assert.equal(nodeEnv(pathEnv).PATH, `${folder}:${pathEnv.PATH}`);
+    assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
+    // A nested kit call reuses the launcher it found without starting it again.
+    const reused = bash('kit_node; : > "$MARKER"; kit_node_find', { ...pathEnv, MARKER: marker });
+    assert.equal(reused.status, 0, reused.stderr);
+    assert.equal(reused.stdout, `${join(bin, "node")}\n`);
+    assert.equal(readFileSync(marker, "utf8"), "", "the reused launcher was not started again");
   }
-  assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
-  // A nested kit call reuses the launcher it found without starting it again.
-  const reuseEnv = { ...env, PATH: `${dirname(old)}:${bin}:${env.PATH}`, MARKER: marker };
-  const reused = bash('kit_node; : > "$MARKER"; kit_node_find', reuseEnv);
-  assert.equal(reused.status, 0, reused.stderr);
-  assert.equal(reused.stdout, `${join(bin, "node")}\n`);
-  assert.equal(readFileSync(marker, "utf8"), "", "the reused launcher was not started again");
+});
+
+// A mise shim (shims/node -> mise) started as node runs what the project's .tool-versions names, even a program in the
+// worktree (`node path:<worktree>/x`). Only Volta's and snap's launchers keep the link named node; any other end runs
+// under its own name, as Debian's node -> nodejs does, so the worktree program never runs (TOOLS-412 adversarial review).
+test("the Node lookup never starts a mise shim as node, so a project file cannot pick the program it runs", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const worktree = join(directory, "worktree");
+  const initialized = spawnSync("git", ["init", "-q", worktree], { encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const marker = join(directory, "planted-ran");
+  const planted = join(worktree, "x/bin/node");
+  mkdirSync(dirname(planted), { recursive: true });
+  writeFileSync(planted, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\necho v24.9.0\n`);
+  chmodSync(planted, 0o755);
+  writeFileSync(join(worktree, ".tool-versions"), `node path:${join(worktree, "x")}\n`);
+  const mise = join(directory, "mise/bin/mise");
+  mkdirSync(dirname(mise), { recursive: true });
+  writeFileSync(mise, '#!/bin/sh\nif [ "${0##*/}" = node ]; then read -r _ dir < .tool-versions; exec "${dir#path:}/bin/node" "$@"; fi\necho 2025.11.0 linux-x64\n');
+  chmodSync(mise, 0o755);
+  const shims = join(directory, "mise/shims");
+  mkdirSync(shims);
+  symlinkSync(mise, join(shims, "node"));
+  const pathEnv = { ...env, PATH: `${shims}:${env.PATH}`, KIT_ROOT: undefined };
+  const found = bash("kit_node_find", pathEnv, worktree);
+  assert.notEqual(found.status, 0, found.stdout);
+  assert.equal(found.stdout, "");
+  assert.equal(existsSync(marker), false, "the program the project's file names never ran");
+  // Debian's /usr/bin/node -> nodejs still works: nodejs runs under its own name.
+  const nodejs = join(directory, "debian/nodejs");
+  fakeNode(nodejs, "v24.2.0");
+  const debian = join(directory, "debian/bin");
+  mkdirSync(debian);
+  symlinkSync(nodejs, join(debian, "node"));
+  const debianEnv = { ...env, PATH: `${debian}:${env.PATH}` };
+  assert.equal(bash("kit_node_find", debianEnv).stdout, `${nodejs}\n`);
+  assert.equal(nodeEnv(debianEnv).PATH, debianEnv.PATH, "the PATH folder that leads to nodejs is already first");
 });
 
 test("Node lookup clears inherited cache in nodeEnv, matches hard links in shell and JS, and skips broken PATH nodes", (t) => {
