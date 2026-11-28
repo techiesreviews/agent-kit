@@ -149,70 +149,95 @@ kit_node_places() {
   done
 }
 
-# Whether the node at $1, a full path, stays outside every place named after it: the PATH folder it sits in, each link
-# on the way to the program and the program's own folder, each taken physically, lie outside them and outside /proc
-# and /dev (whose links lead anywhere). A relative path, or one whose folder cannot be read, counts as inside. It leaves
-# the current folder as it found it, and starts readlink only for a link, by its full path (one found on PATH could be
-# a build's too); without one, a link counts as inside.
-kit_node_outside() {
-  local here=$PWD file=$1 dir target place hops=0 status=1 CDPATH='' readlink=
+# The real path of the node at $1, a full path, when the whole way to it stays outside every place named after it;
+# else it prints nothing and returns 1. The path is walked one part at a time, as the kernel walks it, from the path
+# as given, before anything is tidied: each folder that holds the next part (a folder, a link, a `..` or the program
+# itself) must lie outside every place and outside /proc and /dev (whose links lead anywhere), since a build that can
+# write that folder could swap the part after this check, even a link of its own that leads outside
+# (`<worktree>/tools -> /usr/bin`). A link is swapped for its target as written, read by readlink at its full path
+# (one found on PATH could be a build's too), and the walk goes on through it; a `..` climbs from where the walk has
+# got to. A relative path, more than 40 links, a part that is not there, a missing readlink, or an end that is not an
+# executable file counts as inside. What it prints holds no link and no `..`, so a caller that runs only that path
+# runs the program this walk checked, whatever a link it passed is changed to later (README, "Programs by name";
+# TOOLS-412). It starts no program but readlink and leaves the current folder alone.
+kit_node_real() {
+  local rest=$1 at='' part target place hops=0 readlink=''
   shift
-  [[ $file == /* ]] || return 1
-  while :; do
-    dir=${file%/*}
-    dir=${dir:-/}
-    [[ $dir != /proc && $dir != /proc/* && $dir != /dev && $dir != /dev/* ]] || break
-    cd -P -- "$dir" 2> /dev/null || break
-    dir=$PWD
-    [[ $dir != /proc && $dir != /proc/* && $dir != /dev && $dir != /dev/* ]] || break
+  [[ $rest == /* ]] || return 1
+  while [[ -n $rest ]]; do
+    [[ $at != /proc && $at != /proc/* && $at != /dev && $at != /dev/* ]] || return 1
     for place in "$@"; do
-      [[ $dir == "$place" || $dir == "${place%/}"/* ]] && break 2
+      [[ ${at:-/} != "$place" && ${at:-/} != "${place%/}"/* ]] || return 1
     done
-    file=${dir%/}/${file##*/}
-    if [[ ! -L $file ]]; then status=0; break; fi
-    (( ++hops <= 40 )) || break
-    if [[ -z $readlink ]]; then
-      for readlink in /usr/bin/readlink /bin/readlink /run/current-system/sw/bin/readlink ''; do [[ -x $readlink ]] && break; done
-      [[ -n $readlink ]] || break
+    part=${rest%%/*}
+    if [[ $rest == */* ]]; then rest=${rest#*/}; else rest=''; fi
+    case $part in
+      '' | .) continue ;;
+      ..) at=${at%/*}; continue ;;
+    esac
+    if [[ -L $at/$part ]]; then
+      (( ++hops <= 40 )) || return 1
+      if [[ -z $readlink ]]; then
+        for readlink in /usr/bin/readlink /bin/readlink /run/current-system/sw/bin/readlink ''; do [[ -x $readlink ]] && break; done
+        [[ -n $readlink ]] || return 1
+      fi
+      target=$("$readlink" -- "$at/$part") && [[ -n $target ]] || return 1
+      [[ $target != /* ]] || at=''
+      rest=$target${rest:+/$rest}
+    elif [[ -e $at/$part ]]; then
+      at=$at/$part
+    else
+      return 1
     fi
-    target=$("$readlink" -- "$file") || break
-    [[ $target == /* ]] || target=${dir%/}/$target
-    file=$target
   done
-  cd -- "$here" 2> /dev/null || :
-  return "$status"
+  [[ -n $at && -f $at && -x $at ]] || return 1
+  printf '%s\n' "$at"
+}
+
+# The real path of the node at $1 (kit_node_real, with the places after it), checked again from that real path, which
+# must come back the same: the one path the lookup runs and returns.
+kit_node_trusted() {
+  local real again
+  real=$(kit_node_real "$@") || return 1
+  shift
+  again=$(kit_node_real "$real" "$@") && [[ $again == "$real" ]] || return 1
+  printf '%s\n' "$real"
 }
 
 # The first Node on PATH when it is >=24; else the newest Node >=24 later on PATH (an older Node can come first, as
 # Homebrew's does on a Mac where CI installs Node 24, TOOLS-412); else the newest in the npx or nvm caches. A good first
-# Node stops the search. A node in the worktree or its Git folder (kit_node_places: a worktree's node_modules/.bin, a
-# direnv bin there, a link leading there) is dropped before it runs, so a build cannot plant the Node the kit runs, even
-# when an older Node comes first and every later one is asked for its version; with no Node found, the status is 3 when
-# such a node was dropped (kit_node_none says so), else 1. When KIT_NODE_PIN is set (by a guarded kit pr to its own
-# trusted Node), only that path is checked so later PATH entries are never executed.
-# When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, that already-verified Node
-# is reused without spawning node --version again so nested kit calls stay fast (an in-place Node swap
-# or a newer Node added to an already-listed PATH folder waits until the variables change).
+# Node stops the search. Each node is checked once, by kit_node_trusted, before it runs: one whose way passes through
+# the worktree or its Git folder (kit_node_places: a worktree's node_modules/.bin, a direnv bin there, a link there,
+# even one that leads outside, or a link leading there) is dropped, so a build cannot plant the Node the kit runs, even
+# when an older Node comes first and every later one is asked for its version. Only the real path that check gives is
+# asked for its version and printed, never the path as PATH named it, so a link changed after the check cannot change
+# which program runs. With no Node found, the status is 3 when such a node was dropped (kit_node_none says so), else 1.
+# When KIT_NODE_PIN is set (by a guarded kit pr to its own trusted Node), only that path is checked, the same way, so
+# later PATH entries are never executed.
+# When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, and KIT_NODE is a real path that passes the
+# same check, that already-verified Node is reused without spawning node --version again so nested kit calls stay fast
+# (an in-place Node swap or a newer Node added to an already-listed PATH folder waits until the variables change).
 kit_node_find() (
   local candidate version root best='' major=0 minor=0 patch=0
-  local next_major next_minor next_patch tier dir prev none=1
+  local next_major next_minor next_patch tier real prev none=1
   local -a tried=() places=()
+  kit_node_places
   if [[ -n ${KIT_NODE_PIN:-} ]]; then
     candidate=$KIT_NODE_PIN
     [[ $candidate == [A-Za-z]:\\* ]] && candidate=${candidate//\\//}
-    [[ ( $candidate == /* || $candidate == [A-Za-z]:/* ) && -f $candidate && -x $candidate ]] || return 1
-    version=$(kit_node_version "$candidate") || return 1
+    # Git Bash names drive C: as /c.
+    if [[ $candidate == [A-Za-z]:/* ]]; then real=${candidate:0:1}; candidate=/${real,,}${candidate:2}; fi
+    [[ $candidate == /* && -f $candidate && -x $candidate ]] || return 1
+    real=$(kit_node_trusted "$candidate" ${places[@]+"${places[@]}"}) || return 3
+    version=$(kit_node_version "$real") || return 1
     [[ $version =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] && (( 10#${BASH_REMATCH[1]} >= 24 )) || return 1
-    dir=${candidate%/*}
-    dir=$(cd -- "${dir:-/}" && pwd -P) || return 1
-    printf '%s/%s\n' "${dir%/}" "${candidate##*/}"
+    printf '%s\n' "$real"
     return 0
   fi
-  kit_node_places
   if [[ -n ${KIT_NODE:-} && -n ${KIT_NODE_FOUND_FOR:-} &&
-    $KIT_NODE_FOUND_FOR == "${KIT_NODE}"$'\x1f'"${PATH-}"$'\x1f'"${CLAUDE_NODE_SEARCH_ROOT:-${HOME:-}}" &&
-    -f $KIT_NODE && -x $KIT_NODE ]] && kit_node_outside "$KIT_NODE" ${places[@]+"${places[@]}"}; then
-    printf '%s\n' "$KIT_NODE"
+    $KIT_NODE_FOUND_FOR == "${KIT_NODE}"$'\x1f'"${PATH-}"$'\x1f'"${CLAUDE_NODE_SEARCH_ROOT:-${HOME:-}}" ]] &&
+    real=$(kit_node_trusted "$KIT_NODE" ${places[@]+"${places[@]}"}) && [[ $real == "$KIT_NODE" ]]; then
+    printf '%s\n' "$real"
     return 0
   fi
   shopt -s nullglob
@@ -225,22 +250,23 @@ kit_node_find() (
       [[ -f $candidate && -x $candidate ]] || continue
       # Only the first PATH Node has run so far and it is >=24: keep it.
       [[ $tier == path && -n $best && ${#tried[@]} == 1 ]] && break
-      # A node in the worktree or its Git folder never runs, not even for its version.
-      kit_node_outside "$candidate" ${places[@]+"${places[@]}"} || { none=3; continue; }
-      for prev in ${tried[@]+"${tried[@]}"}; do [[ $candidate -ef $prev ]] && continue 2; done
-      tried+=("$candidate")
-      version=$(kit_node_version "$candidate") || continue
+      # A node reached through the worktree or its Git folder never runs, not even for its version; from here on only
+      # its real path is used.
+      real=$(kit_node_trusted "$candidate" ${places[@]+"${places[@]}"}) || { none=3; continue; }
+      for prev in ${tried[@]+"${tried[@]}"}; do [[ $real -ef $prev ]] && continue 2; done
+      tried+=("$real")
+      version=$(kit_node_version "$real") || continue
       [[ $version =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
       next_major=$((10#${BASH_REMATCH[1]})) next_minor=$((10#${BASH_REMATCH[2]})) next_patch=$((10#${BASH_REMATCH[3]}))
       if (( next_major >= 24 && (next_major > major || (next_major == major && next_minor > minor) || (next_major == major && next_minor == minor && next_patch > patch)) )); then
-        best=$candidate major=$next_major minor=$next_minor patch=$next_patch
+        best=$real major=$next_major minor=$next_minor patch=$next_patch
       fi
     done < <(
       if [[ $tier == path ]]; then type -aP node
       else printf '%s\n' "$root"/.npm/_npx/*/node_modules/node/bin/node "$root"/.nvm/versions/node/*/bin/node; fi
     )
     if [[ -n $best ]]; then
-      printf '%s/%s\n' "$(cd -- "${best%/*}" && pwd -P)" "${best##*/}"
+      printf '%s\n' "$best"
       return 0
     fi
   done
@@ -257,6 +283,26 @@ kit_node_none() {
   [[ $1 != 3 ]] || printf 'kit: %s\n' "$kit_node_skipped" >&2
 }
 
+# The folder kit_node puts first on PATH for programs that ask for `node` by name: the first PATH folder whose node
+# passes kit_node_trusted to a real path that is the same file as $1 (the Node kit_node_find gave), else $1's own folder. Putting
+# the real folder first instead would also put whatever else it holds (an npm-installed opencode or claude) ahead of
+# the person's own PATH. A PATH folder reached through the worktree or its Git folder never counts. The kit itself
+# runs only KIT_NODE, the real path.
+kit_node_folder() (
+  local node=$1 entry real
+  local -a places=() entries=()
+  kit_node_places
+  IFS=: read -r -a entries <<< "${PATH-}"
+  for entry in ${entries[@]+"${entries[@]}"}; do
+    [[ $entry == /* && -f $entry/node && -x $entry/node ]] || continue
+    real=$(kit_node_trusted "$entry/node" ${places[@]+"${places[@]}"}) && [[ $real -ef $node ]] || continue
+    entry=${entry%/}
+    printf '%s\n' "${entry:-/}"
+    return 0
+  done
+  printf '%s\n' "${node%/*}"
+)
+
 kit_node() {
   local node directory path=${PATH-} first status=0
   node=$(kit_node_find) || status=$?
@@ -266,11 +312,9 @@ kit_node() {
     unset KIT_NODE KIT_NODE_FOUND_FOR
     return 1
   fi
-  directory=${node%/*}
+  directory=$(kit_node_folder "$node")
   first=${path%%:*}
-  if [[ $first != "$directory" && ! ( $first == /* && -f "$first/node" && -x "$first/node" && "$first/node" -ef "$node" ) ]]; then
-    export PATH="$directory${path:+:$path}"
-  fi
+  [[ ${first%/} == "$directory" ]] || export PATH="$directory${path:+:$path}"
   export KIT_NODE=$node
   if [[ -z ${KIT_NODE_PIN:-} ]]; then
     export KIT_NODE_FOUND_FOR="${KIT_NODE}"$'\x1f'"${PATH-}"$'\x1f'"${CLAUDE_NODE_SEARCH_ROOT:-${HOME:-}}"
