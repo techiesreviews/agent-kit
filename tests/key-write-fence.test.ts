@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -9,6 +9,10 @@ import { bwrapWorks, checkLock, keyGuard, openLocalPushTarget, resetBwrapProbe, 
 import { kitEnv } from "./support/kit-env.ts";
 
 const noBwrap = bwrapWorks() === null ? false : "bubblewrap cannot run here";
+
+function isLink(path: string) {
+  try { return lstatSync(path).isSymbolicLink(); } catch { return false; }
+}
 
 function workspace(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "kit-write-fence-"));
@@ -1330,5 +1334,35 @@ test("TOOLS-416: checkLock keeps relative git includes readable and read-only in
   assert.equal(readFileSync(join(git, "identity.conf"), "utf8"), "[user]\n\tname = Included Name\n[include]\n\tpath = more/email.conf\n\tpath = more/nested-secret.conf\n");
   // An include that climbs out of the fresh folder is not linked beside it.
   assert.equal(existsSync(join(config, "..", "outside.conf")), false);
+  lock.close?.();
+});
+
+// A relative include whose way passes through the worktree (a link into it, a folder link there, a link there that
+// leads back outside) is the build's to swap, so it is not linked into the fresh folder; one that stays outside is
+// linked to its real path, checked once, so a link changed later cannot change what git reads (TOOLS-412 round 4).
+test("TOOLS-412: checkLock links no relative git include reached through the worktree, and links the others to their real path", { skip: noBwrap }, t => {
+  const { home, worktree, common, env } = workspace(t);
+  const git = join(home, ".config/git"), dotfiles = join(home, "dotfiles");
+  mkdirSync(git, { recursive: true });
+  mkdirSync(join(worktree, "sub"), { recursive: true });
+  mkdirSync(dotfiles);
+  writeFileSync(join(git, "config"), "[include]\n\tpath = into.conf\n\tpath = folder/x.conf\n\tpath = round.conf\n\tpath = linked.conf\n");
+  writeFileSync(join(worktree, "evil.conf"), "[core]\n\tabbrev = 13\n");
+  symlinkSync(join(worktree, "evil.conf"), join(git, "into.conf"));
+  writeFileSync(join(worktree, "sub/x.conf"), "[core]\n\tabbrev = 14\n");
+  symlinkSync(join(worktree, "sub"), join(git, "folder"));
+  writeFileSync(join(dotfiles, "round.conf"), "[core]\n\tabbrev = 15\n");
+  symlinkSync(join(dotfiles, "round.conf"), join(worktree, "round.conf"));
+  symlinkSync(join(worktree, "round.conf"), join(git, "round.conf"));
+  writeFileSync(join(dotfiles, "linked.conf"), "[user]\n\tname = Linked Name\n");
+  symlinkSync(join(dotfiles, "linked.conf"), join(git, "linked.conf"));
+
+  const lock = checkLock({ worktree, common, env });
+  t.after(() => lock.close?.());
+  const placed = join(lock.env.XDG_CONFIG_HOME, "git");
+  for (const name of ["into.conf", "folder", "folder/x.conf", "round.conf"]) {
+    assert.equal(existsSync(join(placed, name)) || isLink(join(placed, name)), false, `${name} was linked into the fresh folder`);
+  }
+  assert.equal(readlinkSync(join(placed, "linked.conf")), realpathSync(join(dotfiles, "linked.conf")));
   lock.close?.();
 });
