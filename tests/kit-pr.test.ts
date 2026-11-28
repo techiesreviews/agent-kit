@@ -52,6 +52,10 @@ if (tool === "gh" && env.FAKE_GH_SWAP) for (const name of require("node:fs").rea
 if (failPending) { console.error("api unavailable"); process.exit(1); }
 // FAKE_FAIL_BODY: a gh call whose body matches this pattern fails, as a comment GitHub refuses does.
 if (tool === "gh" && env.FAKE_FAIL_BODY && bodyPath && new RegExp(env.FAKE_FAIL_BODY).test(readFileSync(bodyPath, "utf8"))) { console.error("comment refused"); process.exit(1); }
+// GitHub refuses a PR body over 65,536 characters, on a new PR and on a PATCH of an open one alike (TOOLS-497).
+if (tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536) {
+  console.error("GraphQL: Body is too long (maximum is 65536 characters) (" + (args[0] === "api" ? "updatePullRequest" : "createPullRequest") + ")"); process.exit(1);
+}
 if (env.FAKE_FAIL === action) {
   for (let i = 1; i <= 35; i++) console.error("failure line " + i);
   if (env.FAKE_FAIL_TEXT) console.error(env.FAKE_FAIL_TEXT);
@@ -935,6 +939,37 @@ test("a PR body whose Summary would pass GitHub's limit keeps the subjects that 
     assert.match(body, /- npm test: ok/);
     // Every body kit pr sends (the PATCH of the open PR, and the review-loop block after it) stays under the cap.
     for (const call of f.apiCalls().filter(call => call.body)) assert.ok(Buffer.byteLength(call.body!) <= bodyCap);
+  }
+});
+
+test("a release of thousands of commits opens its PR and updates an open one, with the ticket line and Tests kept whole (TOOLS-497)", t => {
+  // The Site Editor's release of 1,658 commits failed at "gh pr create": "Body is too long (maximum is 65536 characters)".
+  // The fake gh refuses such a body as GitHub does, so this run fails wherever the body is not cut.
+  const count = 2000;
+  for (const existing of ["", "1"]) {
+    const f = fixture(t), subject = (n: number) => `fix: change ${n} keeps the editor's saved layout when a page reloads (TOOLS-${n})`;
+    // The commits in one fast-import stream: 2,000 git commit calls would take most of the test's time.
+    const parent = f.git("rev-parse", "HEAD"), stream = Array.from({ length: count }, (_, i) => {
+      const message = `${subject(i + 1)}\n`;
+      return `commit refs/heads/feature/kit-pr\ncommitter Kit test <kit@example.com> ${1_790_000_000 + i} +0000\ndata ${Buffer.byteLength(message)}\n${message}${i ? "" : `from ${parent}\n`}\n`;
+    }).join("");
+    const imported = spawnSync("git", ["fast-import", "--quiet"], { cwd: f.root, env: f.env, input: stream, encoding: "utf8" });
+    assert.equal(imported.status, 0, imported.stderr);
+    const result = f.run(["--base", "main", "--release", "--ticket", "ticket.md", "--no-merge"], { FAKE_EXISTING: existing });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /RESULT: ok opened #73 /);
+    assert.equal(f.ghCalls("create").length, existing ? 0 : 1);
+    const sent = f.calls().filter(call => call.tool === "gh" && call.body);
+    assert.ok(sent.length > 0);
+    for (const call of sent) assert.ok(call.body!.length <= 65536 && Buffer.byteLength(call.body!) <= bodyCap, `body is ${call.body!.length} characters`);
+    const body = existing ? f.apiCalls()[0].body! : f.ghCalls("create")[0].body!;
+    assert.match(body, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
+    const kept = body.split("\n").filter(line => /^- fix: change \d+ keeps /.test(line)).length;
+    assert.ok(kept > 100 && kept < count, `kept ${kept}`);
+    const base = f.git("rev-parse", "origin/main"), head = f.git("rev-parse", "HEAD");
+    assert.ok(body.includes(`\n- fix: change ${kept} keeps `) && !body.includes(`\n- fix: change ${kept + 1} keeps `));
+    assert.ok(body.includes(`\n- …and ${count - kept} more commits (git log --oneline ${base.slice(0, 12)}..${head.slice(0, 12)})\n\n## Tests\n\nTier: `), body.slice(-3000));
+    assert.match(body, /\n## Tests\n\nTier: [^\n]+\n\n(- [^\n]+\n)*- npm test: ok\n/);
   }
 });
 
