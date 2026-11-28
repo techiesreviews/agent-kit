@@ -160,7 +160,8 @@ kit_node_places() {
 # executable file counts as inside. What it prints holds no `..` and no link, except the last link named node when
 # the walk ends at a program with another name (a launcher such as volta-shim, a mise shim's mise, Debian's nodejs),
 # whose folder the walk checked; so a caller that runs only that path runs the program this walk checked, whatever a
-# link it passed is changed to later (README, "Programs by name"; TOOLS-412). It starts no program but readlink and leaves the current folder alone.
+# link it passed is changed to later (README, "Programs by name"; TOOLS-412). It starts no program but readlink and
+# leaves the current folder alone.
 kit_node_real() {
   local rest=$1 at='' part target place hops=0 readlink='' named=''
   shift
@@ -224,11 +225,12 @@ kit_node_unix_path() {
 # it starts in, and a script named node is a file like any other to kit_node_real. That program must pass
 # kit_node_trusted (with the places after $1), and only it is used: when it is not $1, it is asked again, from the
 # root folder, and must name itself. Prints the version (v<major>.<minor>.<patch>), then that program's checked path.
-# The status is 3 when the program a node starts is one kit_node_trusted drops, else 1 on any failure (TOOLS-412).
+# The status is 3 when the program a node starts is one kit_node_trusted drops, 4 when the node does not start from
+# the root folder (a shim with no Node set outside a project), else 1 on any failure (TOOLS-412).
 kit_node_probe() {
   local node=$1 out version program real again
   shift
-  out=$(cd / && "$node" -p 'process.version + "\n" + process.execPath' 2>/dev/null) || return 1
+  out=$(cd / && "$node" -p 'process.version + "\n" + process.execPath' 2>/dev/null) || return 4
   out=${out//$'\r'/}
   [[ $out == *$'\n'* ]] || return 1
   version=${out%%$'\n'*} program=${out#*$'\n'}
@@ -256,12 +258,13 @@ kit_node_probe() {
 # program it runs (kit_node_probe), and only that program, checked the same way, is printed and run, never the path as
 # PATH named it nor a shim that would pick a Node from the project's files; so a link changed after the check cannot
 # change which program runs, and a version manager's shim cannot start a Node the project names (TOOLS-412).
-# With no Node found, the status is 3 when such a node was dropped (kit_node_none says
-# so), else 1.
+# With no Node found, the status is 3 when such a node was dropped, else 4 when a node did not start from the root
+# folder (kit_node_none says why for each), else 1.
 # When KIT_NODE_PIN is set (by a guarded kit pr to its own trusted Node), only that path is checked, the same way, so
 # later PATH entries are never executed.
 # When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, and KIT_NODE is the path the same check
-# gives, that already-verified Node is reused without spawning node --version again so nested kit calls stay fast
+# gives and is no link (a probed program is a real path, never a launcher's link), that already-verified Node is reused
+# without probing it again so nested kit calls stay fast
 # (an in-place Node swap or a newer Node added to an already-listed PATH folder waits until the variables change).
 kit_node_find() (
   local candidate version root best='' major=0 minor=0 patch=0
@@ -279,7 +282,7 @@ kit_node_find() (
   fi
   if [[ -n ${KIT_NODE:-} && -n ${KIT_NODE_FOUND_FOR:-} &&
     $KIT_NODE_FOUND_FOR == "${KIT_NODE}"$'\x1f'"${PATH-}"$'\x1f'"${CLAUDE_NODE_SEARCH_ROOT:-${HOME:-}}" ]] &&
-    real=$(kit_node_trusted "$KIT_NODE" ${places[@]+"${places[@]}"}) && [[ $real == "$KIT_NODE" ]]; then
+    [[ ! -L $KIT_NODE ]] && real=$(kit_node_trusted "$KIT_NODE" ${places[@]+"${places[@]}"}) && [[ $real == "$KIT_NODE" ]]; then
     printf '%s\n' "$real"
     return 0
   fi
@@ -301,6 +304,7 @@ kit_node_find() (
       status=0
       found=$(kit_node_probe "$real" ${places[@]+"${places[@]}"}) || status=$?
       (( status != 3 )) || { none=3; continue; }
+      (( status != 4 )) || { (( none == 3 )) || none=4; continue; }
       (( status == 0 )) || continue
       version=${found%%$'\n'*} real=${found#*$'\n'}
       [[ $version =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || continue
@@ -324,27 +328,38 @@ kit_node_find() (
 # to install a Node they have. kit_node_none and kit doctor say it.
 kit_node_skipped='a node the kit does not trust was skipped (one inside this worktree or its Git folder, which a build could have put there, or one on a path it cannot check); install Node 24 outside this worktree and its Git folder, and put its folder on PATH as a full path'
 
+# Why kit_node_find found no Node when its status is 4: a node on PATH did not start from the root folder, where the
+# lookup asks it which program it runs, as a version manager's shim with a Node set only in a project does.
+kit_node_unstarted='a node on PATH did not start from the root folder (/), as a version manager'"'"'s shim with Node 24 set only in a project does not; set a default Node 24 for your user (for example mise use -g node@24, or volta install node@24), or put a Node 24 folder on PATH'
+
 # What kit says on stderr when kit_node_find found no Node, given its status ($1).
 kit_node_none() {
   printf '%s\n' 'kit: no Node >=24 found (system, npx cache or nvm)' >&2
   [[ $1 != 3 ]] || printf 'kit: %s\n' "$kit_node_skipped" >&2
+  [[ $1 != 4 ]] || printf 'kit: %s\n' "$kit_node_unstarted" >&2
 }
 
 # The folder kit_node (and kit update's timer) puts first on PATH for programs that ask for `node` by name: the first
 # PATH folder whose node passes kit_node_trusted to the same file as $1 (the Node kit_node_find gave), else $1's own
 # folder (a Node from the npx or nvm cache, a pin no PATH folder leads to, or a Node a shim starts: the shim's folder
-# would start it from the project's folder again, where the shim reads the project's files). Putting the real folder first instead
-# would also put whatever else it holds (an npm-installed opencode or claude) ahead of the person's own PATH, and for
+# would start it from the project's folder again, where the shim reads the project's files). With `probe` as $2, as
+# kit update's timer asks, a PATH folder whose node kit_node_probe finds starts $1 counts too: the service starts
+# outside every project, and a shim's folder (~/.volta/bin) outlives the Node versions it starts. Putting the real
+# folder first instead would also put whatever else it holds (an npm-installed opencode or claude) ahead of the person's own PATH, and for
 # the timer a folder named after one Node version that an upgrade removes. A PATH folder reached through the worktree
 # or its Git folder never counts. The kit itself runs only KIT_NODE, the checked path.
 kit_node_folder() (
-  local node=$1 entry real
+  local node=$1 mode=${2-} entry real found
   local -a places=() entries=()
   kit_node_places
   IFS=: read -r -a entries <<< "${PATH-}"
   for entry in ${entries[@]+"${entries[@]}"}; do
     [[ $entry == /* && -f $entry/node && -x $entry/node ]] || continue
-    real=$(kit_node_trusted "$entry/node" ${places[@]+"${places[@]}"}) && [[ $real -ef $node ]] || continue
+    real=$(kit_node_trusted "$entry/node" ${places[@]+"${places[@]}"}) || continue
+    if [[ ! $real -ef $node ]]; then
+      [[ $mode == probe ]] && found=$(kit_node_probe "$real" ${places[@]+"${places[@]}"}) &&
+        [[ ${found#*$'\n'} == "$node" ]] || continue
+    fi
     entry=${entry%/}
     printf '%s\n' "${entry:-/}"
     return 0

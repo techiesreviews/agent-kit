@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -564,6 +564,28 @@ test("kit update --install-timer keeps the PATH folder that leads to Node in the
   assert.equal(install.status, 0, install.stdout + install.stderr);
   const written = readFileSync(join(units(k), "agent-kit-update.service"), "utf8");
   assert.ok(written.includes(`"PATH=${links}:/usr/local/bin:/usr/bin:/bin"`), written);
+});
+
+// A Node a shim starts (Volta's ~/.volta/bin/node -> volta-shim) keeps the shim's folder in the service: the service
+// starts outside every project, and that folder outlives the Node versions an upgrade removes (TOOLS-412 review).
+test("kit update --install-timer keeps a shim's folder in the service, not the folder of the Node it starts", (t) => {
+  const k = kitRepo(t);
+  const systemctl = fakeSystemctl(k);
+  k.publish("one");
+  k.run();
+  const image = join(k.directory, "volta/tools/image/node/24.5.0/bin/node");
+  mkdirSync(dirname(image), { recursive: true });
+  symlinkSync(process.execPath, image);
+  const shim = join(k.directory, "volta/volta-shim");
+  writeFileSync(shim, `#!/bin/sh\n[ "\${0##*/}" = node ] || exit 1\nexec ${JSON.stringify(image)} "$@"\n`);
+  chmodSync(shim, 0o755);
+  const bin = join(k.directory, "volta/bin");
+  mkdirSync(bin);
+  symlinkSync("../volta-shim", join(bin, "node"));
+  const install = k.run(["--install-timer"], { PATH: `${bin}:${systemctl.PATH}`, KIT_NODE: realpathSync(process.execPath), KIT_NODE_FOUND_FOR: undefined });
+  assert.equal(install.status, 0, install.stdout + install.stderr);
+  const written = readFileSync(join(units(k), "agent-kit-update.service"), "utf8");
+  assert.ok(written.includes(`"PATH=${bin}:/usr/local/bin:/usr/bin:/bin"`), written);
 });
 
 test("the installed service, run as systemd runs it, brings a new main into the machine copy", (t) => {

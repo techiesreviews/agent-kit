@@ -886,6 +886,42 @@ test("the Node lookup never lets a project file pick the program a version manag
     assert.equal(found.stdout, `${realpathSync(own)}\n`, shims);
     assert.equal(existsSync(marker), false, `${shims}: the program the project's file names never ran`);
   }
+  // A shim with a Node set only in a project does not start from the root folder: the kit says so, and does not send
+  // the person to install a Node they have.
+  const strict = join(directory, "strict/shims/node");
+  mkdirSync(dirname(strict), { recursive: true });
+  writeFileSync(strict, `#!/bin/sh\n[ -f .tool-versions ] || { echo 'No version is set' >&2; exit 1; }\n${pick}exec "$dir/bin/node" "$@"\n`);
+  chmodSync(strict, 0o755);
+  const strictEnv = { ...env, PATH: `${dirname(strict)}:${env.PATH}`, KIT_ROOT: undefined };
+  assert.equal(bash("kit_node_find", strictEnv, worktree).status, 4);
+  const unstarted = bash("kit_node", strictEnv, worktree);
+  assert.notEqual(unstarted.status, 0);
+  assert.match(unstarted.stderr, /did not start from the root folder .*set a default Node 24/);
+  assert.equal(existsSync(marker), false, "the strict shim never ran the program the project's file names");
+  // A launcher that starts a program inside the worktree even from the root folder: that program is dropped, status 3.
+  const leads = join(directory, "leads/node");
+  mkdirSync(dirname(leads), { recursive: true });
+  writeFileSync(leads, `#!/bin/sh\nexec ${JSON.stringify(planted)} "$@"\n`);
+  chmodSync(leads, 0o755);
+  const leadsEnv = { ...env, PATH: `${dirname(leads)}:${env.PATH}`, KIT_ROOT: undefined };
+  const dropped = bash("kit_node_find", leadsEnv, worktree);
+  assert.equal(dropped.status, 3);
+  assert.equal(dropped.stdout, "");
+  assert.match(bash("kit_node", leadsEnv, worktree).stderr, /a node the kit does not trust was skipped/);
+  // A program that does not name itself when asked again is never kept.
+  const third = join(directory, "third/node");
+  fakeNode(third, "v24.3.0");
+  const other = join(directory, "other/node");
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, `#!/bin/sh\nprintf '%s\\n' v24.2.0 ${JSON.stringify(realpathSync(dirname(third)) + "/node")}\n`);
+  chmodSync(other, 0o755);
+  const hop = join(directory, "hop/node");
+  mkdirSync(dirname(hop), { recursive: true });
+  writeFileSync(hop, `#!/bin/sh\nprintf '%s\\n' v24.1.0 ${JSON.stringify(realpathSync(dirname(other)) + "/node")}\n`);
+  chmodSync(hop, 0o755);
+  const hopped = bash("kit_node_find", { ...env, PATH: `${dirname(hop)}:${env.PATH}` });
+  assert.equal(hopped.status, 1);
+  assert.equal(hopped.stdout, "");
   // Debian's /usr/bin/node -> nodejs still works: the lookup returns nodejs.
   const nodejs = join(directory, "debian/nodejs");
   fakeNode(nodejs, "v24.2.0");
