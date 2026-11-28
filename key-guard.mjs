@@ -1849,7 +1849,8 @@ function writeFence(cli, env, { worktree, common, state, writable = [], session,
         if (!existingPaths([src]).length || hidden(src) || shutIn(src, allRoots)) return;
         const dst = join(folders.config, targetRel);
         mkdirSync(dirname(dst), { recursive: true });
-        symlinkSync(resolve(src), dst);
+        // The real path the check walked: a link on the way, changed later, cannot change what the fresh folder holds.
+        symlinkSync(real(src), dst);
       };
       for (const name of ["config", "ignore", "attributes"]) linkConfig(join("git", name));
       // fontconfig first, so an include that leads into it finds its place taken and is left to the link.
@@ -1870,7 +1871,7 @@ function writeFence(cli, env, { worktree, common, state, writable = [], session,
             try { if (!statSync(src).isFile()) continue; } catch { continue; }
             if (hidden(src) || shutIn(src, allRoots)) continue;
             mkdirSync(dirname(dst), { recursive: true });
-            symlinkSync(src, dst);
+            symlinkSync(real(src), dst);
             includes.push([src, dst]);
           }
         }
