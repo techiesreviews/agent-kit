@@ -66,10 +66,17 @@ function results(stdout: string) {
   return stdout.split("\n").filter((line) => line.startsWith("RESULT: "));
 }
 
-function fakeNode(file: string, version: string) {
+// A fake Node: it runs `before` (shell lines), prints its version and, asked `-p` as kit_node_probe asks, its real path
+// as process.execPath would.
+function nodeScript(file: string, version: string, before = "") {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
+  const real = join(realpathSync(dirname(file)), file.slice(dirname(file).length + 1));
+  writeFileSync(file, `#!/bin/sh\n${before}printf '%s\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\n' '${real.replaceAll("'", "'\\''")}'; fi\n`);
   chmodSync(file, 0o755);
+}
+
+function fakeNode(file: string, version: string) {
+  nodeScript(file, version);
 }
 
 // The Node that nodeEnv puts first for env (its search folder is env's CLAUDE_NODE_SEARCH_ROOT), or null when there is none.
@@ -510,9 +517,7 @@ test("the front door never runs a Node planted in the worktree or Git folder whe
   }
   const marker = join(directory, "planted-node-ran");
   const plant = (file: string) => {
-    mkdirSync(dirname(file), { recursive: true });
-    writeFileSync(file, `#!/bin/sh\necho ${JSON.stringify(file)} >> ${JSON.stringify(marker)}\necho v99.0.0\n`);
-    chmodSync(file, 0o755);
+    nodeScript(file, "v99.0.0", `echo ${JSON.stringify(file)} >> ${JSON.stringify(marker)}\n`);
     return dirname(file);
   };
   const linked = join(directory, "tools-link");
@@ -629,9 +634,7 @@ test("the Node lookup runs and returns only the real path it checked, so a link 
   fakeNode(old, "v22.15.0");
   const runs = join(directory, "runs");
   const real = join(directory, "real/node");
-  mkdirSync(dirname(real), { recursive: true });
-  writeFileSync(real, `#!/bin/sh\necho "$0" >> ${JSON.stringify(runs)}\necho v24.5.0\n`);
-  chmodSync(real, 0o755);
+  nodeScript(real, "v24.5.0", `echo "$0" >> ${JSON.stringify(runs)}\n`);
   const marker = join(directory, "evil-node-ran");
   const evil = join(directory, "evil/node");
   mkdirSync(dirname(evil), { recursive: true });
@@ -756,13 +759,9 @@ test("Node lookup deduplicates symlinked PATH entries and invalidates its cache 
   const count = join(directory, "count.txt");
   const otherCount = join(directory, "other-count.txt");
   const real = join(directory, "real/node");
-  mkdirSync(dirname(real), { recursive: true });
-  writeFileSync(real, `#!/bin/sh\necho x >> ${JSON.stringify(count)}\necho v24.0.0\n`);
-  chmodSync(real, 0o755);
+  nodeScript(real, "v24.0.0", `echo x >> ${JSON.stringify(count)}\n`);
   const other = join(directory, "other/node");
-  mkdirSync(dirname(other), { recursive: true });
-  writeFileSync(other, `#!/bin/sh\necho x >> ${JSON.stringify(otherCount)}\necho v22.0.0\n`);
-  chmodSync(other, 0o755);
+  nodeScript(other, "v22.0.0", `echo x >> ${JSON.stringify(otherCount)}\n`);
   const alias = join(directory, "alias");
   mkdirSync(alias);
   symlinkSync(real, join(alias, "node"));
@@ -813,18 +812,19 @@ test("the Node lookup puts the PATH folder it checked first on PATH, never the r
   assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', alone).stdout, `${dirname(real)}:${alone.PATH}\n`);
 });
 
-// A launcher picks what to run by the name it was started as: Volta's node links to volta-shim, /snap/bin/node to
-// snap. The lookup keeps the last link named node, in a folder it checked, so the launcher still
-// starts as node (TOOLS-412 review).
-test("the Node lookup starts a launcher reached by a link named node under that name", (t) => {
+// A launcher picks what to run by the name it was started as (Volta's node links to volta-shim, /snap/bin/node to
+// snap), and from the project's files in the folder it starts in. The lookup starts it as node from the root folder,
+// asks which program it runs, and keeps only that program (TOOLS-412 review).
+test("the Node lookup starts a launcher as node from the root folder and keeps only the Node it runs", (t) => {
   const directory = join(temp(t), "a b");
   const env = fixtureEnv(directory);
   const old = join(directory, "old/node");
   fakeNode(old, "v22.15.0");
+  const image = join(directory, "volta/tools/image/node/24.5.0/bin/node");
+  fakeNode(image, "v24.5.0");
   const marker = join(directory, "names");
   const shim = join(directory, "volta/volta-shim");
-  mkdirSync(dirname(shim), { recursive: true });
-  writeFileSync(shim, `#!/bin/sh\nname=\${0##*/}\necho "$name" >> ${JSON.stringify(marker)}\n[ "$name" = node ] || exit 1\necho v24.5.0\n`);
+  writeFileSync(shim, `#!/bin/sh\nname=\${0##*/}\necho "$name" >> ${JSON.stringify(marker)}\n[ "$name" = node ] || exit 1\nexec ${JSON.stringify(image)} "$@"\n`);
   chmodSync(shim, 0o755);
   const bin = join(directory, "volta/bin");
   mkdirSync(bin);
@@ -832,26 +832,29 @@ test("the Node lookup starts a launcher reached by a link named node under that 
   const aliases = join(directory, "aliases");
   mkdirSync(aliases);
   symlinkSync(join(bin, "node"), join(aliases, "node"));
+  const real = realpathSync(image);
   for (const folder of [bin, aliases]) {
     const pathEnv = { ...env, PATH: `${dirname(old)}:${folder}:${env.PATH}` };
     const found = bash("kit_node_find", pathEnv);
     assert.equal(found.status, 0, found.stderr);
-    assert.equal(found.stdout, `${join(bin, "node")}\n`);
-    assert.equal(nodeFound(pathEnv), join(bin, "node"));
-    assert.equal(nodeEnv(pathEnv).PATH, `${folder}:${pathEnv.PATH}`);
+    assert.equal(found.stdout, `${real}\n`);
+    assert.equal(nodeFound(pathEnv), real);
+    // The launcher's own folder would start it from the worktree again, so the Node's folder goes first.
+    assert.equal(nodeEnv(pathEnv).PATH, `${dirname(real)}:${pathEnv.PATH}`);
     assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
-    // A nested kit call reuses the launcher it found without starting it again.
+    // A nested kit call reuses the Node it found without starting the launcher again.
     const reused = bash('kit_node; : > "$MARKER"; kit_node_find', { ...pathEnv, MARKER: marker });
     assert.equal(reused.status, 0, reused.stderr);
-    assert.equal(reused.stdout, `${join(bin, "node")}\n`);
-    assert.equal(readFileSync(marker, "utf8"), "", "the reused launcher was not started again");
+    assert.equal(reused.stdout, `${real}\n`);
+    assert.equal(readFileSync(marker, "utf8"), "", "the launcher was not started again");
   }
 });
 
-// A mise shim (shims/node -> mise) started as node runs what the project's .tool-versions names, even a program in the
-// worktree (`node path:<worktree>/x`). Only Volta's and snap's launchers keep the link named node; any other end runs
-// under its own name, as Debian's node -> nodejs does, so the worktree program never runs (TOOLS-412 adversarial review).
-test("the Node lookup never starts a mise shim as node, so a project file cannot pick the program it runs", (t) => {
+// A version manager's shim picks its Node from the project's files in the folder it starts in, and mise and asdf take
+// any program there (`node path:<worktree>/x` in .tool-versions): a mise shim is a link to mise, an asdf shim a script
+// named node. Started from the root folder, each picks the person's own Node, so the worktree program never runs; and
+// Debian's node -> nodejs comes back as nodejs (TOOLS-412 adversarial review).
+test("the Node lookup never lets a project file pick the program a version manager's shim runs", (t) => {
   const directory = temp(t);
   const env = fixtureEnv(directory);
   const worktree = join(directory, "worktree");
@@ -859,30 +862,38 @@ test("the Node lookup never starts a mise shim as node, so a project file cannot
   assert.equal(initialized.status, 0, initialized.stderr);
   const marker = join(directory, "planted-ran");
   const planted = join(worktree, "x/bin/node");
-  mkdirSync(dirname(planted), { recursive: true });
-  writeFileSync(planted, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\necho v24.9.0\n`);
-  chmodSync(planted, 0o755);
+  nodeScript(planted, "v24.9.0", `echo ran >> ${JSON.stringify(marker)}\n`);
   writeFileSync(join(worktree, ".tool-versions"), `node path:${join(worktree, "x")}\n`);
+  const own = join(directory, "installs/node/24.4.0/bin/node");
+  fakeNode(own, "v24.4.0");
+  // Reads .tool-versions from the folder it starts in, else uses the person's own Node.
+  const pick = `dir=${JSON.stringify(join(own, "../.."))}\nif [ -f .tool-versions ]; then read -r _ dir < .tool-versions; dir=\${dir#path:}; fi\n`;
   const mise = join(directory, "mise/bin/mise");
   mkdirSync(dirname(mise), { recursive: true });
-  writeFileSync(mise, '#!/bin/sh\nif [ "${0##*/}" = node ]; then read -r _ dir < .tool-versions; exec "${dir#path:}/bin/node" "$@"; fi\necho 2025.11.0 linux-x64\n');
+  writeFileSync(mise, `#!/bin/sh\nif [ "\${0##*/}" = node ]; then\n${pick}exec "$dir/bin/node" "$@"; fi\necho 2025.11.0 linux-x64\n`);
   chmodSync(mise, 0o755);
-  const shims = join(directory, "mise/shims");
-  mkdirSync(shims);
-  symlinkSync(mise, join(shims, "node"));
-  const pathEnv = { ...env, PATH: `${shims}:${env.PATH}`, KIT_ROOT: undefined };
-  const found = bash("kit_node_find", pathEnv, worktree);
-  assert.notEqual(found.status, 0, found.stdout);
-  assert.equal(found.stdout, "");
-  assert.equal(existsSync(marker), false, "the program the project's file names never ran");
-  // Debian's /usr/bin/node -> nodejs still works: nodejs runs under its own name.
+  const miseShims = join(directory, "mise/shims");
+  mkdirSync(miseShims);
+  symlinkSync(mise, join(miseShims, "node"));
+  const asdfShim = join(directory, "asdf/shims/node");
+  mkdirSync(dirname(asdfShim), { recursive: true });
+  writeFileSync(asdfShim, `#!/bin/sh\n${pick}exec "$dir/bin/node" "$@"\n`);
+  chmodSync(asdfShim, 0o755);
+  for (const shims of [miseShims, dirname(asdfShim)]) {
+    const pathEnv = { ...env, PATH: `${shims}:${env.PATH}`, KIT_ROOT: undefined };
+    const found = bash('kit_node; printf "%s\\n" "$KIT_NODE"', pathEnv, worktree);
+    assert.equal(found.status, 0, `${shims}: ${found.stderr}`);
+    assert.equal(found.stdout, `${realpathSync(own)}\n`, shims);
+    assert.equal(existsSync(marker), false, `${shims}: the program the project's file names never ran`);
+  }
+  // Debian's /usr/bin/node -> nodejs still works: the lookup returns nodejs.
   const nodejs = join(directory, "debian/nodejs");
   fakeNode(nodejs, "v24.2.0");
   const debian = join(directory, "debian/bin");
   mkdirSync(debian);
   symlinkSync(nodejs, join(debian, "node"));
   const debianEnv = { ...env, PATH: `${debian}:${env.PATH}` };
-  assert.equal(bash("kit_node_find", debianEnv).stdout, `${nodejs}\n`);
+  assert.equal(bash("kit_node_find", debianEnv).stdout, `${realpathSync(nodejs)}\n`);
   assert.equal(nodeEnv(debianEnv).PATH, debianEnv.PATH, "the PATH folder that leads to nodejs is already first");
 });
 
@@ -967,7 +978,7 @@ test("Node lookup reads a version printed with a Windows CRLF line ending", (t) 
   const env = fixtureEnv(directory);
   const crlfNode = (file: string, version: string) => {
     fakeNode(file, version);
-    writeFileSync(file, `#!/bin/sh\nprintf '%s\\r\\n' '${version}'\n`);
+    writeFileSync(file, `#!/bin/sh\nprintf '%s\\r\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\r\\n' '${realpathSync(file)}'; fi\n`);
   };
   const npm = join(directory, ".npm/_npx/install/node_modules/node/bin/node");
   crlfNode(npm, "v26.1.0");

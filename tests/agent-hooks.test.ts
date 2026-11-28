@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -362,9 +362,11 @@ test("agent cap defaults to five and uses the runtime directory", (t) => {
   assert.equal(result.stderr, "5 subagents running or pending (cap 5): wait for one to finish\n");
 });
 
+// A fake Node: it prints its version and, asked `-p` as kit_node_probe asks, its real path as process.execPath would.
 function fakeNode(path: string, version: string) {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
+  const real = join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\n' '${real.replaceAll("'", "'\\''")}'; fi\n`);
   chmodSync(path, 0o755);
 }
 function nodeEnv(dir: string) {
