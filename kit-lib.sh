@@ -215,13 +215,16 @@ kit_node_trusted() {
 # Node stops the search. Each node is checked once, by kit_node_trusted, before it runs: one whose way passes through
 # the worktree or its Git folder (kit_node_places: a worktree's node_modules/.bin, a direnv bin there, a link there,
 # even one that leads outside, or a link leading there) is dropped, so a build cannot plant the Node the kit runs, even
-# when an older Node comes first and every later one is asked for its version. Only the real path that check gives is
-# asked for its version and printed, never the path as PATH named it, so a link changed after the check cannot change
-# which program runs (a launcher keeps its last link named node, in a checked folder: kit_node_real). With no Node found, the status is 3 when such a node was dropped (kit_node_none says so), else 1.
+# when an older Node comes first and every later one is asked for its version. Only the path that check gives (the
+# real path; a launcher keeps its last link named node, in a checked folder: kit_node_real) is asked for its version
+# and printed, never the path as PATH named it, so a link changed after the check cannot change which program runs.
+# A launcher's own choice of Node, which Volta or mise make from the project's files, is trusted, as the Git folder's
+# files are in kit_node_places. With no Node found, the status is 3 when such a node was dropped (kit_node_none says
+# so), else 1.
 # When KIT_NODE_PIN is set (by a guarded kit pr to its own trusted Node), only that path is checked, the same way, so
 # later PATH entries are never executed.
-# When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, and KIT_NODE is a real path that passes the
-# same check, that already-verified Node is reused without spawning node --version again so nested kit calls stay fast
+# When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, and KIT_NODE is the path the same check
+# gives, that already-verified Node is reused without spawning node --version again so nested kit calls stay fast
 # (an in-place Node swap or a newer Node added to an already-listed PATH folder waits until the variables change).
 kit_node_find() (
   local candidate version root best='' major=0 minor=0 patch=0

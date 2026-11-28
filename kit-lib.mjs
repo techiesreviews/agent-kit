@@ -275,8 +275,8 @@ export function kitRegisterProject(name, root, env = process.env, during = () =>
 /**
  * Copy env with a supported Node first on PATH, or throw when unavailable. Node selection has one copy, in
  * kit-lib.sh's kit_node_find (KIT_NODE_PIN alone when set by a guarded kit pr, else the first PATH Node when it is >=24,
- * else the highest Node >=24 later on PATH, then the highest installed npx/nvm version), which gives the real path the
- * kit runs as KIT_NODE; the folder put first on PATH comes from kit_node_folder, as kit_node does, and PATH stays
+ * else the highest Node >=24 later on PATH, then the highest installed npx/nvm version), which gives the checked path
+ * the kit runs as KIT_NODE; the folder put first on PATH comes from kit_node_folder, as kit_node does, and PATH stays
  * unchanged when its first folder is that one.
  */
 export function nodeEnv(env = process.env) {
