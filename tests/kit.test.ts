@@ -841,6 +841,12 @@ test("the Node lookup starts a launcher reached by a link named node under that 
     assert.equal(nodeEnv(pathEnv).PATH, `${folder}:${pathEnv.PATH}`);
   }
   assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
+  // A nested kit call reuses the launcher it found without starting it again.
+  const reuseEnv = { ...env, PATH: `${dirname(old)}:${bin}:${env.PATH}`, MARKER: marker };
+  const reused = bash('kit_node; : > "$MARKER"; kit_node_find', reuseEnv);
+  assert.equal(reused.status, 0, reused.stderr);
+  assert.equal(reused.stdout, `${join(bin, "node")}\n`);
+  assert.equal(readFileSync(marker, "utf8"), "", "the reused launcher was not started again");
 });
 
 test("Node lookup clears inherited cache in nodeEnv, matches hard links in shell and JS, and skips broken PATH nodes", (t) => {
