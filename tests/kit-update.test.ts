@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { accessSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -524,9 +524,12 @@ test("kit update --install-timer writes both unit files, starts the timer and is
   const node = k.env.KIT_NODE
     || spawnSync("bash", ["-c", "source kit-lib.sh && kit_node_find"], { env: k.env, encoding: "utf8" }).stdout.trim();
   assert.ok(node, "the test machine has a Node 24 or newer");
+  const folder = spawnSync("bash", ["-c", 'source kit-lib.sh && kit_node_folder "$1"', "folder", node],
+    { env: { ...k.env, PATH: systemctl.PATH }, encoding: "utf8" }).stdout.trim();
+  assert.ok(folder, "a folder for the service's PATH");
   assert.equal(written, readFileSync("systemd/agent-kit-update.service", "utf8")
     .replace("@DATA_HOME@", join(k.directory, "data")).replace("@KIT_REPO@", k.env.KIT_REPO!)
-    .replace("@KIT@", join(k.data, "current/kit")).replace("@PATH@", `${dirname(node)}:/usr/local/bin:/usr/bin:/bin`));
+    .replace("@KIT@", join(k.data, "current/kit")).replace("@PATH@", `${folder}:/usr/local/bin:/usr/bin:/bin`));
   assert.match(written, /^Type=oneshot$/m);
   assert.doesNotMatch(written, /@[A-Z_]+@/);
   verifyUnits(t, k);
@@ -545,6 +548,22 @@ test("kit update --install-timer writes both unit files, starts the timer and is
   assert.equal(readFileSync(timer, "utf8"), readFileSync("systemd/agent-kit-update.timer", "utf8"));
   assert.ok(systemctl.calls().slice(calls).includes("--user daemon-reload"));
   assert.deepEqual(readdirSync(units(k)).sort(), ["agent-kit-update.service", "agent-kit-update.timer"]);
+});
+
+// Node reached through a link (Homebrew's bin/node into its Cellar, ~/.local/bin/node into an unpacked node-v24.x
+// folder): the service keeps the stable PATH folder, not the real one an upgrade removes (TOOLS-412 review).
+test("kit update --install-timer keeps the PATH folder that leads to Node in the service, not Node's real folder", (t) => {
+  const k = kitRepo(t);
+  const systemctl = fakeSystemctl(k);
+  k.publish("one");
+  k.run();
+  const links = join(k.directory, "links");
+  mkdirSync(links);
+  symlinkSync(process.execPath, join(links, "node"));
+  const install = k.run(["--install-timer"], { PATH: `${links}:${systemctl.PATH}`, KIT_NODE: realpathSync(process.execPath), KIT_NODE_FOUND_FOR: undefined });
+  assert.equal(install.status, 0, install.stdout + install.stderr);
+  const written = readFileSync(join(units(k), "agent-kit-update.service"), "utf8");
+  assert.ok(written.includes(`"PATH=${links}:/usr/local/bin:/usr/bin:/bin"`), written);
 });
 
 test("the installed service, run as systemd runs it, brings a new main into the machine copy", (t) => {

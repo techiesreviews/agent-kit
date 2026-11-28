@@ -157,11 +157,12 @@ kit_node_places() {
 # (`<worktree>/tools -> /usr/bin`). A link is swapped for its target as written, read by readlink at its full path
 # (one found on PATH could be a build's too), and the walk goes on through it; a `..` climbs from where the walk has
 # got to. A relative path, more than 40 links, a part that is not there, a missing readlink, or an end that is not an
-# executable file counts as inside. What it prints holds no link and no `..`, so a caller that runs only that path
-# runs the program this walk checked, whatever a link it passed is changed to later (README, "Programs by name";
-# TOOLS-412). It starts no program but readlink and leaves the current folder alone.
+# executable file counts as inside. What it prints holds no `..` and no link, except the last link named node when
+# the walk ends at a program with another name (a launcher such as volta-shim), whose folder the walk checked; so a
+# caller that runs only that path runs the program this walk checked, whatever a link it passed is changed to later
+# (README, "Programs by name"; TOOLS-412). It starts no program but readlink and leaves the current folder alone.
 kit_node_real() {
-  local rest=$1 at='' part target place hops=0 readlink=''
+  local rest=$1 at='' part target place hops=0 readlink='' named=''
   shift
   [[ $rest == /* ]] || return 1
   while [[ -n $rest ]]; do
@@ -182,6 +183,8 @@ kit_node_real() {
         [[ -n $readlink ]] || return 1
       fi
       target=$("$readlink" -- "$at/$part") && [[ -n $target ]] || return 1
+      # The last link named node that ends the path so far, in a folder already checked.
+      [[ -n $rest || $part != node ]] || named=$at/$part
       [[ $target != /* ]] || at=''
       rest=$target${rest:+/$rest}
     elif [[ -e $at/$part ]]; then
@@ -190,6 +193,9 @@ kit_node_real() {
       return 1
     fi
   done
+  # A launcher reached by a link named node (Volta's volta-shim, a mise shim, /snap/bin/node) picks what to run by the
+  # name it was started as, so it keeps that link: the last one named node, which sits in a folder this walk checked.
+  [[ ${at##*/} == node || -z $named ]] || at=$named
   [[ -n $at && -f $at && -x $at ]] || return 1
   printf '%s\n' "$at"
 }
@@ -211,7 +217,7 @@ kit_node_trusted() {
 # even one that leads outside, or a link leading there) is dropped, so a build cannot plant the Node the kit runs, even
 # when an older Node comes first and every later one is asked for its version. Only the real path that check gives is
 # asked for its version and printed, never the path as PATH named it, so a link changed after the check cannot change
-# which program runs. With no Node found, the status is 3 when such a node was dropped (kit_node_none says so), else 1.
+# which program runs (a launcher keeps its last link named node, in a checked folder: kit_node_real). With no Node found, the status is 3 when such a node was dropped (kit_node_none says so), else 1.
 # When KIT_NODE_PIN is set (by a guarded kit pr to its own trusted Node), only that path is checked, the same way, so
 # later PATH entries are never executed.
 # When KIT_NODE_FOUND_FOR matches the current KIT_NODE, PATH and search root, and KIT_NODE is a real path that passes the
@@ -283,11 +289,12 @@ kit_node_none() {
   [[ $1 != 3 ]] || printf 'kit: %s\n' "$kit_node_skipped" >&2
 }
 
-# The folder kit_node puts first on PATH for programs that ask for `node` by name: the first PATH folder whose node
-# passes kit_node_trusted to a real path that is the same file as $1 (the Node kit_node_find gave), else $1's own folder. Putting
-# the real folder first instead would also put whatever else it holds (an npm-installed opencode or claude) ahead of
-# the person's own PATH. A PATH folder reached through the worktree or its Git folder never counts. The kit itself
-# runs only KIT_NODE, the real path.
+# The folder kit_node (and kit update's timer) puts first on PATH for programs that ask for `node` by name: the first
+# PATH folder whose node passes kit_node_trusted to the same file as $1 (the Node kit_node_find gave), else $1's own
+# folder (a Node from the npx or nvm cache, or a pin no PATH folder leads to). Putting the real folder first instead
+# would also put whatever else it holds (an npm-installed opencode or claude) ahead of the person's own PATH, and for
+# the timer a folder named after one Node version that an upgrade removes. A PATH folder reached through the worktree
+# or its Git folder never counts. The kit itself runs only KIT_NODE, the checked path.
 kit_node_folder() (
   local node=$1 entry real
   local -a places=() entries=()

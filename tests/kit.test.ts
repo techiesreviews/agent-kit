@@ -813,6 +813,36 @@ test("the Node lookup puts the PATH folder it checked first on PATH, never the r
   assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', alone).stdout, `${dirname(real)}:${alone.PATH}\n`);
 });
 
+// A launcher picks what to run by the name it was started as: Volta's node links to volta-shim, a mise shim to mise,
+// /snap/bin/node to snap. The lookup keeps the last link named node, in a folder it checked, so the launcher still
+// starts as node (TOOLS-412 review).
+test("the Node lookup starts a launcher reached by a link named node under that name", (t) => {
+  const directory = join(temp(t), "a b");
+  const env = fixtureEnv(directory);
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.15.0");
+  const marker = join(directory, "names");
+  const shim = join(directory, "volta/volta-shim");
+  mkdirSync(dirname(shim), { recursive: true });
+  writeFileSync(shim, `#!/bin/sh\nname=\${0##*/}\necho "$name" >> ${JSON.stringify(marker)}\n[ "$name" = node ] || exit 1\necho v24.5.0\n`);
+  chmodSync(shim, 0o755);
+  const bin = join(directory, "volta/bin");
+  mkdirSync(bin);
+  symlinkSync("../volta-shim", join(bin, "node"));
+  const aliases = join(directory, "aliases");
+  mkdirSync(aliases);
+  symlinkSync(join(bin, "node"), join(aliases, "node"));
+  for (const folder of [bin, aliases]) {
+    const pathEnv = { ...env, PATH: `${dirname(old)}:${folder}:${env.PATH}` };
+    const found = bash("kit_node_find", pathEnv);
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(found.stdout, `${join(bin, "node")}\n`);
+    assert.equal(nodeFound(pathEnv), join(bin, "node"));
+    assert.equal(nodeEnv(pathEnv).PATH, `${folder}:${pathEnv.PATH}`);
+  }
+  assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
+});
+
 test("Node lookup clears inherited cache in nodeEnv, matches hard links in shell and JS, and skips broken PATH nodes", (t) => {
   const directory = temp(t);
   const env = fixtureEnv(directory);
