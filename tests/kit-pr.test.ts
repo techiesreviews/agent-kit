@@ -22,7 +22,7 @@ const pr = resolve("kit.d/pr");
 const kit = resolve("kit");
 const cleanReview = "REVIEW_STATUS: complete\nDefects:\n- Spec: none.\n- Standards: none.\nValidation gaps: none.\nOptional nits: none.\n";
 // A kit specs call also says whether the machine's full-run lock (full) and quiet lock (quiet) were held during it.
-interface Call { tool: string; script?: string; args: string[]; body?: string; repo?: string; host?: string; full?: boolean; quiet?: boolean; holder?: string }
+interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; full?: boolean; quiet?: boolean; holder?: string }
 // Claude's review, not the second look that kit pr runs after it.
 const claudeReview = (call: Call) => call.tool === "fake-kit" && call.args[0] === "review" && !call.args.includes("--second-look");
 const fake = `#!/usr/bin/env node
@@ -38,8 +38,10 @@ const bodyPath = bodyIndex >= 0 ? args[bodyIndex + 1] : bodyField?.slice("body=@
 // FAKE_FAIL_PENDING: saving the PR block that says "Verdict: pending" fails, as a gh api call that cannot be made does; the call is
 // logged as failed, so a test can tell what reached the PR from what was only tried.
 const failPending = tool === "gh" && env.FAKE_FAIL_PENDING && bodyPath && readFileSync(bodyPath, "utf8").includes("Verdict: pending");
+// GitHub refuses a PR body over 65,536 characters, on a new PR and on a PATCH of an open one alike (TOOLS-497).
+const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536;
 // repo: the GH_REPO a call was told, when it was told one.
-appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
+appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
@@ -52,10 +54,7 @@ if (tool === "gh" && env.FAKE_GH_SWAP) for (const name of require("node:fs").rea
 if (failPending) { console.error("api unavailable"); process.exit(1); }
 // FAKE_FAIL_BODY: a gh call whose body matches this pattern fails, as a comment GitHub refuses does.
 if (tool === "gh" && env.FAKE_FAIL_BODY && bodyPath && new RegExp(env.FAKE_FAIL_BODY).test(readFileSync(bodyPath, "utf8"))) { console.error("comment refused"); process.exit(1); }
-// GitHub refuses a PR body over 65,536 characters, on a new PR and on a PATCH of an open one alike (TOOLS-497).
-if (tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536) {
-  console.error("GraphQL: Body is too long (maximum is 65536 characters) (" + (args[0] === "api" ? "updatePullRequest" : "createPullRequest") + ")"); process.exit(1);
-}
+if (tooLong) { console.error("Body is too long (maximum is 65536 characters)"); process.exit(1); }
 if (env.FAKE_FAIL === action) {
   for (let i = 1; i <= 35; i++) console.error("failure line " + i);
   if (env.FAKE_FAIL_TEXT) console.error(env.FAKE_FAIL_TEXT);
@@ -961,7 +960,7 @@ test("a release of thousands of commits opens its PR and updates an open one, wi
     assert.equal(f.ghCalls("create").length, existing ? 0 : 1);
     const sent = f.calls().filter(call => call.tool === "gh" && call.body);
     assert.ok(sent.length > 0);
-    for (const call of sent) assert.ok(call.body!.length <= 65536 && Buffer.byteLength(call.body!) <= bodyCap, `body is ${call.body!.length} characters`);
+    for (const call of sent) assert.ok(Buffer.byteLength(call.body!) <= bodyCap, `body is ${Buffer.byteLength(call.body!)} bytes`);
     const body = existing ? f.apiCalls()[0].body! : f.ghCalls("create")[0].body!;
     assert.match(body, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
     const kept = body.split("\n").filter(line => /^- fix: change \d+ keeps /.test(line)).length;
@@ -970,6 +969,19 @@ test("a release of thousands of commits opens its PR and updates an open one, wi
     assert.ok(body.includes(`\n- fix: change ${kept} keeps `) && !body.includes(`\n- fix: change ${kept + 1} keeps `));
     assert.ok(body.includes(`\n- …and ${count - kept} more commits (git log --oneline ${base.slice(0, 12)}..${head.slice(0, 12)})\n\n## Tests\n\nTier: `), body.slice(-3000));
     assert.match(body, /\n## Tests\n\nTier: [^\n]+\n\n(- [^\n]+\n)*- npm test: ok\n/);
+  }
+});
+
+test("the fake gh refuses a body over 65,536 characters on a new PR and on a PATCH, as GitHub does (TOOLS-497)", t => {
+  const f = fixture(t), file = join(f.dir, "body.md");
+  for (const [length, refused] of [[65537, true], [65536, false]] as const) {
+    writeFileSync(file, "x".repeat(length));
+    for (const args of [["pr", "create", "--body-file", file], ["api", "--method", "PATCH", "repos/test/repo/pulls/73", "-F", `body=@${file}`]]) {
+      const result = spawnSync(join(f.bin, "gh"), args, { env: f.env, encoding: "utf8" });
+      assert.equal(result.status !== 0, refused, `${length} ${args[0]}: ${result.stderr}`);
+      assert.equal(/Body is too long/.test(result.stderr), refused);
+      assert.equal(f.calls().at(-1)!.failed === true, refused);
+    }
   }
 });
 
