@@ -382,7 +382,9 @@ else
     mkdir -p -- "$project/$(dirname -- "$own_setting")" && cp -R -- "$own" "$project/$own_setting"
   fi
   # Its own limit, apart from the helps' (KIT_HOME_TIMEOUT, default 10): a test can shorten one without the other.
-  output=$(cd -- "$project" && env -u KIT_COMMANDS_DIR KIT_HOME="$copy" KIT_ROOT="$project" timeout -k 2 "${KIT_HOME_TIMEOUT:-10}" "$project/scripts/agents/kit" version 2>&1 < /dev/null) || code=$?
+  # The copy runs only the Node checked above (KIT_NODE_PIN): in the temporary project this worktree is an ordinary PATH
+  # folder, so a lookup of its own, with an older Node first, could ask a node planted here for its version (TOOLS-496).
+  output=$(cd -- "$project" && env -u KIT_COMMANDS_DIR KIT_HOME="$copy" KIT_ROOT="$project" KIT_NODE_PIN="$node" timeout -k 2 "${KIT_HOME_TIMEOUT:-10}" "$project/scripts/agents/kit" version 2>&1 < /dev/null) || code=$?
 fi
 # The copy fails because of version itself when version's help failed the same way: both timed out (each within
 # its own limit), or both exited with the same status and printed the same lines in the same order, reading the
