@@ -273,20 +273,22 @@ export function kitRegisterProject(name, root, env = process.env, during = () =>
 }
 
 /**
- * Copy env with a supported Node first on PATH, or throw when unavailable. The Node is the one kit_node_find in
- * kit-lib.sh picks for env's PATH and search folder (CLAUDE_NODE_SEARCH_ROOT, else HOME): system Node >=24 first, then
- * the highest installed npx/nvm version. That rule has one copy, in the shell, as the front door must run it before
- * there is a Node.
+ * Copy env with a supported Node first on PATH, or throw when unavailable. Node selection has one copy, in
+ * kit-lib.sh's kit_node_find (KIT_NODE_PIN alone when set by a guarded kit pr, else the first PATH Node when it is >=24,
+ * else the highest Node >=24 later on PATH, then the highest installed npx/nvm version), which gives the checked path
+ * the kit runs as KIT_NODE; the folder put first on PATH comes from kit_node_folder, as kit_node does, and PATH stays
+ * unchanged when its first folder is that one.
  */
 export function nodeEnv(env = process.env) {
   const root = env.CLAUDE_NODE_SEARCH_ROOT || env.HOME || "";
-  const found = spawnSync("bash", ["-c", 'source "$1" && PATH=$2 CLAUDE_NODE_SEARCH_ROOT=$3 HOME=$3 kit_node_find', "kit_node_find",
-    join(import.meta.dirname, "kit-lib.sh"), env.PATH ?? "", root], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
-  const node = found.status === 0 ? found.stdout.replace(/\n$/, "") : "";
-  if (!node) throw new Error(nodeError);
-  const directory = dirname(node);
+  const found = spawnSync("bash", ["-c", 'source "$1" && export PATH=$2 CLAUDE_NODE_SEARCH_ROOT=$3 HOME=$3 KIT_NODE_PIN=$4 KIT_NODE_FOUND_FOR= && node=$(kit_node_find) && printf "%s\\n" "$node" && kit_node_folder "$node"', "kit_node_find",
+    join(import.meta.dirname, "kit-lib.sh"), env.PATH ?? "", root, env.KIT_NODE_PIN ?? ""], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
+  const [node = "", directory = ""] = found.status === 0 ? found.stdout.replace(/\n$/, "").split("\n") : [];
+  if (!node || !directory) throw new Error(nodeError);
   const path = env.PATH ?? "";
-  return { ...env, PATH: path.split(":")[0] === directory ? path : `${directory}${path ? `:${path}` : ""}`, KIT_NODE: node };
+  const first = path.split(":")[0];
+  const keeps = (first.replace(/(.)\/$/, "$1")) === directory;
+  return { ...env, PATH: keeps ? path : `${directory}${path ? `:${path}` : ""}`, KIT_NODE: node };
 }
 
 /**

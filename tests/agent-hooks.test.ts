@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -362,9 +362,11 @@ test("agent cap defaults to five and uses the runtime directory", (t) => {
   assert.equal(result.stderr, "5 subagents running or pending (cap 5): wait for one to finish\n");
 });
 
+// A fake Node: it prints its version and, asked `-p` as kit_node_probe asks, its real path as process.execPath would.
 function fakeNode(path: string, version: string) {
   mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
+  const real = join(realpathSync(dirname(path)), path.slice(dirname(path).length + 1));
+  writeFileSync(path, `#!/bin/sh\nprintf '%s\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\n' '${real.replaceAll("'", "'\\''")}'; fi\n`);
   chmodSync(path, 0o755);
 }
 function nodeEnv(dir: string) {
@@ -524,7 +526,7 @@ const gitEnv = {
   GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_DIR: undefined, GIT_WORK_TREE: undefined, GIT_INDEX_FILE: undefined,
 };
 // A project with a remote, its settings and both branches pushed; the checkout is on `branch`.
-function pushProject(t: { after: (fn: () => void) => void }, branches: Record<string, string> | undefined, branch = "main") {
+function pushProject(t: { after: (fn: () => void) => void }, branches: Record<string, string | boolean> | undefined, branch = "main") {
   const dir = temp(t), work = join(dir, "work");
   const git = (...args: string[]) => {
     const result = spawnSync("git", ["-C", work, ...args], { encoding: "utf8", env: { ...process.env, ...gitEnv } });
@@ -573,7 +575,7 @@ test("the push guard reads the settings of the repo the push reaches: a subfolde
 
 test("direct: false and a direct that is not true keep the normal release advice", (t) => {
   for (const direct of [false, "yes"]) {
-    const { work } = pushProject(t, { land: "dev", release: "main", direct } as unknown as Record<string, string>);
+    const { work } = pushProject(t, { land: "dev", release: "main", direct });
     assert.equal(pushGuard("git push origin main", work).stderr, pushRefused("main"), String(direct));
   }
 });

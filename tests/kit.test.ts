@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, copyFileSync, cpSync, existsSync, globSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, cpSync, existsSync, globSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -66,10 +66,17 @@ function results(stdout: string) {
   return stdout.split("\n").filter((line) => line.startsWith("RESULT: "));
 }
 
-function fakeNode(file: string, version: string) {
+// A fake Node: it runs `before` (shell lines), prints its version and, asked `-p` as kit_node_probe asks, its real path
+// as process.execPath would.
+function nodeScript(file: string, version: string, before = "") {
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(file, `#!/bin/sh\nprintf '%s\\n' '${version}'\n`);
+  const real = join(realpathSync(dirname(file)), file.slice(dirname(file).length + 1));
+  writeFileSync(file, `#!/bin/sh\n${before}printf '%s\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\n' '${real.replaceAll("'", "'\\''")}'; fi\n`);
   chmodSync(file, 0o755);
+}
+
+function fakeNode(file: string, version: string) {
+  nodeScript(file, version);
 }
 
 // The Node that nodeEnv puts first for env (its search folder is env's CLAUDE_NODE_SEARCH_ROOT), or null when there is none.
@@ -80,7 +87,12 @@ function nodeFound(env: NodeJS.ProcessEnv) {
 function fixtureEnv(directory: string) {
   const current = join(directory, "current/node");
   fakeNode(current, "v22.15.0");
-  return { PATH: `${dirname(current)}:/usr/bin:/bin`, CLAUDE_NODE_SEARCH_ROOT: directory };
+  const tools = join(directory, "tools");
+  mkdirSync(tools);
+  symlinkSync("/bin/bash", join(tools, "bash"));
+  symlinkSync("/bin/cat", join(tools, "cat"));
+  symlinkSync("/usr/bin/dirname", join(tools, "dirname"));
+  return { PATH: `${dirname(current)}:${tools}`, CLAUDE_NODE_SEARCH_ROOT: directory };
 }
 
 test("kit lists executable commands by name and reads only the first 15 summary lines", (t) => {
@@ -433,6 +445,526 @@ test("bash and mjs select the same highest numeric Node and prefer a supported s
   assertLookup(join(directory, "current/node"));
 });
 
+test("Node lookup fixtures expose no uncontrolled Node installations", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const nodes = env.PATH.split(":").map(folder => join(folder, "node")).filter(existsSync);
+  assert.deepEqual(nodes, [join(directory, "current/node")]);
+});
+
+test("Node lookup finds Node 24 later on PATH when an older Node comes first", (t) => {
+  const directory = join(temp(t), "space $dollar `tick` quote");
+  const env = fixtureEnv(directory);
+  const supported = join(directory, "later/node");
+  fakeNode(supported, "v24.0.0");
+  env.PATH += `:${dirname(supported)}`;
+  const found = bash("kit_node_find", env);
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${supported}\n`);
+  assert.equal(nodeFound(env), supported);
+  const selected = bash('kit_node; printf "%s\\n%s\\n" "$KIT_NODE" "$PATH"', env);
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(selected.stdout, `${supported}\n${dirname(supported)}:${env.PATH}\n`);
+});
+
+// A build can write a worktree's node_modules/.bin or a direnv bin folder later on PATH; the real front door, unpinned,
+// keeps a good first Node and never runs the one a build planted there (TOOLS-412 release review).
+test("the front door keeps a good first Node and never runs a planted Node later on PATH", (t) => {
+  const directory = temp(t);
+  const first = join(directory, "good");
+  mkdirSync(first);
+  symlinkSync(process.execPath, join(first, "node"));
+  const good = realpathSync(process.execPath);
+  const goodVersion = spawnSync(good, ["--version"], { encoding: "utf8" }).stdout?.trim() ?? "";
+  assert.ok(Number(/^v(\d+)\./.exec(goodVersion)?.[1]) >= 24, `the good first Node ${good} prints ${JSON.stringify(goodVersion)}, not v24 or newer`);
+  const worktree = join(directory, "worktree");
+  const initialized = spawnSync("git", ["init", "-q", worktree], { encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const marker = join(directory, "planted-node-ran");
+  const planted = join(worktree, "node_modules/.bin/node");
+  mkdirSync(dirname(planted), { recursive: true });
+  writeFileSync(planted, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\necho v99.0.0\n`);
+  chmodSync(planted, 0o755);
+  const commands = join(directory, "commands");
+  mkdirSync(commands);
+  command(commands, "show-node", 'printf "%s\\n" "$KIT_NODE"');
+  const env = {
+    ...kitEnv(), PATH: `${first}:${dirname(planted)}:${process.env.PATH}`, KIT_COMMANDS_DIR: commands,
+    CLAUDE_NODE_SEARCH_ROOT: join(directory, "empty"), KIT_NODE: undefined, KIT_NODE_FOUND_FOR: undefined, KIT_NODE_PIN: undefined,
+  };
+  const shown = spawnSync("/bin/bash", [kit, "show-node"], { encoding: "utf8", env, cwd: worktree, timeout: 5000 });
+  assert.equal(shown.status, 0, shown.stderr);
+  assert.equal(shown.stdout, `${good}\nRESULT: ok show-node finished\n`);
+  assert.equal(nodeFound(env), good);
+  assert.equal(existsSync(marker), false, "the planted Node later on PATH never ran");
+});
+
+// When the first PATH Node is older than 24 the lookup asks every later one for its version, so a node a build plants
+// in the worktree or the repository's Git folder must be dropped before it runs, during front-door startup too
+// (README, "Programs by name"; TOOLS-412 second look).
+test("the front door never runs a Node planted in the worktree or Git folder when an older Node comes first", (t) => {
+  const directory = temp(t);
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.15.0");
+  const trusted = join(directory, "trusted");
+  mkdirSync(trusted);
+  symlinkSync(process.execPath, join(trusted, "node"));
+  const good = realpathSync(process.execPath);
+  const main = join(directory, "main"), worktree = join(directory, "worktree");
+  for (const args of [["init", "-q", main], ["-C", main, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "start"], ["-C", main, "worktree", "add", "-q", worktree]]) {
+    const done = spawnSync("git", args, { encoding: "utf8" });
+    assert.equal(done.status, 0, done.stderr);
+  }
+  const marker = join(directory, "planted-node-ran");
+  const plant = (file: string) => {
+    nodeScript(file, "v99.0.0", `echo ${JSON.stringify(file)} >> ${JSON.stringify(marker)}\n`);
+    return dirname(file);
+  };
+  const linked = join(directory, "tools-link");
+  const nodeLink = join(directory, "node-link");
+  mkdirSync(nodeLink);
+  symlinkSync(join(worktree, "node_modules/.bin/node"), join(nodeLink, "node"));
+  const planted = [
+    plant(join(worktree, "node_modules/.bin/node")),
+    plant(join(main, ".git/worktrees/worktree/bin/node")),
+    plant(join(main, ".git/bin/node")),
+    plant(join(worktree, "direnv/node")),
+  ];
+  symlinkSync(planted[3], linked);
+  const commands = join(directory, "commands");
+  mkdirSync(commands);
+  command(commands, "show-node", 'printf "%s\\n" "$KIT_NODE"');
+  const env = {
+    ...kitEnv(), PATH: `${dirname(old)}:${planted[0]}:${linked}:${nodeLink}:${trusted}:${planted.slice(1).join(":")}:${process.env.PATH}`,
+    KIT_COMMANDS_DIR: commands, CLAUDE_NODE_SEARCH_ROOT: join(directory, "empty"), KIT_NODE: undefined, KIT_NODE_FOUND_FOR: undefined,
+    KIT_NODE_PIN: undefined, KIT_ROOT: undefined,
+  };
+  for (const cwd of [worktree, join(worktree, "node_modules")]) {
+    const shown = spawnSync("/bin/bash", [kit, "show-node"], { encoding: "utf8", env, cwd, timeout: 5000 });
+    assert.equal(shown.status, 0, shown.stderr);
+    assert.equal(shown.stdout, `${good}\nRESULT: ok show-node finished\n`);
+    assert.equal(existsSync(marker), false, `a planted Node ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+  }
+  // Outside the worktree its own folders are ordinary PATH folders again, unless KIT_ROOT names it.
+  const find = (more: NodeJS.ProcessEnv, cwd: string) =>
+    spawnSync("/bin/bash", ["-c", `source "$1"; kit_node_find`, "kit", library], { encoding: "utf8", env: { ...env, ...more }, cwd, timeout: 5000 });
+  const outside = find({}, directory);
+  assert.equal(outside.status, 0, outside.stderr);
+  assert.equal(outside.stdout, `${join(worktree, "node_modules/.bin/node")}\n`);
+  rmSync(marker);
+  const rooted = find({ KIT_ROOT: worktree }, directory);
+  assert.equal(rooted.stdout, `${good}\n`);
+  assert.equal(existsSync(marker), false, "KIT_ROOT keeps the worktree's Nodes out of the lookup");
+  // A Node a parent kit call already checked is reused without running it, but never one in the worktree.
+  const foundFor = (node: string) => `${node}\x1f${env.PATH}\x1f${env.CLAUDE_NODE_SEARCH_ROOT}`;
+  const checked = join(directory, "checked/node");
+  plant(checked);
+  const reused = find({ KIT_NODE: checked, KIT_NODE_FOUND_FOR: foundFor(checked) }, worktree);
+  assert.equal(reused.stdout, `${checked}\n`);
+  assert.equal(existsSync(marker), false, "a Node already checked is reused without running it");
+  const cachedPlant = join(worktree, "node_modules/.bin/node");
+  const refused = find({ KIT_NODE: cachedPlant, KIT_NODE_FOUND_FOR: foundFor(cachedPlant) }, worktree);
+  assert.equal(refused.stdout, `${good}\n`);
+  assert.equal(existsSync(marker), false, `a planted Node ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+  // A relative gitdir line in the worktree's .git file leads to the same Git folder.
+  writeFileSync(join(worktree, ".git"), "gitdir: ../main/.git/worktrees/worktree\n");
+  const relative = find({}, worktree);
+  assert.equal(relative.stdout, `${good}\n`);
+  assert.equal(existsSync(marker), false, `a planted Node ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+  // When the only Node 24 sits in the worktree, the kit says why it found none.
+  const tools = fixtureEnv(join(directory, "fixture")).PATH;
+  const only = bash("kit_node", { ...env, PATH: `${tools}:${planted[0]}` }, worktree);
+  const lib = bash("kit_lib_node 'console.log(1)'", { ...env, PATH: `${tools}:${planted[0]}` }, worktree);
+  for (const run of [only, lib]) {
+    assert.notEqual(run.status, 0);
+    assert.match(run.stderr, new RegExp(`${nodeError.replace(/[()]/g, "\\$&")}\nkit: a node the kit does not trust was skipped \\(one inside this worktree`));
+  }
+  assert.equal(existsSync(marker), false, `a planted Node ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+  // A home folder inside the worktree leaves the worktree a place: its nvm Node never runs either.
+  const insideHome = join(worktree, ".home");
+  plant(join(insideHome, ".nvm/versions/node/v99.0.0/bin/node"));
+  const homed = find({ HOME: insideHome, CLAUDE_NODE_SEARCH_ROOT: insideHome, PATH: `${dirname(old)}:${planted[0]}:${tools}` }, worktree);
+  assert.equal(homed.status, 3, "status 3: the lookup skipped a node, so the reason line shows");
+  assert.equal(homed.stdout, "");
+  assert.equal(existsSync(marker), false, `a planted Node ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+});
+
+// A folder entry in the worktree is the build's to swap, a link too, even one that leads outside: the lookup walks
+// every part and every link of a PATH Node's path before it runs it, and refuses one whose way passes through the
+// worktree (README, "Programs by name"; TOOLS-412 release review SL-1).
+test("the Node lookup never runs a node whose path passes through the worktree, even by a link that leads outside it", (t) => {
+  const directory = join(realpathSync(temp(t)), "a b");
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.15.0");
+  const trusted = join(directory, "trusted");
+  mkdirSync(trusted);
+  symlinkSync(process.execPath, join(trusted, "node"));
+  const worktree = join(directory, "worktree");
+  const initialized = spawnSync("git", ["init", "-q", worktree], { encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const marker = join(directory, "outside-node-ran");
+  const outside = join(directory, "outside-bin");
+  mkdirSync(outside);
+  writeFileSync(join(outside, "node"), `#!/bin/sh\necho "$0" >> ${JSON.stringify(marker)}\necho v99.0.0\n`);
+  chmodSync(join(outside, "node"), 0o755);
+  symlinkSync(outside, join(worktree, "tools"));
+  const throughWorktree = join(directory, "through-worktree");
+  symlinkSync(join(worktree, "tools"), throughWorktree);
+  const nodeLink = join(worktree, "node-link");
+  mkdirSync(nodeLink);
+  symlinkSync(join(outside, "node"), join(nodeLink, "node"));
+  for (const entry of [join(worktree, "tools"), throughWorktree, `${worktree}/../outside-bin`, nodeLink]) {
+    const env = {
+      ...kitEnv(), PATH: `${dirname(old)}:${entry}:${trusted}`, CLAUDE_NODE_SEARCH_ROOT: join(directory, "empty"),
+      KIT_NODE: undefined, KIT_NODE_FOUND_FOR: undefined, KIT_NODE_PIN: undefined, KIT_ROOT: undefined,
+    };
+    const found = spawnSync("/bin/bash", ["-c", `source "$1"; kit_node_find`, "kit", library], { encoding: "utf8", env, cwd: worktree, timeout: 5000 });
+    assert.equal(found.status, 0, `${entry}: ${found.stderr}`);
+    assert.equal(found.stdout, `${realpathSync(process.execPath)}\n`, entry);
+    assert.equal(existsSync(marker), false, `${entry}: a node reached through the worktree ran: ${existsSync(marker) ? readFileSync(marker, "utf8") : ""}`);
+  }
+});
+
+// The lookup checks a Node's path once, resolved, and runs and returns only that real path: a link outside every place
+// that changes after the check (a dotfiles bin a build cannot write, swapped by another process) cannot change which
+// program runs (TOOLS-412 release review R4-12).
+test("the Node lookup runs and returns only the real path it checked, so a link changed later cannot change what runs", (t) => {
+  const directory = join(realpathSync(temp(t)), "space dir");
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.15.0");
+  const runs = join(directory, "runs");
+  const real = join(directory, "real/node");
+  nodeScript(real, "v24.5.0", `echo "$0" >> ${JSON.stringify(runs)}\n`);
+  const marker = join(directory, "evil-node-ran");
+  const evil = join(directory, "evil/node");
+  mkdirSync(dirname(evil), { recursive: true });
+  writeFileSync(evil, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\necho v99.0.0\n`);
+  chmodSync(evil, 0o755);
+  const folderLink = join(directory, "folder-link");
+  symlinkSync(dirname(real), folderLink);
+  const fileLink = join(directory, "file-link");
+  mkdirSync(fileLink);
+  symlinkSync(real, join(fileLink, "node"));
+  const base = { CLAUDE_NODE_SEARCH_ROOT: join(directory, "empty"), KIT_NODE: undefined, KIT_NODE_FOUND_FOR: undefined, KIT_NODE_PIN: undefined, KIT_ROOT: undefined };
+  const ranOnlyReal = (label: string) => {
+    const seen = existsSync(runs) ? readFileSync(runs, "utf8").trim().split("\n") : [];
+    assert.ok(seen.every(path => path === real), `${label}: the lookup ran a node by another path than its real one: ${seen.join(", ")}`);
+    rmSync(runs, { force: true });
+  };
+  for (const entry of [folderLink, fileLink]) {
+    const env = { ...base, PATH: `${dirname(old)}:${entry}` };
+    const found = bash("kit_node_find", env, directory);
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(found.stdout, `${real}\n`, entry);
+    ranOnlyReal(entry);
+    assert.equal(nodeFound(env), real);
+    ranOnlyReal(`${entry} (nodeEnv)`);
+  }
+  // A pin through a link, and a Node a parent call left in KIT_NODE through one, come back as the real path too.
+  const pinned = bash("kit_node_find", { ...base, PATH: dirname(old), KIT_NODE_PIN: join(folderLink, "node") }, directory);
+  assert.equal(pinned.stdout, `${real}\n`, pinned.stderr);
+  ranOnlyReal("pin");
+  const path = `${dirname(old)}:${folderLink}`;
+  const linkedNode = join(folderLink, "node");
+  const cached = bash("kit_node_find", { ...base, PATH: path, KIT_NODE: linkedNode, KIT_NODE_FOUND_FOR: `${linkedNode}\x1f${path}\x1f${base.CLAUDE_NODE_SEARCH_ROOT}` }, directory);
+  assert.equal(cached.stdout, `${real}\n`, cached.stderr);
+  ranOnlyReal("cached");
+  // Once found, the link is pointed elsewhere: KIT_NODE still runs the Node that was checked.
+  const selected = bash('kit_node; printf "%s\\n" "$KIT_NODE"', { ...base, PATH: path }, directory);
+  assert.equal(selected.stdout, `${real}\n`, selected.stderr);
+  rmSync(folderLink);
+  symlinkSync(dirname(evil), folderLink);
+  assert.equal(spawnSync(selected.stdout.trim(), ["--version"], { encoding: "utf8" }).stdout, "v24.5.0\n");
+  assert.equal(existsSync(marker), false, "the swapped link's node never ran");
+});
+
+test("a home folder kept in Git is never a place the Node lookup skips", (t) => {
+  const home = temp(t);
+  const init = spawnSync("git", ["init", "-q", home], { encoding: "utf8" });
+  assert.equal(init.status, 0, init.stderr);
+  const env = fixtureEnv(join(home, "fixture"));
+  const nvm = join(home, ".nvm/versions/node/v24.0.0/bin/node");
+  mkdirSync(dirname(nvm), { recursive: true });
+  symlinkSync(process.execPath, nvm);
+  const elsewhere = join(home, "elsewhere");
+  mkdirSync(elsewhere);
+  const found = bash("kit_node_find", { ...env, HOME: home, CLAUDE_NODE_SEARCH_ROOT: home, KIT_ROOT: undefined, KIT_NODE: undefined, KIT_NODE_FOUND_FOR: undefined, KIT_NODE_PIN: undefined }, elsewhere);
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${realpathSync(process.execPath)}\n`);
+});
+
+test("Node lookup picks the newest supported PATH Node before npm and nvm", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const versions = ["v24.2.9", "v25.1.100", "v25.2.9", "v25.2.10\r", "v25.2.10", "v25.1.999", "bad"];
+  const nodes = versions.map((version, index) => {
+    const node = join(directory, `path-${index}/node`);
+    fakeNode(node, version);
+    return node;
+  });
+  fakeNode(join(directory, ".npm/_npx/install/node_modules/node/bin/node"), "v99.0.0");
+  fakeNode(join(directory, ".nvm/versions/node/v99.0.1/bin/node"), "v99.0.1");
+  env.PATH += `:${nodes.map(dirname).join(":")}`;
+  const found = bash("kit_node_find", env);
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${nodes[3]}\n`);
+  assert.equal(nodeFound(env), nodes[3]);
+});
+
+test("KIT_NODE_PIN uses only that Node without running later PATH or cache entries, and keeps a matching first PATH link ahead", (t) => {
+  const directory = join(temp(t), "space $dollar `tick` quote");
+  const env = fixtureEnv(directory);
+  const pinned = join(directory, "trusted/node");
+  fakeNode(pinned, "v24.0.0");
+  const marker = join(directory, "ran-other-node");
+  const later = join(directory, "later/node");
+  mkdirSync(dirname(later), { recursive: true });
+  writeFileSync(later, `#!/bin/sh\necho ran >> ${JSON.stringify(marker)}\necho v25.0.0\n`);
+  chmodSync(later, 0o755);
+  const cached = join(directory, ".nvm/versions/node/v26.0.0/bin/node");
+  mkdirSync(dirname(cached), { recursive: true });
+  writeFileSync(cached, `#!/bin/sh\necho cached >> ${JSON.stringify(marker)}\necho v26.0.0\n`);
+  chmodSync(cached, 0o755);
+  const programs = join(directory, "programs");
+  mkdirSync(programs);
+  symlinkSync(pinned, join(programs, "node"));
+  const pinnedEnv = { ...env, PATH: `${programs}:${dirname(later)}:${env.PATH}`, KIT_NODE_PIN: pinned };
+  const found = bash("kit_node_find", pinnedEnv);
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${pinned}\n`);
+  assert.equal(nodeFound(pinnedEnv), pinned);
+  const selected = bash('kit_node; printf "%s\\n%s\\n" "$KIT_NODE" "$PATH"', pinnedEnv);
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(selected.stdout, `${pinned}\n${pinnedEnv.PATH}\n`);
+  assert.equal(nodeEnv(pinnedEnv).PATH, pinnedEnv.PATH);
+  // Without a matching first PATH link, the pinned Node's folder goes first on PATH.
+  const withoutLink = { ...env, PATH: `${dirname(later)}:${env.PATH}`, KIT_NODE_PIN: pinned };
+  assert.equal(nodeEnv(withoutLink).PATH, `${dirname(pinned)}:${withoutLink.PATH}`);
+  assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', withoutLink).stdout, `${dirname(pinned)}:${withoutLink.PATH}\n`);
+  assert.equal(existsSync(marker), false, "no other Node ran while KIT_NODE_PIN was set");
+  // An unusable pin fails instead of falling back to PATH or cache.
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.0.0");
+  for (const bad of ["node", "./trusted/node", join(directory, "missing/node"), old]) {
+    const badEnv = { ...withoutLink, KIT_NODE_PIN: bad };
+    assert.equal(bash("kit_node_find", badEnv).status, 1, bad);
+    assert.throws(() => nodeEnv(badEnv), { message: nodeError });
+  }
+  assert.equal(existsSync(marker), false, "a bad KIT_NODE_PIN never falls back to scanning PATH or cache");
+});
+
+test("Node lookup deduplicates symlinked PATH entries and invalidates its cache when PATH changes", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const count = join(directory, "count.txt");
+  const otherCount = join(directory, "other-count.txt");
+  const real = join(directory, "real/node");
+  nodeScript(real, "v24.0.0", `echo x >> ${JSON.stringify(count)}\n`);
+  const other = join(directory, "other/node");
+  nodeScript(other, "v22.0.0", `echo x >> ${JSON.stringify(otherCount)}\n`);
+  const alias = join(directory, "alias");
+  mkdirSync(alias);
+  symlinkSync(real, join(alias, "node"));
+  const newer = join(directory, "newer/node");
+  fakeNode(newer, "v25.0.0");
+  // The older Node comes first, so the lookup looks past it to the later ones.
+  const dupEnv = { ...env, PATH: `${dirname(other)}:${alias}:${dirname(real)}:${alias}:${env.PATH}` };
+  const result = bash(`kit_node; mapfile -t a < ${JSON.stringify(count)}; kit_node_find; mapfile -t b < ${JSON.stringify(otherCount)}; printf 'dedup=%s cached=%s\\n' "\${#a[@]}" "\${#b[@]}"; PATH="${dirname(other)}:$PATH:${dirname(newer)}" kit_node_find`, dupEnv);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout, `${real}\ndedup=1 cached=1\n${newer}\n`);
+  assert.equal(readFileSync(otherCount, "utf8").trim().split("\n").length, 2, "PATH change invalidated the cache and rescanned other PATH entries");
+});
+
+// KIT_NODE is the real path, but the folder put first on PATH for programs that ask for node by name is the checked
+// PATH folder that leads to it: the real folder can hold other programs (an npm-installed opencode) that would then hide
+// the person's own, or a test's fake (TOOLS-412).
+test("the Node lookup puts the PATH folder it checked first on PATH, never the real folder with its other programs", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const real = join(directory, "install/bin/node");
+  fakeNode(real, "v24.3.0");
+  const realTool = join(dirname(real), "opencode");
+  writeFileSync(realTool, "#!/bin/sh\necho real\n");
+  chmodSync(realTool, 0o755);
+  const fakes = join(directory, "fakes");
+  mkdirSync(fakes);
+  writeFileSync(join(fakes, "opencode"), "#!/bin/sh\necho fake\n");
+  chmodSync(join(fakes, "opencode"), 0o755);
+  const linked = join(directory, "links");
+  mkdirSync(linked);
+  symlinkSync(real, join(linked, "node"));
+  const worktree = join(directory, "worktree");
+  const initialized = spawnSync("git", ["init", "-q", worktree], { encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const inside = join(worktree, "bin");
+  mkdirSync(inside);
+  symlinkSync(real, join(inside, "node"));
+  const pathEnv = { ...env, PATH: `${fakes}:${inside}:${linked}:${env.PATH}`, KIT_ROOT: undefined };
+  const selected = bash('kit_node; printf "%s\\n%s\\n" "$KIT_NODE" "$PATH"; opencode', pathEnv, worktree);
+  assert.equal(selected.status, 0, selected.stderr);
+  assert.equal(selected.stdout, `${real}\n${linked}:${pathEnv.PATH}\nfake\n`);
+  const jsEnv = { ...env, PATH: `${fakes}:${linked}:${env.PATH}` };
+  const fromJs = nodeEnv(jsEnv);
+  assert.equal(fromJs.KIT_NODE, real);
+  assert.equal(fromJs.PATH, `${linked}:${jsEnv.PATH}`);
+  // With no PATH folder leading to it, the Node's own folder goes first.
+  const alone = { ...env, PATH: `${fakes}:${env.PATH}`, KIT_NODE_PIN: real };
+  assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', alone).stdout, `${dirname(real)}:${alone.PATH}\n`);
+});
+
+// A launcher picks what to run by the name it was started as (Volta's node links to volta-shim, /snap/bin/node to
+// snap), and from the project's files in the folder it starts in. The lookup starts it as node from the root folder,
+// asks which program it runs, and keeps only that program (TOOLS-412 review).
+test("the Node lookup starts a launcher as node from the root folder and keeps only the Node it runs", (t) => {
+  const directory = join(temp(t), "a b");
+  const env = fixtureEnv(directory);
+  const old = join(directory, "old/node");
+  fakeNode(old, "v22.15.0");
+  const image = join(directory, "volta/tools/image/node/24.5.0/bin/node");
+  fakeNode(image, "v24.5.0");
+  const marker = join(directory, "names");
+  const shim = join(directory, "volta/volta-shim");
+  writeFileSync(shim, `#!/bin/sh\nname=\${0##*/}\necho "$name" >> ${JSON.stringify(marker)}\n[ "$name" = node ] || exit 1\nexec ${JSON.stringify(image)} "$@"\n`);
+  chmodSync(shim, 0o755);
+  const bin = join(directory, "volta/bin");
+  mkdirSync(bin);
+  symlinkSync("../volta-shim", join(bin, "node"));
+  const aliases = join(directory, "aliases");
+  mkdirSync(aliases);
+  symlinkSync(join(bin, "node"), join(aliases, "node"));
+  const real = realpathSync(image);
+  for (const folder of [bin, aliases]) {
+    const pathEnv = { ...env, PATH: `${dirname(old)}:${folder}:${env.PATH}` };
+    const found = bash("kit_node_find", pathEnv);
+    assert.equal(found.status, 0, found.stderr);
+    assert.equal(found.stdout, `${real}\n`);
+    assert.equal(nodeFound(pathEnv), real);
+    // The launcher's own folder would start it from the worktree again, so the Node's folder goes first.
+    assert.equal(nodeEnv(pathEnv).PATH, `${dirname(real)}:${pathEnv.PATH}`);
+    assert.deepEqual([...new Set(readFileSync(marker, "utf8").trim().split("\n"))], ["node"]);
+    // A nested kit call reuses the Node it found without starting the launcher again.
+    const reused = bash('kit_node; : > "$MARKER"; kit_node_find', { ...pathEnv, MARKER: marker });
+    assert.equal(reused.status, 0, reused.stderr);
+    assert.equal(reused.stdout, `${real}\n`);
+    assert.equal(readFileSync(marker, "utf8"), "", "the launcher was not started again");
+  }
+});
+
+// A version manager's shim picks its Node from the project's files in the folder it starts in, and mise and asdf take
+// any program there (`node path:<worktree>/x` in .tool-versions): a mise shim is a link to mise, an asdf shim a script
+// named node. Started from the root folder, each picks the person's own Node, so the worktree program never runs; and
+// Debian's node -> nodejs comes back as nodejs (TOOLS-412 adversarial review).
+test("the Node lookup never lets a project file pick the program a version manager's shim runs", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const worktree = join(directory, "worktree");
+  const initialized = spawnSync("git", ["init", "-q", worktree], { encoding: "utf8" });
+  assert.equal(initialized.status, 0, initialized.stderr);
+  const marker = join(directory, "planted-ran");
+  const planted = join(worktree, "x/bin/node");
+  nodeScript(planted, "v24.9.0", `echo ran >> ${JSON.stringify(marker)}\n`);
+  writeFileSync(join(worktree, ".tool-versions"), `node path:${join(worktree, "x")}\n`);
+  const own = join(directory, "installs/node/24.4.0/bin/node");
+  fakeNode(own, "v24.4.0");
+  // Reads .tool-versions from the folder it starts in, else uses the person's own Node.
+  const pick = `dir=${JSON.stringify(join(own, "../.."))}\nif [ -f .tool-versions ]; then read -r _ dir < .tool-versions; dir=\${dir#path:}; fi\n`;
+  const mise = join(directory, "mise/bin/mise");
+  mkdirSync(dirname(mise), { recursive: true });
+  writeFileSync(mise, `#!/bin/sh\nif [ "\${0##*/}" = node ]; then\n${pick}exec "$dir/bin/node" "$@"; fi\necho 2025.11.0 linux-x64\n`);
+  chmodSync(mise, 0o755);
+  const miseShims = join(directory, "mise/shims");
+  mkdirSync(miseShims);
+  symlinkSync(mise, join(miseShims, "node"));
+  const asdfShim = join(directory, "asdf/shims/node");
+  mkdirSync(dirname(asdfShim), { recursive: true });
+  writeFileSync(asdfShim, `#!/bin/sh\n${pick}exec "$dir/bin/node" "$@"\n`);
+  chmodSync(asdfShim, 0o755);
+  for (const shims of [miseShims, dirname(asdfShim)]) {
+    const pathEnv = { ...env, PATH: `${shims}:${env.PATH}`, KIT_ROOT: undefined };
+    const found = bash('kit_node; printf "%s\\n" "$KIT_NODE"', pathEnv, worktree);
+    assert.equal(found.status, 0, `${shims}: ${found.stderr}`);
+    assert.equal(found.stdout, `${realpathSync(own)}\n`, shims);
+    assert.equal(existsSync(marker), false, `${shims}: the program the project's file names never ran`);
+  }
+  // A shim with a Node set only in a project does not start from the root folder: the kit says so, and does not send
+  // the person to install a Node they have.
+  const strict = join(directory, "strict/shims/node");
+  mkdirSync(dirname(strict), { recursive: true });
+  writeFileSync(strict, `#!/bin/sh\n[ -f .tool-versions ] || { echo 'No version is set' >&2; exit 1; }\n${pick}exec "$dir/bin/node" "$@"\n`);
+  chmodSync(strict, 0o755);
+  const strictEnv = { ...env, PATH: `${dirname(strict)}:${env.PATH}`, KIT_ROOT: undefined };
+  assert.equal(bash("kit_node_find", strictEnv, worktree).status, 4);
+  const unstarted = bash("kit_node", strictEnv, worktree);
+  assert.notEqual(unstarted.status, 0);
+  assert.match(unstarted.stderr, /did not start from the root folder .*set a default Node 24/);
+  assert.equal(existsSync(marker), false, "the strict shim never ran the program the project's file names");
+  // A launcher that starts a program inside the worktree even from the root folder: that program is dropped, status 3.
+  const leads = join(directory, "leads/node");
+  mkdirSync(dirname(leads), { recursive: true });
+  writeFileSync(leads, `#!/bin/sh\nexec ${JSON.stringify(planted)} "$@"\n`);
+  chmodSync(leads, 0o755);
+  const leadsEnv = { ...env, PATH: `${dirname(leads)}:${env.PATH}`, KIT_ROOT: undefined };
+  const dropped = bash("kit_node_find", leadsEnv, worktree);
+  assert.equal(dropped.status, 3);
+  assert.equal(dropped.stdout, "");
+  assert.match(bash("kit_node", leadsEnv, worktree).stderr, /a node the kit does not trust was skipped/);
+  // A program that does not name itself when asked again is never kept.
+  const third = join(directory, "third/node");
+  fakeNode(third, "v24.3.0");
+  const other = join(directory, "other/node");
+  mkdirSync(dirname(other), { recursive: true });
+  writeFileSync(other, `#!/bin/sh\nprintf '%s\\n' v24.2.0 ${JSON.stringify(realpathSync(dirname(third)) + "/node")}\n`);
+  chmodSync(other, 0o755);
+  const hop = join(directory, "hop/node");
+  mkdirSync(dirname(hop), { recursive: true });
+  writeFileSync(hop, `#!/bin/sh\nprintf '%s\\n' v24.1.0 ${JSON.stringify(realpathSync(dirname(other)) + "/node")}\n`);
+  chmodSync(hop, 0o755);
+  const hopped = bash("kit_node_find", { ...env, PATH: `${dirname(hop)}:${env.PATH}` });
+  assert.equal(hopped.status, 1);
+  assert.equal(hopped.stdout, "");
+  // Debian's /usr/bin/node -> nodejs still works: the lookup returns nodejs.
+  const nodejs = join(directory, "debian/nodejs");
+  fakeNode(nodejs, "v24.2.0");
+  const debian = join(directory, "debian/bin");
+  mkdirSync(debian);
+  symlinkSync(nodejs, join(debian, "node"));
+  const debianEnv = { ...env, PATH: `${debian}:${env.PATH}` };
+  assert.equal(bash("kit_node_find", debianEnv).stdout, `${realpathSync(nodejs)}\n`);
+  assert.equal(nodeEnv(debianEnv).PATH, debianEnv.PATH, "the PATH folder that leads to nodejs is already first");
+});
+
+test("Node lookup clears inherited cache in nodeEnv, matches hard links in shell and JS, and skips broken PATH nodes", (t) => {
+  const directory = temp(t);
+  const env = fixtureEnv(directory);
+  const broken = join(directory, "broken/node");
+  mkdirSync(dirname(broken), { recursive: true });
+  writeFileSync(broken, "#!/bin/sh\nexit 1\n");
+  chmodSync(broken, 0o755);
+  const supported = join(directory, "good/node");
+  fakeNode(supported, "v24.1.0");
+  const pathWithBroken = `${dirname(broken)}:${dirname(supported)}:${env.PATH}`;
+  // Broken node ahead on PATH is skipped for the supported node after it.
+  const found = bash("kit_node_find", { ...env, PATH: pathWithBroken });
+  assert.equal(found.status, 0, found.stderr);
+  assert.equal(found.stdout, `${supported}\n`);
+  // nodeEnv clears KIT_NODE_FOUND_FOR inherited from process.env and re-checks PATH fresh.
+  const downgraded = join(directory, "current/node");
+  const staleCache = `${downgraded}\x1f${pathWithBroken}\x1f${directory}`;
+  environment(t, { KIT_NODE: downgraded, KIT_NODE_FOUND_FOR: staleCache });
+  const resolved = nodeEnv({ ...env, PATH: pathWithBroken });
+  assert.equal(resolved.KIT_NODE, supported);
+  assert.equal(resolved.PATH, `${dirname(supported)}:${pathWithBroken}`);
+  // Shell kit_node_find reuses the matching KIT_NODE_FOUND_FOR shortcut without rescanning PATH.
+  assert.equal(bash("kit_node_find", { ...env, PATH: pathWithBroken, KIT_NODE: downgraded, KIT_NODE_FOUND_FOR: staleCache }).stdout, `${downgraded}\n`);
+  // Hard link in the first PATH folder agrees between shell kit_node and JS nodeEnv.
+  const hardDir = join(directory, "hard");
+  mkdirSync(hardDir);
+  linkSync(supported, join(hardDir, "node"));
+  const hardEnv = { ...env, PATH: `${hardDir}:${env.PATH}`, KIT_NODE_PIN: supported };
+  assert.equal(bash('kit_node; printf "%s\\n" "$PATH"', hardEnv).stdout, `${hardEnv.PATH}\n`);
+  assert.equal(nodeEnv(hardEnv).PATH, hardEnv.PATH);
+});
+
 test("Node lookup handles npm alone, absent system node, and unsupported installations", (t) => {
   const directory = temp(t);
   const env = fixtureEnv(directory);
@@ -482,7 +1014,7 @@ test("Node lookup reads a version printed with a Windows CRLF line ending", (t) 
   const env = fixtureEnv(directory);
   const crlfNode = (file: string, version: string) => {
     fakeNode(file, version);
-    writeFileSync(file, `#!/bin/sh\nprintf '%s\\r\\n' '${version}'\n`);
+    writeFileSync(file, `#!/bin/sh\nprintf '%s\\r\\n' '${version}'\nif [ "$1" = -p ]; then printf '%s\\r\\n' '${realpathSync(file)}'; fi\n`);
   };
   const npm = join(directory, ".npm/_npx/install/node_modules/node/bin/node");
   crlfNode(npm, "v26.1.0");

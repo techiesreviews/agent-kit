@@ -309,6 +309,20 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   transcript from the original Claude folder into its new private state. `worktrees.sh --prune` removes saved fence folders belonging to pruned worktrees;
   when removing artifacts by hand, read the `cli-state` link and remove that state folder too. A removed session gives a message to start a new build. The lead must check a real Claude login refresh
   before merging a change to this isolation. Checks' private temporary folders are removed when `kit pr` exits.
+  Locked `kit pr` checks also get a fresh per-run `XDG_CONFIG_HOME` inside their private folder so tools such as Wrangler
+  can write local state (for example `metrics.json`) while the real `~/.config` key folders stay masked; non-secret
+  `git/config`, `git/ignore`, `git/attributes` and `fontconfig` entries from the user's config folder are linked in
+  read-only (other `~/.config` settings are not seen by checks). A file `git/config` pulls in by a relative include
+  (`include.path = identity.conf`, an `includeIf` path, and so on down the chain) is linked in read-only at the same
+  relative path, so the identity it holds stays, unless it holds a key (then it stays masked), sits in the worktree or
+  its Git folder, is not a plain file, or the path climbs out of the fresh folder.
+  `kit pr`'s browser specs step (`specs`, except `--list`) also allows writes to the shared port lock files
+  (`$ASE_LOCK_DIR/ase-<port>.lock`, default `/tmp`, ports from `ASE_PORTS`, else `ASE_POOL`, else the 8-slot pool
+  `5226`–`5296`, at most 64 space-separated port numbers between 1 and 65535). `ASE_LOCK_DIR` must be a direct folder
+  with no links on the way, outside home setup and system folders, owned by the current user or sticky root-owned (such
+  as `/tmp`); each lock file must be a single-link regular file owned by the current user. The lock folder itself stays
+  read-only while each lock file is mounted by open handle (`--bind-fd`, or `--bind` on older bubblewrap) so `flock`
+  coordinates across runs on the host.
   A push to a folder remote allows writes only when the destination is a direct bare Git repository folder outside home
   setup and system folders with no links on the way, validated through an open directory handle and re-checked up to
   launch. A destination already inside the worktree or Git common folder needs no separate mount. For an outside folder,
@@ -320,7 +334,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   `$TMPDIR`. On Linux, installed Playwright browsers remain readable at their original cache path when `PLAYWRIGHT_BROWSERS_PATH`
   is unset. There is no bubblewrap fence where the lock is off or runs unwrapped (macOS and Windows); Codex keeps its native profile there.
 - **What the key lock does not do.** On Linux with bubblewrap, a locked build and `kit pr`'s locked checks write only to
-  their worktree, Git common folder and private run state (Write fence, above), and what a build leaves inside its
+  their worktree, Git common folder, private run state and — for `kit pr`'s browser specs step only — the validated
+  shared `ase-<port>.lock` files (Write fence, above), and what a build leaves inside its
   worktree and Git folder still runs later with whoever starts it. Where the lock is off or runs unwrapped (macOS,
   Windows, or `ASE_KEY_GUARD=off`), a build writes wherever the user can (the worktree, the repository's Git folder and
   settings, files under HOME). The kit's own later steps are covered (TOOLS-303):
@@ -707,7 +722,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 
 | Path | What |
 | --- | --- |
-| `kit`, `kit-lib.sh`, `kit-lib.mjs` | the front door and the shared library (a rule the shell and Node both need has one copy, in `kit-lib.mjs`, which the shell asks through Node, the project root, the RESULT line and hiding a URL's user info included; the front door finds Node first and, without Node 24 or newer, or when `kit-lib.mjs` does not load, says so and runs nothing but `--home` and `kit update` (the way to repair the kit); in both cases `kit_result` keeps a small fallback of its own that writes the status and words but holds back each word with a URL; the Node lookup lives only in `kit-lib.sh`) |
+| `kit`, `kit-lib.sh`, `kit-lib.mjs` | the front door and the shared library (a rule the shell and Node both need has one copy, in `kit-lib.mjs`, which the shell asks through Node, the project root, the RESULT line and hiding a URL's user info included; the front door finds Node first and, without Node 24 or newer, or when `kit-lib.mjs` does not load, says so and runs nothing but `--home` and `kit update` (the way to repair the kit); in both cases `kit_result` keeps a small fallback of its own that writes the status and words but holds back each word with a URL; the Node lookup lives only in `kit-lib.sh`, and it never runs or takes a `node` in the worktree or its Git folder, found from the worktree's own files as in Programs by name (the Git folder is found from the `.git` and `commondir` files, which a build can rewrite, so that part trusts the build; the home folder itself is never one of these folders); it walks each node's path as given, part by part and link by link, refuses it when any part, or the folder any link sits in, lies in those folders (a link there that leads outside too), then checks the real path it got once more and starts only that path, from the root folder, where no version manager reads a project's files, to ask for its version and the program it runs (`process.execPath`); that program must pass the same check, is asked again when it is another path, and is the only one the lookup keeps as `KIT_NODE`, runs and returns, so a link changed after the check cannot change which program runs, and a shim (Volta, mise, asdf, nodenv, snap) cannot start a Node the project's files name (a launcher reached by a link named `node`, such as Volta's `volta-shim`, a mise shim or `/snap/bin/node`, is started through its last link named `node`, as it picks what to run by that name); the folder it, and the update timer's service, put first on PATH, for programs that ask for `node` by name, is the first PATH folder that passes the same check and leads to that Node, not the real folder with the other programs installed beside it or named after one Node version (an npx or nvm cache Node, a pin no PATH folder leads to, or, for `kit_node`, a Node a shim starts puts its own folder first, since the shim's folder would start it from the project's folder again; the timer's service, which starts outside every project, keeps the shim's folder, such as `~/.volta/bin`, when the shim started from the root folder starts that Node, and only a cache Node or a pin gives it a folder named after one version); and when it found no Node but skipped one it does not trust, or one did not start from the root folder (a shim with Node 24 set only in a project), it says so and how to fix it (TOOLS-412) |
 | `kit.d/` | one file per shared command, each with a `# kit:` summary line (an inside helper such as `version` says `# kit-inside:` and stays out of the list) |
 | `hooks/` | the guard hooks (`bash-guard`, `agent-cap`, `session-env`, `brief-guard`, `stop-guard`, and the opt-in `status-nudge`) and their `run.sh` |
 | `context-card.mjs`, `learn.mjs`, `worktree.sh`, `tickets.mjs`, `unit.sh`, `review-findings.mjs`, `second-look.json`, … | helpers beside `kit` that commands and a project's forwarders run through `kit --home` |
