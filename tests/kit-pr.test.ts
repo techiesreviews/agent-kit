@@ -1286,6 +1286,8 @@ test("a hotfix on main and its revert there join by themselves, in the release a
   const sync = f.run(["--sync-main", "--no-merge"], { FAKE_EMPTY: "1" });
   assert.equal(sync.status, 0, sync.stdout + sync.stderr);
   assert.match(sync.stdout, /^sync: ok \(origin\/main joins dev, no file changes\)$/m);
+  // A sync carries what passed on its way into main, so the repeat guard is skipped, as for a release.
+  assert.match(sync.stdout, /^repeats: skipped \(a release or sync carries changes that each passed it on their way in\)$/m);
 });
 
 // R12-4: with the pair left out, what is left on main is a copy, so the cut keeps dev's files.
