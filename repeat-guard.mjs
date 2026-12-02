@@ -80,7 +80,7 @@ const git = (root, args) => execFileSync("git", args, { cwd: root, encoding: "ut
 function addedLines(root, base) {
   const lines = [];
   let path = "", number = 0, header = false;
-  for (const text of git(root, ["diff", "--no-color", "--no-ext-diff", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`]).split("\n")) {
+  for (const text of git(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`]).split("\n")) {
     if (text.startsWith("diff ")) { header = true; continue; }
     if (header && text.startsWith("+++ ")) { path = text.slice(4).replace(/^b\//, ""); continue; }
     const hunk = /^@@ -\S+ \+(\d+)/.exec(text);
