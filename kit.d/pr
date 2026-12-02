@@ -14,6 +14,7 @@ import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
 import { resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { fitBody } from "../pr-body.mjs";
+import { checkBranch } from "../repeat-guard.mjs";
 
 const { kitBranch, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
@@ -1106,8 +1107,19 @@ async function main(args) {
       repeatNote = "skipped (a release or sync carries changes that each passed it on their way in)";
       console.log(`repeats: ${repeatNote}`);
     } else {
-      const repeatsChecked = await run("repeats", "node", [resolve(import.meta.dirname, "../repeat-guard.mjs"), "--base", `origin/${flags.base}`]);
-      repeatNote = repeatsChecked.split(/\r?\n/).filter(line => line.startsWith("repeat-guard: ")).map(line => line.slice("repeat-guard: ".length)).join("; ");
+      // In this process with kit pr's own git (one program fewer on every landing); its log holds what the guard prints.
+      const { outcome: checked } = await inProcess("repeats", io => {
+        const outcome = checkBranch({ root, base: `origin/${flags.base}`, git: gitStart, env: { ...env, ...safety(env) } });
+        for (const note of outcome.notes) io.out(`repeat-guard: ${note}\n`);
+        for (const problem of outcome.problems) io.err(`problem: ${problem}\n`);
+        io.out(`${outcome.result}\n`);
+        return outcome;
+      });
+      if (checked.code !== 0) {
+        const more = checked.problems.length > 1 ? ` (and ${checked.problems.length - 1} more in the repeats log)` : "";
+        throw new Error(kitHideUserInfo(`${checked.problems[0] ?? checked.result}${more}`));
+      }
+      repeatNote = checked.notes.join("; ");
       ok("repeats");
     }
 

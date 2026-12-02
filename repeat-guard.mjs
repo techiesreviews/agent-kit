@@ -77,14 +77,18 @@ export function skippedPaths(root) {
   return { skip, problems: [] };
 }
 
-const git = (root, args) => execFileSync("git", args, { cwd: root, encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+// git as [program, arguments before git's own] (kit pr passes its guarded git), with the variables it is given.
+const runGit = (root, args, { git = ["git"], env = process.env } = {}) => {
+  const [program, ...before] = [git].flat();
+  return execFileSync(program, [...before, ...args], { cwd: root, env, encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] });
+};
 
 /** Added lines of base...HEAD. */
-function addedLines(root, base) {
+function addedLines(root, base, options) {
   const lines = [];
   let path = "", number = 0, header = false;
   // Paths come unquoted (core.quotePath off) and a name with a space ends its +++ line with a tab.
-  for (const text of git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`]).split("\n")) {
+  for (const text of runGit(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`], options).split("\n")) {
     if (text.startsWith("diff ")) { header = true; continue; }
     if (header && text.startsWith("+++ ")) { path = text.slice(4).replace(/\t$/, "").replace(/^b\//, ""); continue; }
     const hunk = /^@@ -\S+ \+(\d+)/.exec(text);
@@ -105,28 +109,38 @@ function main(argv) {
   }
   if (!base) { console.error(usage); console.log("RESULT: fail repeat-guard usage"); return 2; }
   let root;
-  try { root = git(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); }
+  try { root = runGit(process.cwd(), ["rev-parse", "--show-toplevel"]).trim(); }
   catch { console.error("repeat-guard: not in a git repo"); console.log("RESULT: fail repeat-guard not in a git repo"); return 1; }
+  const checked = checkBranch({ root, base });
+  for (const note of checked.notes) console.log(`repeat-guard: ${note}`);
+  for (const problem of checked.problems) console.error(`problem: ${problem}`);
+  console.log(checked.result);
+  return checked.code;
+}
+
+/**
+ * The guard on one branch, in the caller's process (kit pr runs it so, one program fewer per landing): its notes,
+ * problem lines, RESULT line and exit code (0 clean, 1 findings or a settings problem, 2 an unreadable base).
+ */
+export function checkBranch({ root, base, git, env }) {
   const { skip, problems } = skippedPaths(root);
-  if (problems.length) {
-    for (const problem of problems) console.error(`problem: ${problem}`);
-    console.log("RESULT: fail repeat-guard settings");
-    return 1;
-  }
+  if (problems.length) return { notes: [], problems, result: "RESULT: fail repeat-guard settings", code: 1 };
   let lines;
-  try { lines = addedLines(root, base); }
-  catch (error) { console.error(`repeat-guard: ${String(error.stderr || error.message).split("\n")[0]}`); console.log("RESULT: fail repeat-guard"); return 2; }
+  try { lines = addedLines(root, base, { git, env }); }
+  catch (error) { return { notes: [], problems: [`${base}...HEAD does not read: ${String(error.stderr || error.message).split("\n")[0]}`], result: "RESULT: fail repeat-guard", code: 2 }; }
   const left = (path) => skip.some(entry => path === entry || path.startsWith(`${entry}/`));
   const skipped = [...new Set(lines.filter(line => left(line.path)).map(line => line.path))];
   const read = lines.filter(line => !left(line.path));
-  console.log(`repeat-guard: ${repeatChecks.length} checks on ${read.length} added line${read.length === 1 ? "" : "s"}`);
-  if (skipped.length) console.log(`repeat-guard: left out (repeatGuard.skip): ${skipped.join(", ")}`);
+  const notes = [`${repeatChecks.length} checks on ${read.length} added line${read.length === 1 ? "" : "s"}`];
+  if (skipped.length) notes.push(`left out (repeatGuard.skip): ${skipped.join(", ")}`);
   const found = findRepeats(read);
-  for (const repeat of found.slice(0, 50)) console.error(`problem: ${repeat.problem}`);
-  if (found.length > 50) console.error(`problem: ${found.length - 50} more`);
-  console.log(found.length ? `RESULT: fail repeat-guard ${found.length} repeat finding${found.length === 1 ? "" : "s"}; fix each, say on its line why it stays, or list built or outside code in repeatGuard.skip`
-    : "RESULT: ok repeat-guard");
-  return found.length ? 1 : 0;
+  const shown = found.slice(0, 50).map(repeat => repeat.problem);
+  if (found.length > 50) shown.push(`${found.length - 50} more`);
+  return {
+    notes, problems: shown, code: found.length ? 1 : 0,
+    result: found.length ? `RESULT: fail repeat-guard ${found.length} repeat finding${found.length === 1 ? "" : "s"}; fix each, say on its line why it stays, or list built or outside code in repeatGuard.skip`
+      : "RESULT: ok repeat-guard",
+  };
 }
 
 if (process.argv[1] && fileURLToPath(import.meta.url) === realpathSync(process.argv[1])) process.exitCode = main(process.argv.slice(2));
