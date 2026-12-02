@@ -46,7 +46,7 @@ test("a removed focus outline is found in styles and markup, unless a focus ring
   for (const [path, text] of [["src/app.css", "button:focus:not(:focus-visible) { outline: none; }"],
     ["src/app.css", "button { outline: none; } /* the ring is a box-shadow on :focus-visible below */"],
     ["src/App.tsx", 'className="focus:outline-none focus-visible:ring-2"'], ["src/app.css", "outline: 2px solid var(--focus);"],
-    ["src/app.css", "outline-offset: 0;"], ["src/app.ts", "const outline = 0;"]])
+    ["src/app.css", "outline-offset: 0;"], ["src/app.ts", "const outline = 0;"], ["src/app.css", "outline: 0.15rem solid var(--focus);"]])
     assert.deepEqual(ids([line(path, text)]), [], text);
 });
 
@@ -95,7 +95,7 @@ test("run on a branch, it fails on each repeat finding with its line and fix, an
   assert.match(ran.stderr, /problem: src\/app\.ts:2: silent-catch: .+/);
   assert.match(ran.stderr, /problem: src\/app\.css:1: focus-outline: .+/);
   assert.doesNotMatch(ran.stderr, /old\.ts/);
-  assert.match(ran.stdout, /RESULT: fail repeat-guard 2 repeat findings; fix each, or say on its line why it stays\n$/);
+  assert.match(ran.stdout, /RESULT: fail repeat-guard 2 repeat findings; fix each, say on its line why it stays, or list built or outside code in repeatGuard\.skip\n$/);
 });
 
 test("a file named in repeatGuard.skip, such as the guard's own test with made-up findings, is left out", t => {
@@ -113,6 +113,47 @@ test("a repeatGuard.skip that is not a list of repo paths fails with a plain lin
   const ran = r.run("--base", "main");
   assert.equal(ran.status, 1, ran.stdout + ran.stderr);
   assert.match(ran.stderr, /problem: scripts\/agents\/kit\.json: repeatGuard\.skip must be a list of repo paths/);
+});
+
+test("a file whose name has a space or a non-English letter is read too", t => {
+  const r = repo(t, { "src/my file.ts": "save().catch(() => {});\n", "src/café.ts": "save().catch(() => {});\n" });
+  const ran = r.run("--base", "main");
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /problem: src\/my file\.ts:1: silent-catch/);
+  assert.match(ran.stderr, /problem: src\/café\.ts:1: silent-catch/);
+});
+
+test("a folder in repeatGuard.skip leaves out the files under it; a path outside the repo is refused", t => {
+  const r = repo(t, { "tests/fixtures/a.ts": "save().catch(() => {});\n",
+    "scripts/agents/kit.json": JSON.stringify({ repeatGuard: { skip: ["tests/fixtures/"] } }) });
+  const ran = r.run("--base", "main");
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^repeat-guard: left out \(repeatGuard\.skip\): tests\/fixtures\/a\.ts$/m);
+  for (const bad of ["../x", "/abs"]) {
+    const refused = repo(t, { "scripts/agents/kit.json": JSON.stringify({ repeatGuard: { skip: [bad] } }) }).run("--base", "main");
+    assert.equal(refused.status, 1, bad);
+    assert.match(refused.stderr, /problem: scripts\/agents\/kit\.json: repeatGuard\.skip must be a list of repo paths/, bad);
+  }
+});
+
+test("a settings file that does not parse is a settings problem, not an empty skip list", t => {
+  const r = repo(t, { "scripts/agents/kit.json": "{ not json" });
+  const ran = r.run("--base", "main");
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /problem: scripts\/agents\/kit\.json does not parse/);
+  assert.match(ran.stdout, /RESULT: fail repeat-guard settings\n$/);
+});
+
+test("a base that does not exist fails with a plain line", t => {
+  const ran = repo(t, {}).run("--base", "origin/nope");
+  assert.equal(ran.status, 2, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /RESULT: fail repeat-guard\n$/);
+});
+
+test("--help prints the usage and ends with a RESULT line", t => {
+  const ran = repo(t, {}).run("--help");
+  assert.equal(ran.status, 0);
+  assert.match(ran.stdout, /Usage: repeat-guard\.mjs --base REF\nRESULT: ok repeat-guard help\n$/);
 });
 
 test("without --base it says how to run it", t => {

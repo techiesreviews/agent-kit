@@ -7,10 +7,12 @@ the month before 2026-12-02. New rows come from the retro step of the rulebook's
 
 ## The guard
 
-`kit pr` runs `repeat-guard.mjs` in every project on the lines a branch adds, and stops on a hit before any other
-check. Run it alone with `node "$(scripts/agents/kit --home)/repeat-guard.mjs" --base origin/<land branch>`.
+`kit pr` runs `repeat-guard.mjs` in every project on the lines a branch adds, right after the skill guard, and stops
+on a hit before the tests, lint and review. Run it alone with
+`node "$(scripts/agents/kit --home)/repeat-guard.mjs" --base origin/<land branch>`.
 
-- A deliberate case passes with a comment on that same line saying why.
+- A deliberate case passes with a comment on that same line saying why. The guard sees only that a comment is there
+  (any `//`, `/*` or `<!--`), not what it says: the review still reads the reason.
 - `repeatGuard.skip` in `scripts/agents/kit.json` lists repo paths (files or folders) the guard leaves out, such as a
   test that holds made-up findings.
 - A release, or a sync with the release branch, skips it: each change it carries passed on its way in.

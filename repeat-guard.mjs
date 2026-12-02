@@ -7,7 +7,7 @@
 // that holds made-up findings. `kit pr` runs it in every project; docs/repeat-findings.md lists the
 // findings, their counts and which check covers each.
 import { execFileSync } from "node:child_process";
-import { readFileSync, realpathSync } from "node:fs";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { kitSettingsFile } from "./kit-lib.mjs";
@@ -40,7 +40,7 @@ export const repeatChecks = [
     rule: "The keyboard reaches and shows everything: never remove the focus outline without a focus ring",
     files: styled,
     finds: (text) => !commented(text) && !/:not\(:focus-visible\)|focus-visible:/.test(text) &&
-      (/\boutline\s*:\s*["']?(?:none|0)\b/.test(text) || /(?:^|[\s"'`:])outline-none\b/.test(text)),
+      (/\boutline\s*:\s*["']?(?:none|0)(?![\w.])/.test(text) || /(?:^|[\s"'`:])outline-none\b/.test(text)),
     fix: "keep a visible focus ring (style :focus-visible instead), or say on this line where the replacement ring is",
   },
 ];
@@ -59,8 +59,11 @@ export function findRepeats(lines) {
 
 /** The repo paths `repeatGuard.skip` leaves out, and any problem with the setting. */
 export function skippedPaths(root) {
+  const file = join(root, kitSettingsFile);
+  if (!existsSync(file)) return { skip: [], problems: [] };
   let settings;
-  try { settings = JSON.parse(readFileSync(join(root, kitSettingsFile), "utf8")); } catch { return { skip: [], problems: [] }; }
+  try { settings = JSON.parse(readFileSync(file, "utf8")); }
+  catch (error) { return { skip: [], problems: [`${kitSettingsFile} does not parse: ${error.message}`] }; }
   const list = settings?.repeatGuard?.skip;
   if (list == null) return { skip: [], problems: [] };
   const bad = `${kitSettingsFile}: repeatGuard.skip must be a list of repo paths (files or folders)`;
@@ -80,9 +83,10 @@ const git = (root, args) => execFileSync("git", args, { cwd: root, encoding: "ut
 function addedLines(root, base) {
   const lines = [];
   let path = "", number = 0, header = false;
-  for (const text of git(root, ["diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`]).split("\n")) {
+  // Paths come unquoted (core.quotePath off) and a name with a space ends its +++ line with a tab.
+  for (const text of git(root, ["-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", "-U0", `${base}...HEAD`]).split("\n")) {
     if (text.startsWith("diff ")) { header = true; continue; }
-    if (header && text.startsWith("+++ ")) { path = text.slice(4).replace(/^b\//, ""); continue; }
+    if (header && text.startsWith("+++ ")) { path = text.slice(4).replace(/\t$/, "").replace(/^b\//, ""); continue; }
     const hunk = /^@@ -\S+ \+(\d+)/.exec(text);
     if (hunk) { header = false; number = Number(hunk[1]); continue; }
     if (header) continue;
@@ -96,7 +100,7 @@ function main(argv) {
   let base = "";
   for (let at = 0; at < argv.length; at++) {
     if (argv[at] === "--base" && argv[at + 1]) base = argv[++at];
-    else if (argv[at] === "--help" || argv[at] === "-h") { console.log(usage); return 0; }
+    else if (argv[at] === "--help" || argv[at] === "-h") { console.log(usage); console.log("RESULT: ok repeat-guard help"); return 0; }
     else { console.error(usage); console.log("RESULT: fail repeat-guard usage"); return 2; }
   }
   if (!base) { console.error(usage); console.log("RESULT: fail repeat-guard usage"); return 2; }
@@ -120,7 +124,7 @@ function main(argv) {
   const found = findRepeats(read);
   for (const repeat of found.slice(0, 50)) console.error(`problem: ${repeat.problem}`);
   if (found.length > 50) console.error(`problem: ${found.length - 50} more`);
-  console.log(found.length ? `RESULT: fail repeat-guard ${found.length} repeat finding${found.length === 1 ? "" : "s"}; fix each, or say on its line why it stays`
+  console.log(found.length ? `RESULT: fail repeat-guard ${found.length} repeat finding${found.length === 1 ? "" : "s"}; fix each, say on its line why it stays, or list built or outside code in repeatGuard.skip`
     : "RESULT: ok repeat-guard");
   return found.length ? 1 : 0;
 }
