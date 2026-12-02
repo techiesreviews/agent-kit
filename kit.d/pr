@@ -1098,6 +1098,18 @@ async function main(args) {
     // Every note: the line check's, and which own skills (skillGuard.allow) passed the path check.
     const guardNote = skillsChecked.split(/\r?\n/).filter(line => line.startsWith("skill-guard: ")).map(line => line.slice("skill-guard: ".length)).join("; ");
     ok("skills");
+    // Review findings that came back again and again are checks now (TOOLS-515): a fixed wait, a catch that throws the
+    // error away, a removed focus outline, each in a line the branch adds (repeat-guard.mjs; docs/kitchen.md, "Repeat findings").
+    // A release or a sync carries slices that each passed it on their way into dev, some from before the guard.
+    let repeatNote;
+    if (flags.release || flags.syncMain) {
+      repeatNote = "skipped (a release or sync carries changes that each passed it on their way in)";
+      console.log(`repeats: ${repeatNote}`);
+    } else {
+      const repeatsChecked = await run("repeats", "node", [resolve(import.meta.dirname, "../repeat-guard.mjs"), "--base", `origin/${flags.base}`]);
+      repeatNote = repeatsChecked.split(/\r?\n/).filter(line => line.startsWith("repeat-guard: ")).map(line => line.slice("repeat-guard: ".length)).join("; ");
+      ok("repeats");
+    }
 
     // The browser specs (ticket ke-88), as lines for the PR body: spec-runner.mjs, run with this landing's kit and locks.
     async function browserSpecs(changes, settings) {
@@ -1147,7 +1159,7 @@ async function main(args) {
     const ux = flags.release ? { ok: true } : uxCheck();
     if (ux.line) console.log(ux.line);
     const tests = [`Tier: ${plan.tier} (${plan.reason})`, ...(features.line ? [features.line] : []), ...(ux.line ? [ux.line] : []), "",
-      `- skill guard: ok${guardNote ? ` — ${guardNote}` : ""}`, ...(releaseCheck ? [`- kit release-check --land: ${releaseCheck}`] : [])];
+      `- skill guard: ok${guardNote ? ` — ${guardNote}` : ""}`, `- repeat guard: ${repeatNote.startsWith("skipped") ? repeatNote : `ok${repeatNote ? ` — ${repeatNote}` : ""}`}`, ...(releaseCheck ? [`- kit release-check --land: ${releaseCheck}`] : [])];
     // The unit test files (paths.unitTests) the focused run picks from, wherever they live.
     const unitFiles = (await git("tier", ["ls-files", "-z"])).split("\0").filter(path => path && unitTestFile(path, settings));
     const sources = () => Object.fromEntries(unitFiles.map(path => [path, readFileSync(join(root, path), "utf8")]));
