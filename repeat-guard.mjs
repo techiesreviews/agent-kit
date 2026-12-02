@@ -46,11 +46,12 @@ export const repeatChecks = [
 ];
 
 /** The repeat findings among added lines ({ path, line, text }), each with a plain problem line. */
+// A line may say it is in a Node script with no extension (`node: true`), such as a kit command in kit.d/.
 export function findRepeats(lines) {
   const found = [];
-  for (const { path, line, text } of lines) {
+  for (const { path, line, text, node } of lines) {
     for (const check of repeatChecks) {
-      if (check.files.test(path) && check.finds(text))
+      if (check.files.test(node ? `${path}.mjs` : path) && check.finds(text))
         found.push({ path, line, check: check.id, problem: `${path}:${line}: ${check.id}: ${check.fix} (${check.rule})` });
     }
   }
@@ -97,6 +98,18 @@ function addedLines(root, base, options) {
     if (text.startsWith("+") && path !== "/dev/null") lines.push({ path, line: number++, text: text.slice(1) });
     else if (!text.startsWith("-") && !text.startsWith("\\")) number++;
   }
+  // A file with no extension is read when its first line starts Node (#!/usr/bin/env node): one git call per such file.
+  const node = new Map();
+  for (const entry of lines) {
+    if (/\.[^/]*$/.test(entry.path)) continue;
+    if (!node.has(entry.path)) {
+      let first = "";
+      try { first = runGit(root, ["cat-file", "-p", `HEAD:${entry.path}`], options).split("\n", 1)[0]; }
+      catch { first = ""; } // a file the branch deletes or that is no blob has no first line to read
+      node.set(entry.path, /^#!.*\bnode\b/.test(first));
+    }
+    if (node.get(entry.path)) entry.node = true;
+  }
   return lines;
 }
 
@@ -120,7 +133,8 @@ function main(argv) {
 
 /**
  * The guard on one branch, in the caller's process (kit pr runs it so, one program fewer per landing): its notes,
- * problem lines, RESULT line and exit code (0 clean, 1 findings or a settings problem, 2 an unreadable base).
+ * problem lines (at most 50 findings and a line counting the rest), how many findings, RESULT line and exit code
+ * (0 clean, 1 findings or a settings problem, 2 an unreadable base).
  */
 export function checkBranch({ root, base, git, env }) {
   const { skip, problems } = skippedPaths(root);
@@ -137,7 +151,7 @@ export function checkBranch({ root, base, git, env }) {
   const shown = found.slice(0, 50).map(repeat => repeat.problem);
   if (found.length > 50) shown.push(`${found.length - 50} more`);
   return {
-    notes, problems: shown, code: found.length ? 1 : 0,
+    notes, problems: shown, count: found.length, code: found.length ? 1 : 0,
     result: found.length ? `RESULT: fail repeat-guard ${found.length} repeat finding${found.length === 1 ? "" : "s"}; fix each, say on its line why it stays, or list built or outside code in repeatGuard.skip`
       : "RESULT: ok repeat-guard",
   };

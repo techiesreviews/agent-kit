@@ -162,7 +162,7 @@ undoes a newer rule.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
 - The PR says: "Reviewed with review-loop: N rounds with <model>. Verdict: approved".
-- Retro after each card: "how do we never have to say this again?" A repeat becomes a kit check ([list](repeat-findings.md)).
+- Retro per card: "how do we never have to say this again?" A repeat becomes a check: kit `docs/repeat-findings.md`.
 <!-- review-loop:end -->
 
 `kit pr` counts the fix rounds from the review records (each earlier head at which a review, Claude's or a second
