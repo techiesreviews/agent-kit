@@ -1116,7 +1116,7 @@ async function main(args) {
         return outcome;
       });
       if (checked.code !== 0) {
-        const more = checked.problems.length > 1 ? ` (and ${checked.problems.length - 1} more in the repeats log)` : "";
+        const more = checked.count > 1 ? ` (and ${checked.count - 1} more in the repeats log)` : "";
         throw new Error(kitHideUserInfo(`${checked.problems[0] ?? checked.result}${more}`));
       }
       repeatNote = checked.notes.join("; ");

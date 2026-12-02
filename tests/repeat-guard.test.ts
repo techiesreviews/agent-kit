@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
-import { findRepeats, repeatChecks } from "../repeat-guard.mjs";
+import { checkBranch, findRepeats, repeatChecks } from "../repeat-guard.mjs";
 import { kitEnv } from "./support/kit-env.ts";
 
 const guard = resolve("repeat-guard.mjs");
@@ -77,7 +77,7 @@ function repo(t: TestContext, files: Record<string, string>) {
   }
   git("add", "-A");
   git("commit", "-qm", "change", "--allow-empty");
-  return { run: (...args: string[]) => spawnSync("node", [guard, ...args], { cwd: directory, env, encoding: "utf8" }) };
+  return { directory, env, run: (...args: string[]) => spawnSync("node", [guard, ...args], { cwd: directory, env, encoding: "utf8" }) };
 }
 
 test("run on a branch, it reads only the lines the branch adds and passes a clean change", t => {
@@ -121,6 +121,23 @@ test("a file whose name has a space or a non-English letter is read too", t => {
   assert.equal(ran.status, 1, ran.stdout + ran.stderr);
   assert.match(ran.stderr, /problem: src\/my file\.ts:1: silent-catch/);
   assert.match(ran.stderr, /problem: src\/café\.ts:1: silent-catch/);
+});
+
+test("a Node script with no extension (a kit command) is read; a shell script with none is not", t => {
+  const r = repo(t, { "bin/tool": "#!/usr/bin/env node\nsave().catch(() => {});\n", "bin/run": "#!/usr/bin/env bash\nsave().catch(() => {});\n" });
+  const ran = r.run("--base", "main");
+  assert.equal(ran.status, 1, ran.stdout + ran.stderr);
+  assert.match(ran.stderr, /problem: bin\/tool:2: silent-catch/);
+  assert.doesNotMatch(ran.stderr, /bin\/run/);
+});
+
+test("past 50 findings it shows 50 and counts the rest", t => {
+  const bad = Array.from({ length: 60 }, () => "save().catch(() => {});").join("\n");
+  const r = repo(t, { "src/app.ts": `${bad}\n` });
+  const checked = checkBranch({ root: r.directory, base: "main", env: r.env });
+  assert.equal(checked.count, 60);
+  assert.equal(checked.problems.length, 51);
+  assert.equal(checked.problems.at(-1), "10 more");
 });
 
 test("a folder in repeatGuard.skip leaves out the files under it; a path outside the repo is refused", t => {
