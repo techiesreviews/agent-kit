@@ -1099,7 +1099,7 @@ async function main(args) {
     const guardNote = skillsChecked.split(/\r?\n/).filter(line => line.startsWith("skill-guard: ")).map(line => line.slice("skill-guard: ".length)).join("; ");
     ok("skills");
     // Review findings that came back again and again are checks now (TOOLS-515): a fixed wait, a catch that throws the
-    // error away, a removed focus outline, each in a line the branch adds (repeat-guard.mjs; docs/kitchen.md, "Repeat findings").
+    // error away, a removed focus outline, each in a line the branch adds (repeat-guard.mjs; docs/repeat-findings.md).
     // A release or a sync carries slices that each passed it on their way into dev, some from before the guard.
     let repeatNote;
     if (flags.release || flags.syncMain) {

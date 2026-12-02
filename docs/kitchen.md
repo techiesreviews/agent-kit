@@ -147,7 +147,7 @@ says where its job went.
 
 The two-line status notes (the after-merge note, the Board drive's check-in) keep their two-line shape (done, then running/next); when the lead passes them on, anything he must answer or do goes first.
 
-The start marker carries the rule's version. Raise it (v2, v3 …) whenever the text changes: `kit init` brings a
+Each start marker carries its rule's version. Raise it whenever the text changes: `kit init` brings a
 project's copy up to date only when the rulebook's version is higher, so a machine with an older kit never
 undoes a newer rule.
 
@@ -162,10 +162,8 @@ undoes a newer rule.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
 - The PR says: "Reviewed with review-loop: N rounds with <model>. Verdict: approved".
-- Retro after each card: ask "how do we never have to say this again?". A finding that came back from an earlier card becomes a check the kit runs every time (a pattern in `repeat-guard.mjs`, a lint rule, a kit check or a doctor item), listed in the rulebook's "Repeat findings"; a finding that needs judgement stays a review point.
+- Retro after each card: "how do we never have to say this again?" A repeat becomes a kit check ([list](repeat-findings.md)).
 <!-- review-loop:end -->
-
-The start marker carries this rule's version too (v2, v3 …).
 
 `kit pr` counts the fix rounds from the review records (each earlier head at which a review, Claude's or a second
 look, left a finding above a nit), and the second look follows the same budget: once it is used, only blockers block
@@ -179,30 +177,6 @@ section.
 
 Known limits of the review loop today (waived follow-ups): "disputed after two replies" is not detected, so the lead
 tells Lex both sides by hand.
-
-### Repeat findings
-
-Review findings that came back on two or more cards, counted from the review records of agent-kit, the Native Site
-Editor, script-editor, techies-prompter, video-review and camframe in the month before 2026-12-02 (TOOLS-515), and the
-check that covers each. `kit pr` runs `repeat-guard.mjs` in every project on the lines a branch adds and stops on a hit,
-before any other check; run it alone with `node "$(scripts/agents/kit --home)/repeat-guard.mjs" --base origin/<land branch>`.
-A deliberate case passes with a comment on that same line saying why. `repeatGuard.skip` in `scripts/agents/kit.json`
-lists repo paths (files or folders) the guard leaves out, such as a test that holds made-up findings. A release or a
-sync with the release branch skips it: each change in it passed on its way in.
-
-| Finding that came back | Cards | Check |
-| --- | --- | --- |
-| A catch that throws the error away (`.catch(() => {})`, an empty `catch {}`) | 12 branches in 6 projects | `repeat-guard.mjs`: `silent-catch` |
-| A fixed wait in a test (`waitForTimeout`) instead of waiting on what the page shows | 3 to 6 branches | `repeat-guard.mjs`: `fixed-wait` |
-| A removed focus outline with no focus ring in its place | 5 branches in 2 projects | `repeat-guard.mjs`: `focus-outline` |
-| A ticket closed without evidence | 21 branches | already a check: the ticket evidence check in `tickets.mjs` |
-| A test that touches the real home folder | 7 branches | already a check: `npm run test:kit-clean` (kit-tests-clean) |
-| Words a person cannot follow | 115+ citations | judgement: stays a review point |
-| Docs left out of date by a change | 65 branches | judgement: stays a review point |
-| A proof or a write that does not survive an await, a race, a stale read | 75 citations | judgement: stays a review point |
-| A screen that does not work on a phone | 20 citations | judgement: stays a review point |
-
-New rows come from the retro step of the [Review loop](#review-loop).
 
 ## Who cooks (pins from 2026-10-22)
 
