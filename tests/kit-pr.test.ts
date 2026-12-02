@@ -550,7 +550,7 @@ test("a project with only checks.test: pr --dry-run runs only npm test and skips
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
 test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
@@ -603,6 +603,15 @@ test("kit pr stops before any check when the branch tracks a skill file, naming 
     assert.deepEqual(f.calls(), []);
     assert.ok(!result.stdout.split("\n").includes("skills: ok"), result.stdout);
   }
+});
+
+test("kit pr stops before any check on a repeat review finding, naming its line and the fix", t => {
+  const f = fixture(t, { "src/app.js": "export const app = 1;\nsave().catch(() => {});\n" }, {}, { settings: playground, workflows: false }); // a made-up repeat finding
+  const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /src\/app\.js:2: silent-catch: handle or report the error/);
+  assert.deepEqual(f.calls(), []);
+  assert.ok(!result.stdout.split("\n").includes("repeats: ok"), result.stdout);
 });
 
 test("--base main is an ordinary PR when main is both land and release, and still needs --release when land is dev", t => {

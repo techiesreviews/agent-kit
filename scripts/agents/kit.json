@@ -19,5 +19,6 @@
     "kit": ["^(?!tests/|scripts/agents/kit\\.json$|[^/]+\\.md$)"],
     "unitTests": ["^tests/[^/]+\\.test\\.ts$"]
   },
-  "standards": ["AGENTS.md"]
+  "standards": ["AGENTS.md"],
+  "repeatGuard": { "skip": ["tests/repeat-guard.test.ts"] }
 }

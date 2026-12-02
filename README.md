@@ -55,7 +55,8 @@ concurrency (by changed paths and the ticket's words; `paths.risky` in the setti
 only nits ends the loop. Round 2 and later review only the code changed since the last review and the open finding ids (`R1-1`, …),
 each marked resolved or still open; `kit pr` puts the line "Reviewed with review-loop: N rounds with <model>. Verdict: approved" and a
 findings ledger in the PR, and an out-of-budget run is reported, never approved. The rule's one source is the "Review loop" section of
-`docs/kitchen.md`; briefs carry it and `kit init` points projects at it.
+`docs/kitchen.md`; briefs carry it and `kit init` points projects at it. Its last step is a retro: a finding that came back
+becomes a check the kit runs every time, listed under "Repeat findings" there.
 
 The PR's review block says "Verdict: pending" while a new head (after a "behind" rebase) is reviewed and "not approved" when that review stops the landing or does not finish; a review with only nits is reused after a rebase with the same patch; the ledger lists the second look's findings as SL-<n> rows; an out-of-budget report counts every open item and shows the builder's declined findings with their reasons. A second look that no model could take is written into the PR block as "second look: skipped (<reason>)"; one that ran is named there in plain words, such as "Second look by gpt-6.1-sol (GPT through Codex).". An out-of-budget should lands as a follow-up.
 
@@ -733,6 +734,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `systemd/` | the update timer and service `kit update --install-timer` writes into `~/.config/systemd/user/` |
 | `docs/` | the shared kitchen rulebook, the template for a project's extras, and the flow chart (`flow-chart.html`) |
 | `skill-guard.mjs` | keeps paid skills out of every repo (below) |
+| `repeat-guard.mjs` | stops `kit pr` in every project on a line that repeats a review finding that kept coming back (a swallowed error, a fixed wait, a removed focus outline); the rulebook's "Repeat findings" lists them, and `repeatGuard.skip` in the settings leaves paths out |
 | `tests/` | one test file per command or helper |
 
 ## Paid skills never go public
