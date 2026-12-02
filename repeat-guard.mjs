@@ -4,7 +4,7 @@
 // 2026-12-02: a fixed wait in a script, a catch that throws the error away, and a removed focus outline. A line
 // that says why it stays (a comment on that same line) passes, so a deliberate case costs one short note.
 // `repeatGuard.skip` in scripts/agents/kit.json lists repo paths (files or folders) it leaves out, such as a test
-// that holds made-up findings. `kit pr` runs it in every project; docs/kitchen.md, "Repeat findings", lists the
+// that holds made-up findings. `kit pr` runs it in every project; docs/repeat-findings.md lists the
 // findings, their counts and which check covers each.
 import { execFileSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";

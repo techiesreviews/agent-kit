@@ -1082,10 +1082,9 @@ const resultLine = (stdout: string) => stdout.trimEnd().split("\n").at(-1)!.repl
 // No stop sends its reader back to the command that just stopped (the sync's cherry-pick advice is the one rerun, and it is tested).
 const noRerun = (stdout: string) => assert.doesNotMatch(resultLine(stdout), /run this again|run kit pr --sync-main again|run kit pr again/);
 
-// TOOLS-325: a release once landed on main as copied commits (a rebase merge), so dev and main split and the next release conflicted.
 test("a release skips the repeat guard: what it carries passed on its way into dev, some of it from before the guard", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
-  f.git("checkout", "-q", "dev"); f.commit("Landed before the guard", "old.ts", "save().catch(() => {});\n"); f.git("push", "-q", "origin", "dev");
+  f.git("checkout", "-q", "dev"); f.commit("Landed before the guard", "old.ts", "save().catch(() => {});\n"); f.git("push", "-q", "origin", "dev"); // a made-up repeat finding
   f.git("checkout", "-q", "-b", "release/cut");
   const result = f.run(["--base", "main", "--release"], { ...real, FAKE_LAND_MERGE: peer });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -1093,6 +1092,7 @@ test("a release skips the repeat guard: what it carries passed on its way into d
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /\n- repeat guard: skipped \(a release or sync carries/);
 });
 
+// TOOLS-325: a release once landed on main as copied commits (a rebase merge), so dev and main split and the next release conflicted.
 test("a release lands into main by itself once CI passes, as a real merge commit that keeps main inside dev's history", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
