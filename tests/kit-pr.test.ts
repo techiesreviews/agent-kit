@@ -550,7 +550,7 @@ test("a project with only checks.test: pr --dry-run runs only npm test and skips
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
 test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
@@ -603,6 +603,15 @@ test("kit pr stops before any check when the branch tracks a skill file, naming 
     assert.deepEqual(f.calls(), []);
     assert.ok(!result.stdout.split("\n").includes("skills: ok"), result.stdout);
   }
+});
+
+test("kit pr stops before any check on a repeat review finding, naming its line and the fix", t => {
+  const f = fixture(t, { "src/app.js": "export const app = 1;\nsave().catch(() => {});\n" }, {}, { settings: playground, workflows: false }); // a made-up repeat finding
+  const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout + result.stderr, /src\/app\.js:2: silent-catch: handle or report the error/);
+  assert.deepEqual(f.calls(), []);
+  assert.ok(!result.stdout.split("\n").includes("repeats: ok"), result.stdout);
 });
 
 test("--base main is an ordinary PR when main is both land and release, and still needs --release when land is dev", t => {
@@ -1073,6 +1082,16 @@ const resultLine = (stdout: string) => stdout.trimEnd().split("\n").at(-1)!.repl
 // No stop sends its reader back to the command that just stopped (the sync's cherry-pick advice is the one rerun, and it is tested).
 const noRerun = (stdout: string) => assert.doesNotMatch(resultLine(stdout), /run this again|run kit pr --sync-main again|run kit pr again/);
 
+test("a release skips the repeat guard: what it carries passed on its way into dev, some of it from before the guard", t => {
+  const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
+  f.git("checkout", "-q", "dev"); f.commit("Landed before the guard", "old.ts", "save().catch(() => {});\n"); f.git("push", "-q", "origin", "dev"); // a made-up repeat finding
+  f.git("checkout", "-q", "-b", "release/cut");
+  const result = f.run(["--base", "main", "--release"], { ...real, FAKE_LAND_MERGE: peer });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^repeats: skipped \(a release or sync carries changes that each passed it on their way in\)$/m);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /\n- repeat guard: skipped \(a release or sync carries/);
+});
+
 // TOOLS-325: a release once landed on main as copied commits (a rebase merge), so dev and main split and the next release conflicted.
 test("a release lands into main by itself once CI passes, as a real merge commit that keeps main inside dev's history", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
@@ -1267,6 +1286,8 @@ test("a hotfix on main and its revert there join by themselves, in the release a
   const sync = f.run(["--sync-main", "--no-merge"], { FAKE_EMPTY: "1" });
   assert.equal(sync.status, 0, sync.stdout + sync.stderr);
   assert.match(sync.stdout, /^sync: ok \(origin\/main joins dev, no file changes\)$/m);
+  // A sync carries what passed on its way into main, so the repeat guard is skipped, as for a release.
+  assert.match(sync.stdout, /^repeats: skipped \(a release or sync carries changes that each passed it on their way in\)$/m);
 });
 
 // R12-4: with the pair left out, what is left on main is a copy, so the cut keeps dev's files.

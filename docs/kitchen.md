@@ -16,9 +16,9 @@ detail](#the-steps-in-detail) below hold what each step uses and when it is done
 1. **Card.** The idea is a card on the board with a goal and a "Done when" list (Lex or the lead,
    `kit ticket`).
 2. **Grill.** Before any helper starts, the lead opens a question round for Lex in its own desk thread
-   (the `grilling` skill): what the card must do, what it must not, how he will know it works. His
-   answers go on the card as a dated comment. Every card has one, bug fixes and work behind the scenes
-   included; a question the helper finds later goes back to the lead, never guessed.
+   (grill-with-docs): what the card must do, what it must not, how he will know it works. Every card has
+   one, bug fixes and work behind the scenes included; a question the helper finds later goes back to the
+   lead, never guessed.
 3. **Prototype, for anything he sees or clicks.** A clickable prototype he tries before the build (the
    `prototype` skill, or an HTML page shown with T3 `html_render`), linked from the card. A bug fix or
    work behind the scenes skips this step, never the grill.
@@ -147,13 +147,13 @@ says where its job went.
 
 The two-line status notes (the after-merge note, the Board drive's check-in) keep their two-line shape (done, then running/next); when the lead passes them on, anything he must answer or do goes first.
 
-The start marker carries the rule's version. Raise it (v2, v3 …) whenever the text changes: `kit init` brings a
+Each start marker carries its rule's version. Raise it whenever the text changes: `kit init` brings a
 project's copy up to date only when the rulebook's version is higher, so a machine with an older kit never
 undoes a newer rule.
 
 ## Review loop
 
-<!-- review-loop:start v3 -->
+<!-- review-loop:start v4 -->
 - Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
@@ -162,9 +162,8 @@ undoes a newer rule.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
 - The PR says: "Reviewed with review-loop: N rounds with <model>. Verdict: approved".
+- Retro per card: "how do we never have to say this again?" A repeat becomes a check: kit `docs/repeat-findings.md`.
 <!-- review-loop:end -->
-
-The start marker carries this rule's version too (v2, v3 …).
 
 `kit pr` counts the fix rounds from the review records (each earlier head at which a review, Claude's or a second
 look, left a finding above a nit), and the second look follows the same budget: once it is used, only blockers block
@@ -228,11 +227,12 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
 
 ### 2. Grill
 
-- **Use:** the `grilling` skill with Lex in the card's own desk thread; `research` (AFK, on a `research/*` branch)
+- **Use:** grill-with-docs (`grilling` + `domain-modeling`) with Lex in the card's own desk thread; `research` (AFK, on a `research/*` branch)
   for facts; `teach` when Lex wants a concept explained.
 - **Decides:** Lex answers; meanwhile an easy-to-undo question may take its recommended answer, named in that thread
   ([What waits for Lex](#what-waits-for-lex)).
-- **Evidence:** his answers as a dated comment on the card (a ticket file: its `## Resolution (date)`).
+- **Evidence:** his answers as a dated comment on the card (a ticket file: its `## Resolution (date)`); settled words
+  in `GLOSSARY.md` (or `CONTEXT.md`), trade-offs in `docs/adr/` (Lex, 2026-12-03).
 - **Done when:** every question the build depends on is answered.
 
 <a id="3-mock-up-before-any-visible-build"></a>
