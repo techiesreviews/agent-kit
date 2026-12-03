@@ -16,7 +16,7 @@ _Avoid_: orchestrator, manager
 
 **Helper**:
 An agent thread that builds one card from its brief and reports back to its lead; it never writes to the board.
-_Avoid_: worker, child (see the open questions on this word)
+_Avoid_: worker, child (see Flagged ambiguities)
 
 **Reviewer**:
 The agent that checks a helper's change without editing it; it is never the agent that built the change.
@@ -48,7 +48,7 @@ _Avoid_: acceptance criteria, definition of done
 
 **Card**:
 One piece of work on the Orbit board, kept short, with its history in dated comments and its parts as sub-tasks.
-_Avoid_: issue, task (see the open questions on "ticket")
+_Avoid_: issue, task (see Flagged ambiguities)
 
 **Ticket file**:
 A card kept as a file inside a project that has not yet moved to the Orbit board.
@@ -56,7 +56,7 @@ _Avoid_: card file
 
 **Desk thread**:
 The conversation thread where Lex answers the questions for one card or one topic.
-_Avoid_: chat, desk (see the open questions)
+_Avoid_: chat, desk (see Flagged ambiguities)
 
 **Brief**:
 The written order a helper builds from, made only by the kit from the card and its comments, and marked so a guard can tell it is genuine.
@@ -73,7 +73,7 @@ The rounds of review and fixing a change goes through before it lands, with a fi
 _Avoid_: review cycle
 
 **Fix round**:
-One round of fixing what a review found that was worse than a nit; a change gets three, or five when it is risky.
+One round of fixing what a review found that was worse than a nit; a change gets three, or five when it is risky and a serious finding stays open.
 _Avoid_: iteration, pass
 
 **Finding**:
@@ -94,7 +94,7 @@ _Avoid_: override, skip
 
 **Second look**:
 The extra review by a different model that every pull request gets on its way to landing, or a note that it was skipped and why.
-_Avoid_: second review (see the open questions on "second opinion")
+_Avoid_: second review (see Flagged ambiguities)
 
 **Tier**:
 How much checking a change needs, chosen from what it changes; a change to documents alone needs the least.
@@ -168,7 +168,7 @@ _Avoid_: premium skill, private skill
 
 **Board drive**:
 The schedule that reads the board every two hours, checks the helper threads, restarts stalled work and opens desk threads.
-_Avoid_: heartbeat, factory (see the open questions)
+_Avoid_: heartbeat, factory (see Flagged ambiguities)
 
 **Weekly sweep**:
 The weekly look over all projects for drift, stale work and lessons from the past week.
@@ -198,7 +198,7 @@ _Avoid_: wrapper, shim
 
 **Rulebook**:
 The house rules for the road, who decides what, and which models build and review; also called the kitchen.
-_Avoid_: handbook, policy (see the open questions on "kitchen")
+_Avoid_: handbook, policy (see Flagged ambiguities)
 
 **Extras**:
 A project's own additions to the rulebook, which win over the shared rules where they differ.
@@ -219,3 +219,12 @@ _Avoid_: risky change
 **Old factory**:
 The kit's earlier set of self-running build commands, cut in favour of helper threads.
 _Avoid_: legacy kit
+
+## Flagged ambiguities
+
+- **Card** and **ticket** are both in use; "ticket" survives in ticket files and command names. Undecided whether "ticket" should go except for ticket files.
+- **Helper**, **builder** and **child** all name the thread that builds a card. Undecided which one is the word.
+- **Desk thread** and **desk** are both in use. Undecided which one is the word.
+- **Second look** (the extra review every pull request gets) and **second opinion** (asking GPT on purpose) sit close together. Undecided whether both words stay.
+- **Board drive** replaced the old heartbeat and factory commands. Undecided whether it is the settled name for the schedule.
+- **Rulebook** and **kitchen** both name the house rules, with Lex as head chef. Undecided whether "kitchen" stays the name.
