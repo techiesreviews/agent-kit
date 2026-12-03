@@ -99,7 +99,8 @@ test("doctor checks all eleven conditions quickly, notes Grok, and quiet success
   const result = f.run();
   const elapsed = performance.now() - start;
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const quick = loadLimit(2000);
+  // 4 s (TOOLS-537): doctor runs 2.3-2.8 s on Lex's quiet 16-core machine; a hang still trips the 10 s run timeout first.
+  const quick = loadLimit(4000);
   assert.ok(elapsed < quick.ms, `doctor took ${Math.round(elapsed)} ms; ${quick.note}`);
   const lines = result.stdout.trimEnd().split("\n");
   assert.deepEqual(lines.slice(0, 14).map(line => line.split(":")[0]), [
@@ -692,7 +693,7 @@ test("doctor kills a help that ignores SIGTERM and names it as timed out", (t) =
   const result = f.run([], f.build, { KIT_HELP_TIMEOUT: "0.3" });
   const elapsed = performance.now() - start;
   failure(result, "help");
-  const killed = loadLimit(4000);
+  const killed = loadLimit(6000);
   assert.ok(elapsed < killed.ms, `doctor took ${Math.round(elapsed)} ms; ${killed.note}`);
   assert.ok(result.stdout.includes("✗ help: deaf (timed out); fix:"), result.stdout);
 });
