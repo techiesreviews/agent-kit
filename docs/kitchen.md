@@ -16,9 +16,9 @@ detail](#the-steps-in-detail) below hold what each step uses and when it is done
 1. **Card.** The idea is a card on the board with a goal and a "Done when" list (Lex or the lead,
    `kit ticket`).
 2. **Grill.** Before any helper starts, the lead opens a question round for Lex in its own desk thread
-   (the `grilling` skill): what the card must do, what it must not, how he will know it works. His
-   answers go on the card as a dated comment. Every card has one, bug fixes and work behind the scenes
-   included; a question the helper finds later goes back to the lead, never guessed.
+   (grill-with-docs): what the card must do, what it must not, how he will know it works. Every card has
+   one, bug fixes and work behind the scenes included; a question the helper finds later goes back to the
+   lead, never guessed.
 3. **Prototype, for anything he sees or clicks.** A clickable prototype he tries before the build (the
    `prototype` skill, or an HTML page shown with T3 `html_render`), linked from the card. A bug fix or
    work behind the scenes skips this step, never the grill.
@@ -227,11 +227,12 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
 
 ### 2. Grill
 
-- **Use:** the `grilling` skill with Lex in the card's own desk thread; `research` (AFK, on a `research/*` branch)
+- **Use:** grill-with-docs (`grilling` + `domain-modeling`) with Lex in the card's own desk thread; `research` (AFK, on a `research/*` branch)
   for facts; `teach` when Lex wants a concept explained.
 - **Decides:** Lex answers; meanwhile an easy-to-undo question may take its recommended answer, named in that thread
   ([What waits for Lex](#what-waits-for-lex)).
-- **Evidence:** his answers as a dated comment on the card (a ticket file: its `## Resolution (date)`).
+- **Evidence:** his answers as a dated comment on the card (a ticket file: its `## Resolution (date)`); settled words
+  in `GLOSSARY.md` (or `CONTEXT.md`), trade-offs in `docs/adr/` (Lex, 2026-12-03).
 - **Done when:** every question the build depends on is answered.
 
 <a id="3-mock-up-before-any-visible-build"></a>
