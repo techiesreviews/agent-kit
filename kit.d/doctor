@@ -371,11 +371,22 @@ fi
 # command that still reached a helper through this project's scripts/agents/ fails here.
 # The copy leaves out the project's own commands folder when it sits inside the kit's.
 home=$(kit_home) copy=$help_dir/kit-home project=$help_dir/project output='' code=0
+# The copy leaves out .scratch, the kit's own run logs (TOOLS-537): in a working checkout they grow to hundreds of
+# megabytes and change while tests run, so copying them made the check slow and let it fail on a file that moved.
+copy_home() {
+  local entry
+  [[ -d $home ]] && mkdir -- "$copy" || return 1
+  for entry in "$home"/* "$home"/.[!.]* "$home"/..?*; do
+    [[ -e $entry || -L $entry ]] || continue
+    [[ ${entry##*/} != .scratch ]] || continue
+    cp -R -- "$entry" "$copy/" || return 1
+  done
+}
 # Without Node 24 the copy is not started (the check below says it skipped): there this worktree would be an
 # ordinary PATH folder, so its lookup could run a node planted in it (TOOLS-412).
 if (( node_status != 0 )); then
   code=1
-elif ! cp -R -- "$home" "$copy" 2>/dev/null || ! mkdir -p -- "$project/scripts/agents" || ! cp -- "$copy/kit" "$project/scripts/agents/kit" 2>/dev/null; then
+elif ! copy_home 2>/dev/null || ! mkdir -p -- "$project/scripts/agents" || ! cp -- "$copy/kit" "$project/scripts/agents/kit" 2>/dev/null; then
   code=1 output="cannot copy $home"
 else
   # A machine copy is read-only (kit update); the copy is not.
