@@ -120,7 +120,7 @@ says where its job went.
   it differs.
 - **Kit changes are cards on the Orbit board** (Lex, 2026-12-04; this retires the 2026-10-30 rule that sent
   them to the kitchen-everywhere board in the Native Site Editor's repo): a change to the shared kit is a
-  card on the Orbit board, like any other work. A thread in any other project writes the card and goes on
+  card on the Orbit board, like any other work. A lead in any other project writes the card (a builder asks its lead) and goes on
   with its own work. A kit change that adds something `kit init` writes into a project (a file, a
   line, a hook entry) is done only when `kit init --all` has run on the machine and every listed
   project's PR has landed: `kit doctor` warns about each missing piece until then, and a project

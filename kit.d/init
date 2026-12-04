@@ -357,9 +357,8 @@ release, who decides, and the builder and reviewer pins. It has two parts:
 - **This project's extras,** which win where they differ: [${extrasFile}](${extrasLink})
   (named by \`rulebookExtras\` in \`scripts/agents/kit.json\`).
 
-A change to the shared kit is a ticket on the kitchen-everywhere board
-(\`docs/wayfinder/kitchen-everywhere/build/\` in native-site-editor, on \`dev\`), built only by that
-board's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work.
+A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead
+writes it (a builder asks its lead to) and goes on with this project's work.
 `;
     if (existsSync(at("docs/agents/kitchen.md"))) kept.push("docs/agents/kitchen.md");
     else if (piece("docs/agents/kitchen.md", "docs/agents/kitchen.md", "the kitchen pointer")) writes.push({ path: "docs/agents/kitchen.md", text: pointer });
