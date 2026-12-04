@@ -7,12 +7,12 @@
 // - run.log and diff.patch: the run's log and the reviewed diff
 // kit review saves records (saveReview, markSecondLook) and kit pr asks them questions: which review covers this head,
 // the chain of rounds, which second looks ran. The loop's rules on what a finding means stay in review-loop.mjs.
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { lookFamily } from "./model-names.mjs";
 import { openFindings, reviewCoversHead, sameReviewPatch } from "./review-findings.mjs";
-import { earlierReleaseCut, inHistory, isNit, parseMarks } from "./review-loop.mjs";
+import { inHistory, isAncestorOf, isNit, parseMarks } from "./review-loop.mjs";
 
 /** The folder that holds every owner's review records under a main checkout. */
 export const reviewsFolder = mainRoot => join(mainRoot, ".scratch/reviews");
@@ -70,6 +70,20 @@ export function reviewIncomplete(folder) {
   try { return JSON.parse(readFileSync(resolve(folder, "findings.json"), "utf8")).incomplete === true; } catch { return false; }
 }
 
+// A record's refs.txt as [reviewed head, reviewed base], each line trimmed; throws as readFileSync does when it is missing.
+const readRefs = folder => readFileSync(join(folder, "refs.txt"), "utf8").split(/\r?\n/).map(line => line.trim());
+
+// Every owner's record folders under `reviews`, owner by owner in the order readdirSync gives.
+const everyRecordFolder = reviews => readdirSync(reviews, { withFileTypes: true }).filter(entry => entry.isDirectory())
+  .flatMap(owner => readdirSync(join(reviews, owner.name), { withFileTypes: true }).filter(entry => entry.isDirectory())
+    .map(entry => join(reviews, owner.name, entry.name)));
+
+// The builder's declined findings a findings record saved (text, reason, round); a malformed entry is dropped.
+const savedDeclined = record => (Array.isArray(record.declined) ? record.declined : []).filter(entry => entry && typeof entry.text === "string" && entry.text.trim());
+
+// A round's findings with their ids; a review saved before ids existed gets the ids a new one would have been given.
+const withIds = (findings, round) => findings.map((item, index) => ({ ...item, id: item.id ?? `R${round}-${index + 1}` }));
+
 /** The path of a record's report, the file kit pr names in its RESULT line and PR comment. */
 export const reviewReportPath = folder => join(folder, "result.md");
 
@@ -91,10 +105,9 @@ export async function coveringReview(reviews, owner, { head, base, patchId, tick
     .map(entry => entry.name).sort((a, b) => b.localeCompare(a, "en", { numeric: true }));
   let currentIds;
   for (const name of folders) {
-    const folder = join(parent, name), refs = join(folder, "refs.txt");
-    const result = reviewReportPath(folder), mark = secondLookMark(folder);
-    if (!existsSync(refs) || !existsSync(result) || (second ? mark?.ok !== true : mark)) continue;
-    const [reviewedHead, reviewedBase] = readFileSync(refs, "utf8").split(/\r?\n/);
+    const folder = join(parent, name), result = reviewReportPath(folder), mark = secondLookMark(folder);
+    if (!existsSync(join(folder, "refs.txt")) || !existsSync(result) || (second ? mark?.ok !== true : mark)) continue;
+    const [reviewedHead, reviewedBase] = readRefs(folder);
     const resultMd = readFileSync(result, "utf8");
     if (!/^REVIEW_STATUS: complete$/m.test(resultMd)) continue;
     // A later review loop round that left an earlier id out was marked incomplete when it was saved: never reused.
@@ -120,7 +133,7 @@ export function findingsSeenAt(reviews, owner, commit) {
     if (!entry.isDirectory()) continue;
     const folder = join(parent, entry.name);
     try {
-      if (readFileSync(join(folder, "refs.txt"), "utf8").split(/\r?\n/)[0] !== commit) continue;
+      if (readRefs(folder)[0] !== commit) continue;
       const second = Boolean(secondLookMark(folder));
       const saved = existsSync(join(folder, "findings.json")) ? JSON.parse(readFileSync(join(folder, "findings.json"), "utf8")).findings : null;
       openFindings(readReviewReport(folder)).findings.forEach((item, index) => {
@@ -148,10 +161,6 @@ export function previousReview(reviews, owner, { head, base, root, branch }) {
  */
 export function findPreviousReview(parent, { head, base, root, branch, otherOwners = [] }) {
   if (!head || !base) return null;
-  const isAncestor = other => {
-    try { execFileSync("git", ["-C", root, "merge-base", "--is-ancestor", other, head], { stdio: "ignore" }); return true; }
-    catch { return false; }
-  };
   // The owner's own folder first; a lead landing a builder's branch also answers the reviews other owners saved for this same branch
   // (they must name it), and such a review is linked by a path from the owner's folder. Newest first by the timestamp in the name.
   const candidates = [parent, ...otherOwners].filter(folder => existsSync(folder))
@@ -159,22 +168,21 @@ export function findPreviousReview(parent, { head, base, root, branch, otherOwne
       link: folder === parent ? name : `${relative(parent, folder)}/${name}` })))
     .sort((a, b) => b.name.localeCompare(a.name) || Number(a.foreign) - Number(b.foreign));
   for (const { name, folder, foreign, link } of candidates) {
-    if (existsSync(join(folder, "second-look.json")) || !existsSync(join(folder, "findings.json")) || !existsSync(join(folder, "refs.txt"))) continue;
+    if (secondLookMark(folder) || !existsSync(join(folder, "findings.json")) || !existsSync(join(folder, "refs.txt"))) continue;
     try {
-      const [reviewedHead, reviewedBase] = readFileSync(join(folder, "refs.txt"), "utf8").trim().split("\n");
+      const [reviewedHead, reviewedBase] = readRefs(folder);
       const record = JSON.parse(readFileSync(join(folder, "findings.json"), "utf8"));
       // The base may have moved on (another PR landed): the earlier base only has to be part of this branch's history.
       // The same branch's own history only: a branch cut from a reviewed head starts at round 1, and so does a rebased one
       // (its old head is gone from the history), which gets the full first review its new code needs.
       // An earlier cut of the same release counts as this history too (TOOLS-310): a re-cut answers its review.
-      const connected = (reviewedBase === base || isAncestor(reviewedBase)) && (reviewedHead === head || isAncestor(reviewedHead) || earlierReleaseCut(root, reviewedHead, head, { base }));
+      const connected = (reviewedBase === base || isAncestorOf(root, reviewedBase, head)) && (reviewedHead === head || inHistory(root, reviewedHead, head, base));
       if (record.unreadable || record.incomplete || record.round === undefined || !connected || (record.branch && branch && record.branch !== branch)) continue;
       // Another owner's review counts only when it names this very branch.
       if (foreign && (!branch || record.branch !== branch)) continue;
       // The newest review of this change decides: when it found nothing, the loop had ended, so no open ids carry over, but the rounds still link.
-      // The builder's declined findings saved on that review (text, reason, round; the cut kit fix saved them); a malformed entry is dropped.
-      const declined = (Array.isArray(record.declined) ? record.declined : []).filter(entry => entry && typeof entry.text === "string" && entry.text.trim());
-      return { name: link, clean: !record.findings?.length, round: record.round ?? 1, head: reviewedHead, declined, findings: record.findings.map((item, index) => ({ ...item, id: item.id ?? `R${record.round ?? 1}-${index + 1}` })) };
+      // The builder's declined findings saved on that review (the cut kit fix saved them). A record with no findings list is skipped (withIds throws).
+      return { name: link, clean: !record.findings?.length, round: record.round ?? 1, head: reviewedHead, declined: savedDeclined(record), findings: withIds(record.findings, record.round ?? 1) };
     } catch { /* An unreadable record is not a previous review. */ }
   }
   return null;
@@ -195,8 +203,7 @@ export function reviewChain(folder) {
     let marks = new Map();
     try { marks = parseMarks(readReviewReport(current)); } catch { /* No report text: no marks. */ }
     const round = record.round ?? 1;
-    // A review saved before ids existed gets the ids a new one would have been given.
-    chain.unshift({ round, model: record.model, head: record.head, declined: (Array.isArray(record.declined) ? record.declined : []).filter(entry => entry && typeof entry.text === "string" && entry.text.trim()), findings: (record.findings ?? []).map((item, index) => ({ ...item, id: item.id ?? `R${round}-${index + 1}` })), marks });
+    chain.unshift({ round, model: record.model, head: record.head, declined: savedDeclined(record), findings: withIds(record.findings ?? [], round), marks });
     current = record.previous ? join(dirname(current), record.previous) : null;
   }
   return chain;
@@ -212,20 +219,17 @@ export function reviewChain(folder) {
 export function earlierSecondLooks(reviews, { branch, head, root, base }) {
   if (!branch || !head || !existsSync(reviews)) return [];
   const looks = [];
-  for (const owner of readdirSync(reviews, { withFileTypes: true }).filter(entry => entry.isDirectory())) {
-    for (const entry of readdirSync(join(reviews, owner.name), { withFileTypes: true }).filter(item => item.isDirectory())) {
-      const folder = join(reviews, owner.name, entry.name);
-      try {
-        const mark = JSON.parse(readFileSync(join(folder, "second-look.json"), "utf8"));
-        if (mark?.ok !== true || mark.branch !== branch) continue;
-        const looked = readFileSync(join(folder, "refs.txt"), "utf8").split(/\r?\n/)[0].trim();
-        if (!/^[0-9a-f]{7,64}$/.test(looked) || looked === head) continue;
-        if (!inHistory(root, looked, head, base)) continue;
-        // A report kit cannot read stands for a blocker when it is weighed, but it is no review that asked for a fix.
-        const report = openFindings(readReviewReport(folder));
-        if (report.readable) looks.push({ head: looked, findings: report.findings });
-      } catch { /* Not a second look of this branch's history, or unreadable: it counts no round. */ }
-    }
+  for (const folder of everyRecordFolder(reviews)) {
+    try {
+      const mark = secondLookMark(folder);
+      if (mark?.ok !== true || mark.branch !== branch) continue;
+      const [looked] = readRefs(folder);
+      if (!/^[0-9a-f]{7,64}$/.test(looked) || looked === head) continue;
+      if (!inHistory(root, looked, head, base)) continue;
+      // A report kit cannot read stands for a blocker when it is weighed, but it is no review that asked for a fix.
+      const report = openFindings(readReviewReport(folder));
+      if (report.readable) looks.push({ head: looked, findings: report.findings });
+    } catch { /* Not a second look of this branch's history, or unreadable: it counts no round. */ }
   }
   return looks;
 }
@@ -245,16 +249,13 @@ function cherryPlus(root, upstream, head) {
  */
 export function gptLookDone(reviews, { pr, branch, root, head, base }) {
   if (!existsSync(reviews)) return null;
-  const folders = readdirSync(reviews, { withFileTypes: true }).filter(entry => entry.isDirectory())
-    .flatMap(owner => readdirSync(join(reviews, owner.name), { withFileTypes: true }).filter(entry => entry.isDirectory()).map(entry => join(reviews, owner.name, entry.name)));
-  for (const folder of folders.sort().reverse()) {
-    let mark;
-    try { mark = JSON.parse(readFileSync(join(folder, "second-look.json"), "utf8")); } catch { continue; }
+  for (const folder of everyRecordFolder(reviews).sort().reverse()) {
+    const mark = secondLookMark(folder);
     if (mark?.ok !== true || lookFamily(mark.model) !== "gpt") continue;
     if (pr && mark.pr === pr) return folder;
     if (!branch || mark.branch !== branch || (pr && mark.pr)) continue;
     let looked = "";
-    try { looked = readFileSync(join(folder, "refs.txt"), "utf8").split(/\r?\n/)[0].trim(); } catch { continue; }
+    try { [looked] = readRefs(folder); } catch { continue; }
     if (!/^[0-9a-f]{7,64}$/.test(looked)) continue;
     const own = cherryPlus(root, base, looked), missing = cherryPlus(root, head, looked);
     if (own?.length && missing && own.every(commit => !missing.includes(commit))) return folder;
