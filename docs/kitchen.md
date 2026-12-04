@@ -5,9 +5,7 @@ Every session and model follows this road. **Lex is head chef**; leads direct, h
 `scripts/agents/kit rulebook` prints this shared rulebook, then the project's `rulebookExtras` file from
 `scripts/agents/kit.json`. **The extras win.** Below, "the landing branch" and "`<land>`" mean `branches.land`;
 "the project's checks" means its `checks` commands.
-<a id="ux-confidence-ladder"></a>
-
-<a id="the-road-six-steps-and-the-grill"></a>
+<a id="ux-confidence-ladder"></a><a id="the-road-six-steps-and-the-grill"></a>
 
 ## The road: seven steps
 

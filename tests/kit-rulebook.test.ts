@@ -152,7 +152,7 @@ test("kit rulebook prints the house rules from the 2026-10-30 retros under House
   const run = rulebook(t, project);
   assert.equal(run.status, 0, run.stderr);
   const house = run.stdout.split("\n## House rules\n")[1]?.split("\n## ")[0] ?? "";
-  for (const rule of ["Plain English", "Private repos land directly on main", "Kit changes go through one board", "A build's tests stay in the project", "Always-loaded files stay short"])
+  for (const rule of ["Plain English", "Private repos land directly on main", "Kit changes are cards on the Orbit board", "A build's tests stay in the project", "Always-loaded files stay short"])
     assert.ok(house.includes(`- **${rule}`), `House rules lack "${rule}"`);
   // Where kit tickets go, and who builds them, as the ticket decided.
   for (const words of ["`docs/wayfinder/kitchen-everywhere/build/`", "built only by the thread that orchestrates that board"])
