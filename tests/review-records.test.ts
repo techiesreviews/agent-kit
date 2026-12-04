@@ -141,3 +141,13 @@ test("one GPT second look per PR: a GPT look that came back for this PR, or this
   assert.equal(gptLookDone(reviews, { ...options(undefined), head: git("rev-parse", "HEAD") }), null, "work not in this head leaves the new PR its own look");
   assert.equal(gptLookDone(reviewsFolder(join(dir, "missing")), options("7")), null);
 });
+
+test("every reader takes a record's refs the same way: a refs file with Windows line ends still names its head and base", t => {
+  const { dir, heads } = repo(t);
+  const reviews = reviewsFolder(dir);
+  const record = { round: 1, branch: "feature", model: "m", head: heads[1], findings: [{ id: "R1-1", group: "Spec", severity: "P2", kind: "fault", text: "a should" }] };
+  const folder = save(reviews, "builder", { head: heads[1], base: heads[0], report: withShould, record });
+  writeFileSync(join(folder, "refs.txt"), `${heads[1]}\r\n${heads[0]}\r\n`);
+  assert.equal(previousReview(reviews, "lead", { head: heads[2], base: heads[0], root: dir, branch: "feature" })?.round, 1);
+  assert.deepEqual([...findingsSeenAt(reviews, "builder", heads[1])].map(entry => entry.split("\n")[0]), ["R1-1"]);
+});
