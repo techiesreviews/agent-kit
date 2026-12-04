@@ -100,6 +100,19 @@ test("an old kitchen pointer that sends kit changes to the kitchen-everywhere bo
   assert.ok(!written(f.init(work)).includes("docs/agents/kitchen.md"));
 });
 
+test("kit init --check names an old kitchen pointer as outdated, and init.skip keeps it untouched", (t) => {
+  const f = fixture(t);
+  const old = "# The kitchen\n\nA change to the shared kit is a ticket on the kitchen-everywhere board\n(`docs/wayfinder/kitchen-everywhere/build/` in native-site-editor, on `dev`), built only by that\nboard's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work.\n";
+  const checked = f.repo("checked", { "scripts/agents/kit.json": settingsOf(), "docs/agents/kitchen.md": old });
+  const check = f.init(checked.work, ["--check"]);
+  assert.match(check.stdout, /^outdated: docs\/agents\/kitchen\.md \(sends kit changes to the retired kitchen-everywhere board\)$/m, check.stdout + check.stderr);
+  assert.equal(readFileSync(join(checked.work, "docs/agents/kitchen.md"), "utf8"), old);
+  const skipped = f.repo("skipped", { "scripts/agents/kit.json": settingsOf({ init: { skip: ["docs/agents/kitchen.md"] } }), "docs/agents/kitchen.md": old });
+  const run = f.init(skipped.work);
+  assert.ok(!written(run).includes("docs/agents/kitchen.md"), run.stdout + run.stderr);
+  assert.equal(readFileSync(join(skipped.work, "docs/agents/kitchen.md"), "utf8"), old);
+});
+
 test("a fresh npm repo gets a full setup that passes doctor, is listed in projects.json, and a rerun changes nothing", (t) => {
   const f = fixture(t);
   const { main, work } = f.repo("site", { "package.json": JSON.stringify({ scripts: { check: "tsc", test: "node --test", lint: "eslint ." } }) });

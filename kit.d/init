@@ -343,6 +343,17 @@ async function run(args) {
     writes.push({ path, text: `${JSON.stringify(config, null, 2)}\n`, before, said: there ? `(merged ${added} hook entr${added === 1 ? "y" : "ies"})` : "" });
   }
 
+  // A kitchen pointer from before 2026-12-04 still sends kit changes to the retired kitchen-everywhere board.
+  // Every run (not only --full) swaps that paragraph for the Orbit one and keeps the rest of the file as the project has it.
+  const boardRule = `A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead
+writes it (a builder asks its lead to) and goes on with this project's work.
+`;
+  const oldBoard = /A change to the shared kit is a ticket on the kitchen-everywhere board[\s\S]*?go on with this project's work\.\r?\n?/;
+  const kitchenNow = existsSync(at("docs/agents/kitchen.md")) ? readFileSync(at("docs/agents/kitchen.md"), "utf8") : null;
+  const oldPointer = kitchenNow !== null && oldBoard.test(kitchenNow);
+  if (oldPointer && piece("docs/agents/kitchen.md", "docs/agents/kitchen.md", "sends kit changes to the retired kitchen-everywhere board", outdated))
+    writes.push({ path: "docs/agents/kitchen.md", text: kitchenNow.replace(oldBoard, () => boardRule), before: kitchenNow, said: "(kit changes now go on the Orbit board)" });
+
   // Full only: the project's own commands folder (kept in git by .gitkeep) and the docs stubs.
   if (full) {
     if (existsSync(at(commandsDir))) kept.push(`${commandsDir}/`);
@@ -357,18 +368,10 @@ release, who decides, and the builder and reviewer pins. It has two parts:
 - **This project's extras,** which win where they differ: [${extrasFile}](${extrasLink})
   (named by \`rulebookExtras\` in \`scripts/agents/kit.json\`).
 
-A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead
-writes it (a builder asks its lead to) and goes on with this project's work.
-`;
-    // A pointer from before 2026-12-04 still sends kit changes to the retired kitchen-everywhere board:
-    // swap that paragraph for the Orbit one and keep the rest of the file as the project has it.
-    const oldBoard = /A change to the shared kit is a ticket on the kitchen-everywhere board[\s\S]*?go on with this project's work\.\r?\n?/;
-    const current = existsSync(at("docs/agents/kitchen.md")) ? readFileSync(at("docs/agents/kitchen.md"), "utf8") : null;
-    const boardRule = pointer.slice(pointer.indexOf("A change to the shared kit"));
-    if (current !== null && oldBoard.test(current))
-      writes.push({ path: "docs/agents/kitchen.md", text: current.replace(oldBoard, () => boardRule), before: current, said: "(kit changes now go on the Orbit board)" });
-    else if (current !== null) kept.push("docs/agents/kitchen.md");
-    else if (piece("docs/agents/kitchen.md", "docs/agents/kitchen.md", "the kitchen pointer")) writes.push({ path: "docs/agents/kitchen.md", text: pointer });
+${boardRule}`;
+    if (!existsSync(at("docs/agents/kitchen.md"))) {
+      if (piece("docs/agents/kitchen.md", "docs/agents/kitchen.md", "the kitchen pointer")) writes.push({ path: "docs/agents/kitchen.md", text: pointer });
+    } else if (!oldPointer) kept.push("docs/agents/kitchen.md");
     if (existsSync(at(extrasFile))) kept.push(extrasFile);
     else if (piece(extrasFile, extrasFile, "the project's kitchen extras")) {
       const land = settings.branches.land, release = settings.branches.release || land;
