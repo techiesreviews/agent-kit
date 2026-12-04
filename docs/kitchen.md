@@ -7,7 +7,7 @@ Every session and model follows this road. **Lex is head chef**; leads direct, h
 "the project's checks" means its `checks` commands.
 <a id="ux-confidence-ladder"></a>
 
-## The road: six steps and the grill
+## The road: seven steps
 
 Lex, 2026-11-14 (TOOLS-235): every card takes the same road, each step with one owner. The
 [flow chart](flow-chart.html) (`docs/flow-chart.html` in the kit) draws it; [the steps in
@@ -64,7 +64,7 @@ says where its job went.
   Lex](#messages-to-lex) (caveman bullets in plain words). Talk between agents
   (a brief, a child's report to its lead) is the short English `kit brief` sets (`KIT_TALK_STYLE=plain`
   turns it off), never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
-- **Every card takes [the road](#the-road-six-steps-and-the-grill)** (Lex, 2026-11-14): a grill for Lex in
+- **Every card takes [the road](#the-road-seven-steps)** (Lex, 2026-11-14): a grill for Lex in
   its own desk thread before any helper starts, a prototype he tries first for anything he sees or clicks,
   and proof lines per "Done when" item in every helper's report and PR.
 - **Briefs come from the kit** (Lex, 2026-10-31): every child's brief is the output of
@@ -118,10 +118,9 @@ says where its job went.
   prints the folder): quiet screens, instant changes with Undo, the same agent connection
   everywhere, and the Techies brand colours. The project's UX rulebook adds detail and wins where
   it differs.
-- **Kit changes go through one board** (Lex, 2026-10-30): a change to the shared kit is a ticket on
-  the kitchen-everywhere board (`docs/wayfinder/kitchen-everywhere/build/` in the Native Site
-  Editor's repo, on its landing branch), built only by the thread that orchestrates that board. A
-  thread in any other project writes the ticket there (or asks the orchestrator to) and goes on
+- **Kit changes are cards on the Orbit board** (Lex, 2026-12-04; this retires the 2026-10-30 rule that sent
+  them to the kitchen-everywhere board in the Native Site Editor's repo): a change to the shared kit is a
+  card on the Orbit board, like any other work. A thread in any other project writes the card and goes on
   with its own work. A kit change that adds something `kit init` writes into a project (a file, a
   line, a hook entry) is done only when `kit init --all` has run on the machine and every listed
   project's PR has landed: `kit doctor` warns about each missing piece until then, and a project
@@ -279,7 +278,7 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   feature list is updated: the builder fixes what it calls broken or looks off, or says why not.
 - **Decides:** the builder, inside the card's scope; anything outside it goes back to the lead.
 - **Proof:** one proof line per Done when item in the report and the PR text (step 4 of
-  [the road](#the-road-six-steps-and-the-grill)).
+  [the road](#the-road-seven-steps)).
 - **Closing a ticket file:** `status: closed` needs a `## Done (YYYY-MM-DD)` with one line per `## Done when` item,
   `Done when <n>: met — <evidence>` (a builder whose item is not met writes `not met — <why>` and leaves it open);
   `tickets.mjs check` and `kit pr` refuse a ticket closed without them.
