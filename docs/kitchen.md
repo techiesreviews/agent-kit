@@ -7,6 +7,8 @@ Every session and model follows this road. **Lex is head chef**; leads direct, h
 "the project's checks" means its `checks` commands.
 <a id="ux-confidence-ladder"></a>
 
+<a id="the-road-six-steps-and-the-grill"></a>
+
 ## The road: seven steps
 
 Lex, 2026-11-14 (TOOLS-235): every card takes the same road, each step with one owner. The
