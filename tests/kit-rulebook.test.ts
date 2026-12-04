@@ -157,6 +157,7 @@ test("kit rulebook prints the house rules from the 2026-10-30 retros under House
   // Where kit cards go (Lex, 2026-12-04: the Orbit board, no longer the kitchen-everywhere board).
   for (const words of ["card on the Orbit board", "retires the 2026-10-30 rule"])
     assert.ok(house.replace(/\n\s+/g, " ").includes(words), `the board rule lacks ${words}`);
+  assert.ok(!house.includes("kitchen-everywhere/build"), "House rules still send kit changes to the kitchen-everywhere board");
 });
 
 test("kit rulebook: builds run as T3 helper threads, LexTop work goes through T3's environment link, and reviews run at high", t => {
