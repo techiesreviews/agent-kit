@@ -86,6 +86,20 @@ const settingsOf = (extra: Record<string, unknown> = {}) => JSON.stringify({ pro
 const written = (run: { stdout: string }) => run.stdout.split("\n").filter((line) => line.startsWith("wrote ")).map((line) => line.split(" ")[1]).sort();
 const hookCommand = (name: string) => `bash "\${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"/scripts/agents/hooks/run.sh ${name}`;
 
+test("an old kitchen pointer that sends kit changes to the kitchen-everywhere board is updated to the Orbit board", (t) => {
+  const f = fixture(t);
+  const old = "# The kitchen\n\nOur own note stays.\n\nA change to the shared kit is a ticket on the kitchen-everywhere board\n(`docs/wayfinder/kitchen-everywhere/build/` in native-site-editor, on `dev`), built only by that\nboard's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work.\n";
+  const { work } = f.repo("site", { "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "docs/agents/kitchen.md": old });
+  const run = f.init(work);
+  assert.ok(written(run).includes("docs/agents/kitchen.md"), run.stdout + run.stderr);
+  const text = readFileSync(join(work, "docs/agents/kitchen.md"), "utf8");
+  assert.match(text, /^Our own note stays\.$/m);
+  assert.doesNotMatch(text, /kitchen-everywhere/);
+  assert.match(text, /^A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead\s+writes it \(a builder asks its lead to\) and goes on with this project's work\.$/m);
+  // A second run leaves the updated pointer alone.
+  assert.ok(!written(f.init(work)).includes("docs/agents/kitchen.md"));
+});
+
 test("a fresh npm repo gets a full setup that passes doctor, is listed in projects.json, and a rerun changes nothing", (t) => {
   const f = fixture(t);
   const { main, work } = f.repo("site", { "package.json": JSON.stringify({ scripts: { check: "tsc", test: "node --test", lint: "eslint ." } }) });
