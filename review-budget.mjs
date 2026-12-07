@@ -208,12 +208,12 @@ export function reserveReviewBudget({ path, project, legacy }, { cli, model = ""
     const counts = projectCounts(ledger, week, family), mine = counts[project] ?? 0;
     if (mine >= share) {
       const nextWeek = isoWeek(new Date(date.getTime() + 7 * 86_400_000));
-      return { refused: `${family} review budget used up: ${project} used its share ${mine}/${share} in ${week} ` +
-        `(${limit} split into ${shares} shares for ${active.size} active project${active.size === 1 ? "" : "s"}); ` +
+      return { refused: `${family} review share used up: ${project} used ${mine} of its ${share} in ${week} ` +
+        `(${limit} a week split into ${shares} equal shares: ${active.size} active project${active.size === 1 ? "" : "s"}, never fewer than two shares); ` +
         `it resets in ${nextWeek}; raise ASE_REVIEW_BUDGET_${family.toUpperCase()} to override` };
     }
-    counts[project] = (counts[project] ?? 0) + 1;
-    return { family, week, used: used + 1, limit, project };
+    counts[project] = mine + 1;
+    return { family, week, used: used + 1, limit, project, mine: mine + 1, share };
   }, env, error => {
     // The ledger was not saved: the moved counts go back before another review can take the lock.
     if (!moved) return;

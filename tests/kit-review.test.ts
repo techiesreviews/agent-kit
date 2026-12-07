@@ -74,6 +74,12 @@ if (cli === "codex") {
   console.error("--------\\nuser\\n" + input);
   if (mode === "late-usage-limit") console.error("exec\\n/bin/bash -lc 'git diff HEAD~1' in /work\\n succeeded in 12ms:\\ncodex\\nReading the diff.");
   console.error("warning: \`--dangerously-bypass-hook-trust\` is enabled.");
+  // A model the account's plan does not offer, as Codex refused gpt-6.1-sol on 2026-12-07.
+  if (mode === "model-refused") {
+    console.error("warning: Model metadata for \`" + model + "\` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.");
+    console.error("ERROR: The '" + model + "' model is not supported when using Codex with a ChatGPT account.");
+    process.exit(1);
+  }
   if (["usage-limit", "late-usage-limit"].includes(mode) || (mode === "retry-usage-limit" && resumed)) {
     console.error("ERROR: You've hit your usage limit. Upgrade to Pro, or try again at Oct 25th, 2026 3:14 PM.");
     process.exit(1);
@@ -669,7 +675,7 @@ test("kit review counts outside reviews per week, refuses at the budget and neve
   const f = fixture(t);
   const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "1" });
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2}$/m);
+  assert.match(first.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2} \(kit-review 1 of its share of 1\)$/m);
   const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "1" });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /^problem: gpt review budget used up: 1\/1 in \d{4}-W\d{2}; raise ASE_REVIEW_BUDGET_GPT to override$/m);
@@ -718,7 +724,7 @@ test("kit review refuses an unknown model or a paid OpenCode one before any call
   // With room, openai/… on OpenCode runs and is counted as a GPT review.
   const counted = f.run(["--base", "HEAD~1"], { ...gpt, ASE_REVIEW_BUDGET_GPT: "1" });
   assert.equal(counted.status, 0, counted.stdout + counted.stderr);
-  assert.match(counted.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2}$/m);
+  assert.match(counted.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2} \(kit-review 1 of its share of 1\)$/m);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
   const call = opencodeCalls(f).at(-1)!;
   assert.equal(call.args[call.args.indexOf("-m") + 1], "openai/gpt-6.1");
@@ -1797,6 +1803,32 @@ test("GPT's weekly count used up hands the second look to Grok", (t) => {
   assert.equal(handed.status, 0, handed.stdout + handed.stderr);
   assert.match(handed.stdout, /^second look: grok-4\.7 takes it \(gpt-6\.1-sol gpt review budget used up: 1\/1 in \S+; raise ASE_REVIEW_BUDGET_GPT to override\)$/m);
   assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok"]);
+});
+
+test("a model the account's plan refuses is not counted, and the second look hands over to Grok", (t) => {
+  const f = fixture(t); withOpencode(f);
+  const env = { ASE_REVIEW_BUDGET_GPT: "4", FAKE_MODE: "model-refused" };
+  const refused = f.run(["--base", "HEAD~1"], { ...env, ASE_REVIEW_MODEL: "gpt-6.1-sol" });
+  assert.notEqual(refused.status, 0, refused.stdout + refused.stderr);
+  assert.match(refused.stderr, /^problem: gpt model refused: The 'gpt-6\.1-sol' model is not supported when using Codex with a ChatGPT account\.$/m);
+  assert.ok(!f.counts()?.gpt?.["kit-review"], "the refused call is given back");
+  const handed = f.run(["--base", "HEAD~1", "--second-look"], { ...env, ASE_SECOND_LOOK: gptTable(f) });
+  assert.equal(handed.status, 0, handed.stdout + handed.stderr);
+  assert.match(handed.stdout, /^second look: grok-4\.7 takes it \(gpt-6\.1-sol gpt model refused: The 'gpt-6\.1-sol' model is not supported/m);
+  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "codex", "grok"]);
+  assert.ok(!f.counts()?.gpt?.["kit-review"], "still nothing counted for GPT");
+});
+
+test("a project at its share of GPT hands the second look to Grok without calling Codex", (t) => {
+  const f = fixture(t); withOpencode(f);
+  const week = isoWeek();
+  mkdirSync(dirname(f.ledger), { recursive: true });
+  writeFileSync(f.ledger, JSON.stringify({ [week]: { gpt: { "kit-review": 2 } } }));
+  const handed = f.run(["--base", "HEAD~1", "--second-look"], { ASE_REVIEW_BUDGET_GPT: "4", ASE_SECOND_LOOK: gptTable(f) });
+  assert.equal(handed.status, 0, handed.stdout + handed.stderr);
+  assert.ok(handed.stdout.includes(`second look: grok-4.7 takes it (gpt-6.1-sol gpt review share used up: kit-review used 2 of its 2 in ${week} (4 a week split into 2 equal shares: 1 active project, never fewer than two shares);`), handed.stdout);
+  assert.deepEqual(f.calls().map(call => call.cli), ["grok"]);
+  assert.equal(f.counts()?.gpt?.["kit-review"], 2);
 });
 
 // GPT looked once on PR 12 already; its row is passed over, so the free OpenCode model is the last one in the order.

@@ -27,6 +27,8 @@ const usage = "Usage: kit review [--base REF | --commit SHA] [--ticket FILE] [--
   "The whole look, fallback included, stops at ASE_SECOND_LOOK_TIMEOUT (25m; GPT taking it again after OpenCode fails gets its own 25m): then it skips as \"<model> timed out after 25m\";\n" +
   "a fallback with under a minute left is not started (\"<model> not started: under a minute left of 25m\").\n" +
   "Weekly budgets for the whole computer: ASE_REVIEW_BUDGET_GPT (12), ASE_REVIEW_BUDGET_GROK (8); not counted: Claude and OpenCode's -free models.\n" +
+  "Each project with a review this week or last gets an equal share of a budget, never more than half (\"review share used up\"); raising the budget raises the share.\n" +
+  "A model the account's plan refuses (\"model refused\") is not counted and hands over like a used-up budget.\n" +
   "On OpenCode, openai/… counts as GPT and xai/… as Grok; any other paid OpenCode model is refused.\n";
 
 function options(args) {

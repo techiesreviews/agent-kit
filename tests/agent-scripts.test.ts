@@ -542,12 +542,12 @@ test("review budgets count outside families per ISO week, refuse at the limit an
   const env = { ASE_REVIEW_BUDGET_GROK: "4" };
   assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, env, monday), null);
   assert.ok(!existsSync(path));
-  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, limit: 4, project: "a" });
-  assert.deepEqual(reserveReviewBudget(ledger, { cli: "codex" }, env, monday), { family: "gpt", week: "2026-W43", used: 1, limit: 12, project: "a" });
+  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, limit: 4, project: "a", mine: 1, share: 2 });
+  assert.deepEqual(reserveReviewBudget(ledger, { cli: "codex" }, env, monday), { family: "gpt", week: "2026-W43", used: 1, limit: 12, project: "a", mine: 1, share: 6 });
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, sunday).used, 2);
   // A project alone still gets only its share: the week is split into at least two (TOOLS-572).
   assert.throws(() => reserveReviewBudget(ledger, { cli: "grok" }, env, sunday),
-    /^Error: grok review budget used up: a used its share 2\/2 in 2026-W43 \(4 split into 2 shares for 1 active project\); it resets in 2026-W44; raise ASE_REVIEW_BUDGET_GROK to override$/);
+    /^Error: grok review share used up: a used 2 of its 2 in 2026-W43 \(4 a week split into 2 equal shares: 1 active project, never fewer than two shares\); it resets in 2026-W44; raise ASE_REVIEW_BUDGET_GROK to override$/);
   // Raising the limit raises the share.
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, { ASE_REVIEW_BUDGET_GROK: "6" }, sunday).used, 3);
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, next).used, 1);
@@ -658,7 +658,7 @@ test("each active project gets a fair share of the week, so one project cannot u
   // 8 split into 3 shares for a, b and c: 3 each, rounded up.
   for (const used of [2, 3, 4]) assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, monday).used, used);
   assert.throws(() => reserveReviewBudget(a, { cli: "grok" }, env, monday),
-    /^Error: grok review budget used up: a used its share 3\/3 in 2026-W44 \(8 split into 3 shares for 3 active projects\); it resets in 2026-W45; raise ASE_REVIEW_BUDGET_GROK to override$/);
+    /^Error: grok review share used up: a used 3 of its 3 in 2026-W44 \(8 a week split into 3 equal shares: 3 active projects, never fewer than two shares\); it resets in 2026-W45; raise ASE_REVIEW_BUDGET_GROK to override$/);
   // The refusal took nothing from the week, and another project still has room.
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { a: 3, b: 1 });
   assert.equal(reserveReviewBudget(b, { cli: "grok" }, env, monday).used, 5);
@@ -666,6 +666,10 @@ test("each active project gets a fair share of the week, so one project cannot u
   assert.equal(reserveReviewBudget(a, { cli: "codex" }, env, monday).used, 1);
   // A skipped look runs when the week turns over.
   assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, nextMonday).used, 1);
+  // A project whose only count was given back (a refused call) is not active: two shares of 4, not three of 3.
+  writeFileSync(path, JSON.stringify({ "2026-W44": { grok: { a: 0, b: 3 } } }));
+  assert.deepEqual(reserveReviewBudget(b, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W44", used: 4, limit: 8, project: "b", mine: 4, share: 4 });
+  assert.throws(() => reserveReviewBudget(b, { cli: "grok" }, env, monday), /b used 4 of its 4 in 2026-W44 \(8 a week split into 2 equal shares: 1 active project,/);
 });
 
 test("weeks moved in from an old ledger are pruned like any other", (t) => {
