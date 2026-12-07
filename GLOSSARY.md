@@ -178,6 +178,10 @@ _Avoid_: heartbeat, factory
 The weekly look over all projects for drift, stale work and lessons from the past week.
 _Avoid_: audit, cleanup
 
+**Sweep paths**:
+The folders (or single files) holding a project's own code, which the weekly sweep reads for file sizes and hand-typed CSS; set as `sweepPaths` in the project's kit settings.
+_Avoid_: scan roots, source dirs
+
 **Scoreboard**:
 The count of how the kit's work went: what landed, what bounced and what repeated.
 _Avoid_: metrics, dashboard
