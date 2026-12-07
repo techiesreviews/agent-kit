@@ -11,7 +11,7 @@ import { talkStyleLine } from "../brief-lib.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { unitSummary } from "../unit-summary.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { agentInvocation, buildContract, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
+import { agentInvocation, buildContract, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, modelRefusedProblem, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { inferCli, reviewFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
@@ -539,14 +539,17 @@ test("review budgets count outside families per ISO week, refuse at the limit an
   assert.equal(isoWeek(sunday), "2026-W43");
   assert.equal(isoWeek(next), "2026-W44");
   assert.equal(isoWeek(new Date("2027-01-01T12:00:00Z")), "2026-W53");
-  const env = { ASE_REVIEW_BUDGET_GROK: "2" };
+  const env = { ASE_REVIEW_BUDGET_GROK: "4" };
   assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, env, monday), null);
   assert.ok(!existsSync(path));
-  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, limit: 2, project: "a" });
+  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, limit: 4, project: "a" });
   assert.deepEqual(reserveReviewBudget(ledger, { cli: "codex" }, env, monday), { family: "gpt", week: "2026-W43", used: 1, limit: 12, project: "a" });
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, sunday).used, 2);
-  assert.throws(() => reserveReviewBudget(ledger, { cli: "grok" }, env, sunday), /grok review budget used up: 2\/2 in 2026-W43; raise ASE_REVIEW_BUDGET_GROK to override/);
-  assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, { ASE_REVIEW_BUDGET_GROK: "3" }, sunday).used, 3);
+  // A project alone still gets only its share: the week is split into at least two (TOOLS-572).
+  assert.throws(() => reserveReviewBudget(ledger, { cli: "grok" }, env, sunday),
+    /^Error: grok review budget used up: a used its share 2\/2 in 2026-W43 \(4 split into 2 shares for 1 active project\); it resets in 2026-W44; raise ASE_REVIEW_BUDGET_GROK to override$/);
+  // Raising the limit raises the share.
+  assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, { ASE_REVIEW_BUDGET_GROK: "6" }, sunday).used, 3);
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, next).used, 1);
   assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, { ASE_REVIEW_BUDGET_GROK: "0" }, next), null);
   // A new week starts from zero; last week stays for the sweep.
@@ -598,20 +601,19 @@ test("two projects share one count, and a project's old ledger moves in once", (
   const path = join(dir, "state/agent-kit/review-budget.json"), legacy = join(dir, "editor/.scratch/review-budget.json");
   const monday = new Date("2026-10-26T08:00:00Z"), env = { ASE_REVIEW_BUDGET_GROK: "8" };
   mkdirSync(dirname(legacy), { recursive: true });
-  writeFileSync(legacy, JSON.stringify({ "2026-W43": { grok: 2 }, "2026-W44": { grok: 5, gpt: 1 } }));
+  writeFileSync(legacy, JSON.stringify({ "2026-W43": { grok: 2 }, "2026-W44": { grok: 3, gpt: 1 } }));
   const editor = { path, project: "editor", legacy }, other = { path, project: "other", legacy: join(dir, "other/.scratch/review-budget.json") };
-  assert.equal(reserveReviewBudget(editor, { cli: "grok" }, env, monday).used, 6);
+  assert.equal(reserveReviewBudget(editor, { cli: "grok" }, env, monday).used, 4);
   assert.ok(!existsSync(legacy), "moved, not copied");
-  assert.equal(reserveReviewBudget(other, { cli: "grok" }, env, monday).used, 7);
-  assert.equal(reserveReviewBudget(editor, { cli: "grok" }, env, monday).used, 8);
-  assert.throws(() => reserveReviewBudget(other, { cli: "grok" }, env, monday), /grok review budget used up: 8\/8 in 2026-W44/);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { "2026-W43": { grok: { editor: 2 } }, "2026-W44": { grok: { editor: 7, other: 1 }, gpt: { editor: 1 } } });
+  for (const used of [5, 6, 7, 8]) assert.equal(reserveReviewBudget(other, { cli: "grok" }, env, monday).used, used);
+  assert.throws(() => reserveReviewBudget(editor, { cli: "grok" }, env, monday), /grok review budget used up: 8\/8 in 2026-W44/);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { "2026-W43": { grok: { editor: 2 } }, "2026-W44": { grok: { editor: 4, other: 4 }, gpt: { editor: 1 } } });
   // An older kit that wrote the old file again after the move: only its new counts move in.
   writeFileSync(legacy, JSON.stringify({ "2026-W44": { grok: 1 } }));
   releaseReviewBudget(path, { family: "grok", week: "2026-W44", project: "other" });
   assert.throws(() => reserveReviewBudget(editor, { cli: "grok" }, env, monday), /used up: 8\/8/);
   assert.ok(!existsSync(legacy));
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { editor: 8, other: 0 });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { editor: 5, other: 3 });
   // A held lock on the old file (an older kit, or a stale lock) is tried briefly, not for the machine
   // lock's full wait: the review counts as usual and the old file waits for the next review.
   writeFileSync(legacy, JSON.stringify({ "2026-W44": { gpt: 1 } }));
@@ -641,6 +643,29 @@ test("two projects share one count, and a project's old ledger moves in once", (
     assert.equal(readFileSync(legacy, "utf8"), JSON.stringify(shape));
   }
   assert.ok(!existsSync(`${legacy}.lock`) && !existsSync(`${path}.lock`));
+});
+
+test("each active project gets a fair share of the week, so one project cannot use it all (TOOLS-572)", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "ase-review-budget-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "state/agent-kit/review-budget.json"), env = { ASE_REVIEW_BUDGET_GROK: "8" };
+  const monday = new Date("2026-10-26T08:00:00Z"), nextMonday = new Date("2026-11-02T08:00:00Z");
+  const [a, b, c] = ["a", "b", "c"].map(project => ({ path, project }));
+  // A project that had a review last week still counts as active this week.
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, JSON.stringify({ "2026-W43": { gpt: { c: 1 } } }));
+  assert.equal(reserveReviewBudget(b, { cli: "grok" }, env, monday).used, 1);
+  // 8 split into 3 shares for a, b and c: 3 each, rounded up.
+  for (const used of [2, 3, 4]) assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, monday).used, used);
+  assert.throws(() => reserveReviewBudget(a, { cli: "grok" }, env, monday),
+    /^Error: grok review budget used up: a used its share 3\/3 in 2026-W44 \(8 split into 3 shares for 3 active projects\); it resets in 2026-W45; raise ASE_REVIEW_BUDGET_GROK to override$/);
+  // The refusal took nothing from the week, and another project still has room.
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { a: 3, b: 1 });
+  assert.equal(reserveReviewBudget(b, { cli: "grok" }, env, monday).used, 5);
+  // Each family has its own share: a's Grok share does not stop its GPT look.
+  assert.equal(reserveReviewBudget(a, { cli: "codex" }, env, monday).used, 1);
+  // A skipped look runs when the week turns over.
+  assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, nextMonday).used, 1);
 });
 
 test("weeks moved in from an old ledger are pruned like any other", (t) => {
@@ -754,6 +779,17 @@ test("provider usage-limit messages become a family usage-limit problem", () => 
   assert.equal(usageLimitProblem(`{\n  "text": "${openai}"\n}`, "grok"), null);
 });
 
+test("a model the provider will not run on this account becomes a family model-refused problem (TOOLS-572)", () => {
+  const refused = "ERROR: The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.";
+  const metadata = "warning: Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.";
+  assert.equal(modelRefusedProblem(`${metadata}\n${refused}\n${refused}\n`, "codex"),
+    "problem: gpt model refused: The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.");
+  // Quoted text the agent read earlier, or the phrase inside a line, is not the CLI's error.
+  assert.equal(modelRefusedProblem(`${refused}\n${"read more\n".repeat(6)}ERROR: stream disconnected\n`, "codex"), null);
+  assert.equal(modelRefusedProblem(`  const line = "${refused}";\n`, "codex"), null);
+  assert.equal(modelRefusedProblem("", "codex"), null);
+});
+
 test("Grok's JSON error event is out of credit only for HTTP 402 or, without a status, a payment or balance message", () => {
   const event = (message: string) => JSON.stringify({ type: "error", message });
   const api = (status: number, message: string) => `Internal error: {\n  "message": "${message}",\n  "http_status": ${status}\n}`;
@@ -836,6 +872,11 @@ test("only a usage limit that is all the call printed counts as an outright refu
   assert.equal(refusedOutright("codex", `${header}${warning}`, prompt), false);
   // Without the echo there is no telling where work would start.
   assert.equal(refusedOutright("codex", `${limit}\n`, prompt), false);
+  // A model the account cannot use is refused before any work (TOOLS-572), with Codex's model-metadata warning before it.
+  const model = "ERROR: The 'gpt-6.1-sol' model is not supported when using Codex with a ChatGPT account.";
+  const metadata = "warning: Model metadata for `gpt-6.1-sol` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.\n";
+  assert.equal(refusedOutright("codex", `${header}${warning}${warning}${metadata}${model}\n${model}\n`, prompt), true);
+  assert.equal(refusedOutright("codex", `${header}${warning}exec\n/bin/bash -lc ls\n${model}\n`, prompt), false);
   const grok = "You've hit your usage limit. Try again at 9:00 AM.";
   // The log holds Grok's stdout and stderr alike; either may carry the refusal.
   assert.equal(refusedOutright("grok", `${grok}\n`, ""), true);

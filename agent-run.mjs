@@ -266,6 +266,16 @@ export function usageLimitProblem(text, cli) {
   return time ? `problem: ${reviewFamily(cli) ?? cli} usage limit until ${time}` : null;
 }
 
+const modelRefusedPattern = /^ERROR:[\t ]*(The '[^']+' model is not supported\b.*?)[\t ]*$/;
+
+// Codex stops a model the account's plan does not offer with an error line before any work
+// (TOOLS-572: gpt-6.1-sol on a ChatGPT plan). Like a usage limit, only the closing lines count.
+export function modelRefusedProblem(text, cli) {
+  const message = text.split(/\r?\n/).filter(line => line.trim()).slice(-5).reverse()
+    .map(line => line.match(modelRefusedPattern)?.[1]).find(Boolean);
+  return message ? `problem: ${reviewFamily(cli) ?? cli} model refused: ${message}` : null;
+}
+
 // A provider stops an empty account with an error line that is a bare 402, a 402 followed by its
 // message, or the message alone. Only the CLI's own closing lines count: a tool trace, grep hit
 // or count that merely starts with or names 402 is not one.
@@ -297,7 +307,7 @@ export function grokOutOfCredit(stdout) {
 
 // A refusal spent no review only when it is all the call printed. The log holds both
 // streams: Codex logs nothing after its echo of the prompt but its own warnings and the
-// limit line, Grok logs the limit line alone. Any work before the limit means quota was used.
+// limit or model-refused line, Grok logs the limit line alone. Any work before the limit means quota was used.
 // OpenCode's log is its stdout events: a limit error event with nothing but its step_start and
 // error events, so no text, tool call or finished step came back.
 export function refusedOutright(cli, log, prompt) {
@@ -309,8 +319,8 @@ export function refusedOutright(cli, log, prompt) {
     output = log.slice(start + echo.length);
   }
   const lines = output.split(/\r?\n/).filter(line => line.trim());
-  return lines.some(line => usageLimitPattern.test(line)) &&
-    lines.every(line => usageLimitPattern.test(line) || /^warning: `/.test(line));
+  const refusal = line => usageLimitPattern.test(line) || modelRefusedPattern.test(line);
+  return lines.some(refusal) && lines.every(line => refusal(line) || /^warning: (?:`|Model metadata for `)/.test(line));
 }
 
 // With the key lock (options.codexProfile, from key-guard.mjs) a permissions profile replaces the sandbox mode: the same
@@ -438,7 +448,7 @@ export function runOutcome({ cli, code, problems = [], record = {}, log = "" }) 
   else if (hung) why = `grok unavailable: no answer within ${hung}`;
   const outOfCredit = /^\S+ out of credit: /.test(why ?? "");
   const unavailable = refused || outOfCredit || Boolean(missing || down || hung) || record.crashed === true ||
-    /^\S+ usage limit\b|^OpenCode reported an error: |^opencode unavailable: no session within |^no Codex auth at /.test(why ?? "");
+    /^\S+ usage limit\b|^\S+ model refused: |^OpenCode reported an error: |^opencode unavailable: no session within |^no Codex auth at /.test(why ?? "");
   return { kind: unavailable ? "unavailable" : "failed", why, outOfCredit,
     spent: started && !refused && !outOfCredit && !down && record.silent !== true && record.crashed !== true };
 }
@@ -868,7 +878,8 @@ async function invokeAgent(adapter, args, descriptor, context) {
       // Out of credit outranks a usage limit, which outranks the CLI's own error.
       const creditProblem = adapter.outOfCredit?.(result.stdout ?? "", slice, status) ?? null;
       const limitProblem = creditProblem ?? adapter.usageLimit?.(result.stdout ?? "") ??
-        (status ? usageLimitProblem(slice, options.cli) ?? usageLimitProblem(result.stdout ?? "", options.cli) : null);
+        (status ? usageLimitProblem(slice, options.cli) ?? usageLimitProblem(result.stdout ?? "", options.cli) ??
+          modelRefusedProblem(slice, options.cli) ?? modelRefusedProblem(result.stdout ?? "", options.cli) : null);
       if (status || limitProblem) {
         // A signal or an exit above 128 that supervise did not cause is a crash, told in words (never a bare status).
         // Inside the key lock bwrap stands between: a CLI killed by a signal comes back as bwrap's exit 128 + its number,
