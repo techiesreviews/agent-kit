@@ -20,5 +20,6 @@
     "unitTests": ["^tests/[^/]+\\.test\\.ts$"]
   },
   "standards": ["AGENTS.md"],
+  "sweepPaths": ["."],
   "repeatGuard": { "skip": ["tests/repeat-guard.test.ts"] }
 }

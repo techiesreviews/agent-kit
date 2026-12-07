@@ -22,6 +22,7 @@ type Sweep = {
   flippedTests(runs: { worktree: string; path: string; time: number; outcomes: [string, string[]][] }[]): { name: string; times: number; worktrees: Set<string> }[];
   codeSections(now: Map<string, string>, then: Map<string, string>, sharedFile: string | null): Section[];
   sweepPaths(value: unknown): { paths: string[]; problem: string | null };
+  cssText(file: string, text: string): string | null;
   correctionsSection(root: string, then: string, head: string, maps: string | null): Section;
   staleDebtSection(root: string, now: number, techDebt: string | null): Section;
   grokSection(env: NodeJS.ProcessEnv, now: number, main: string | null, project: string | null): Section;
@@ -394,7 +395,7 @@ test("sweepPaths in kit.json names the folders the sweep reads: .py, .rs and pub
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /^warning:/m);
   const { text } = bundleOf(result.stdout);
-  assert.match(text, /^Code folders read \(sweepPaths\): public, rust, app\.py, automations$/m);
+  assert.match(text, /^Code folders read \(from sweepPaths\): public, rust, app\.py, automations$/m);
   assert.deepEqual(section(text, "Biggest source files"), ["- public/ink.mjs: 8 lines (+8)", "- public/site.css: 6 lines (+6)",
     "- rust/src/main.rs: 6 lines (+6)", "- automations/job.py: 4 lines (+4)", "- app.py: 3 lines (+3)", "- public/draw.html: 3 lines (+3)", "- public/run: 2 lines (+2)"]);
   assert.deepEqual(section(text, "Hand-typed values in CSS files and HTML <style> blocks"), ["- raw px spacing: 4 (+4)", "- raw radii: 2 (+2)",
@@ -413,15 +414,51 @@ test("the sweep warns when it finds no code outside scripts/agents, or when swee
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, new RegExp(`^warning: ${empty.replace(/[[\]().]/g, "\\$&")}$`, "m"));
   assert.deepEqual(section(bundleOf(result.stdout).text, "Sweep warnings"), [`- ${empty}`]);
+  assert.match(bundleOf(result.stdout).text, /^Code folders read \(default\): src, worker, shared, scripts$/m);
 
   const bad = "\"sweepPaths\" in scripts/agents/kit.json must be a list of folders inside the project, like [\"src\", \"public\"]; the sweep read the default folders";
   write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" }, sweepPaths: "public" }));
-  assert.deepEqual(section(bundleOf(run(repo).stdout).text, "Sweep warnings"), [`- ${bad}`, `- ${empty}`]);
+  const badRun = bundleOf(run(repo).stdout).text;
+  assert.deepEqual(section(badRun, "Sweep warnings"), [`- ${bad}`, `- ${empty}`]);
+  assert.match(badRun, /^Code folders read \(default\): src, worker, shared, scripts$/m);
+  // Pathspec magic that git ls-tree refuses falls back to the default instead of failing the sweep.
+  write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" }, sweepPaths: [":!dist"] }));
+  const magic = run(repo);
+  assert.equal(magic.status, 0, magic.stdout + magic.stderr);
+  assert.deepEqual(section(bundleOf(magic.stdout).text, "Sweep warnings"), [`- ${bad}`, `- ${empty}`]);
 
   assert.deepEqual(sweep.sweepPaths(undefined), { paths: ["src", "worker", "shared", "scripts"], problem: null });
   assert.deepEqual(sweep.sweepPaths(["public/", ".", "./", "public"]), { paths: ["public", "."], problem: null });
-  for (const value of ["public", [], ["/etc"], ["../other"], ["a/../../b"], [3], [""]])
+  for (const value of ["public", [], ["/etc"], ["../other"], ["a/../../b"], [3], [""], [":!dist"], [":(glob)src/**"], [" src"], ["src/*.ts"]])
     assert.deepEqual(sweep.sweepPaths(value), { paths: ["src", "worker", "shared", "scripts"], problem: bad }, JSON.stringify(value));
+});
+
+test("sweepPaths reads the code from before the window too, and \".\" reads the whole project without node_modules or dist", t => {
+  const { repo } = repository(t);
+  write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" }, sweepPaths: ["public"] }));
+  write(join(repo, "public/ink.mjs"), lines(5));
+  commit(repo, Date.now() - 10 * day, "old");
+  write(join(repo, "public/ink.mjs"), lines(9));
+  commit(repo, Date.now() - day, "grow");
+  const grown = bundleOf(run(repo).stdout).text;
+  assert.deepEqual(section(grown, "Biggest growth"), ["- public/ink.mjs: +4 to 9 lines"]);
+
+  write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" }, sweepPaths: ["."] }));
+  write(join(repo, "kit.mjs"), lines(3));
+  write(join(repo, "dist/out.js"), lines(40));
+  write(join(repo, "node_modules/x/index.js"), lines(40));
+  commit(repo, Date.now() - day, "whole");
+  const whole = run(repo);
+  assert.equal(whole.status, 0, whole.stdout + whole.stderr);
+  assert.deepEqual(section(bundleOf(whole.stdout).text, "Biggest source files"), ["- public/ink.mjs: 9 lines (+4)", "- kit.mjs: 3 lines (+3)"]);
+});
+
+test("CSS inside HTML: every <style> block counts, a page without one adds nothing, a custom element is not a style block", () => {
+  assert.equal(sweep.cssText("a.html", "<p>no styles</p>"), null);
+  assert.equal(sweep.cssText("a.html", "<style>.a{}</style><p></p><STYLE media=\"print\">.b{}</STYLE>"), ".a{}\n.b{}");
+  assert.equal(sweep.cssText("a.html", "<style-guide>.a{}</style>"), null);
+  assert.equal(sweep.cssText("a.css", ".a{}"), ".a{}");
+  assert.equal(sweep.cssText("a.js", "<style>.a{}</style>"), null);
 });
 
 test("corrections name their map under a maps folder other than docs/wayfinder", t => {

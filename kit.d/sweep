@@ -24,7 +24,10 @@ const sweepPathsProblem = `"sweepPaths" in scripts/agents/kit.json must be a lis
 /** The folders to read: sweepPaths from kit.json, or the default; a value that is not a list of folders inside the project falls back to the default and says so. */
 export function sweepPaths(value) {
   if (value === undefined) return { paths: defaultSweepPaths, problem: null };
-  const folder = path => typeof path === "string" && path.trim() !== "" && !path.startsWith("/") && !path.split("/").includes("..");
+  // Plain folder names only: no spaces at the ends, no absolute or parent paths, no ":" pathspec magic and no
+  // wildcards, which git ls-tree refuses or reads as plain text.
+  const folder = path => typeof path === "string" && path !== "" && path === path.trim() && !path.startsWith("/")
+    && !path.startsWith(":") && !/[*?[]/.test(path) && !path.split("/").includes("..");
   if (!Array.isArray(value) || !value.length || !value.every(folder)) return { paths: defaultSweepPaths, problem: sweepPathsProblem };
   return { paths: [...new Set(value.map(path => path.replace(/\/+$/, "") || "."))], problem: null };
 }
@@ -119,7 +122,7 @@ export function readTree(root, ref, paths = defaultSweepPaths) {
 export function cssText(file, text) {
   if (file.endsWith(".css")) return text;
   if (!file.endsWith(".html")) return null;
-  const blocks = [...text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi)].map(match => match[1]);
+  const blocks = [...text.matchAll(/<style(?=[\s>])[^>]*>([\s\S]*?)<\/style>/gi)].map(match => match[1]);
   return blocks.length ? blocks.join("\n") : null;
 }
 
@@ -486,7 +489,7 @@ function sweep(args) {
     const date = localDate(new Date(now));
     const { markdown } = composeBundle([`# Sweep bundle ${date}`, "",
       `Since ${start.toISOString()} (--since ${flags.since}); code at ${head.slice(0, 9)} against ${thenLabel}. Numbers only; the routine judges.`,
-      `Code folders read (sweepPaths): ${paths.join(", ")}`], sections, bundleLimit);
+      `Code folders read (${settings.sweepPaths === undefined || problem ? "default" : "from sweepPaths"}): ${paths.join(", ")}`], sections, bundleLimit);
     const dir = join(main, ".scratch/sweep", date), path = join(dir, "bundle.md");
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, markdown);

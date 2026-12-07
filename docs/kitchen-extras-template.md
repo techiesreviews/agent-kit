@@ -15,7 +15,8 @@ file wins.
 - **Shared file:** the file the weekly sweep watches for growth (`sharedFile`), or none.
 - **Sweep paths:** the folders (or single files) that hold this project's code, which the weekly sweep
   reads (`sweepPaths`, like `["src", "public"]`; `"."` is the whole project). Without it the sweep reads
-  `src`, `worker`, `shared` and `scripts`, and warns when they hold no code outside `scripts/agents/`.
+  `src`, `worker`, `shared` and `scripts`. The sweep warns when the folders it reads hold no code outside
+  `scripts/agents/`.
 - **Docs the shared rulebook names:** where this project keeps its runner guide, issue tracker
   guide, UX rulebook and routines, or that it has none.
 
