@@ -24,8 +24,9 @@ const sweepPathsProblem = `"sweepPaths" in scripts/agents/kit.json must be a lis
 /** The folders to read: sweepPaths from kit.json, or the default; a value that is not a list of folders inside the project falls back to the default and says so. */
 export function sweepPaths(value) {
   if (value === undefined) return { paths: defaultSweepPaths, problem: null };
-  // Plain folder names only: no spaces at the ends, no absolute or parent paths, no ":" pathspec magic and no
-  // wildcards, which git ls-tree refuses or reads as plain text.
+  // Plain paths only (folders or single files): no spaces at the ends, no absolute or parent paths, no ":"
+  // pathspec magic (git ls-tree refuses it), and no wildcard characters, which ls-tree would match literally
+  // when the writer meant a pattern; a folder named with [ or ] is refused too, to keep the rule simple.
   const folder = path => typeof path === "string" && path !== "" && path === path.trim() && !path.startsWith("/")
     && !path.startsWith(":") && !/[*?[]/.test(path) && !path.split("/").includes("..");
   if (!Array.isArray(value) || !value.length || !value.every(folder)) return { paths: defaultSweepPaths, problem: sweepPathsProblem };
