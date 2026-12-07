@@ -247,10 +247,12 @@ test("without Node the shell helpers still answer: the settings go unchecked, th
   for (const [owner, expected] of [["fleet\nlead", "fleet lead\n"], ["", "unknown\n"]]) {
     assert.equal(bash("kit_owner", { ...noNode, ASE_OWNER: owner }).stdout, expected, JSON.stringify(owner));
   }
-  // Another run holds the quiet lock: without Node nothing waits, and nothing says so.
+  // Another run holds the quiet lock: without Node nothing waits, and nothing says so. $SECONDS counts whole
+  // seconds, and the search for a Node can cross one tick on a busy machine; a real wait lasts until the 3-second
+  // holder ends, so 0 or 1 still means nothing waited.
   writeFileSync(lock, "1 someone 60\n");
   const quiet = bash(`flock -x ${JSON.stringify(lock)} sleep 3 > /dev/null 2>&1 & holder=$!; while flock -n ${JSON.stringify(lock)} true; do sleep 0.05; done; start=$SECONDS; kit_quiet_wait; echo "waited $((SECONDS - start))"; kill "$holder"`, noNode);
-  assert.equal(quiet.stdout, "waited 0\n", quiet.stderr);
+  assert.match(quiet.stdout, /^waited [01]\n$/, quiet.stderr);
   assert.equal(quiet.stderr, "");
 });
 
