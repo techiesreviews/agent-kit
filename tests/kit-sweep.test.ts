@@ -21,6 +21,7 @@ type Sweep = {
   specOutcomes(report: unknown): [string, string[]][];
   flippedTests(runs: { worktree: string; path: string; time: number; outcomes: [string, string[]][] }[]): { name: string; times: number; worktrees: Set<string> }[];
   codeSections(now: Map<string, string>, then: Map<string, string>, sharedFile: string | null): Section[];
+  sweepPaths(value: unknown): { paths: string[]; problem: string | null };
   correctionsSection(root: string, then: string, head: string, maps: string | null): Section;
   staleDebtSection(root: string, now: number, techDebt: string | null): Section;
   grokSection(env: NodeJS.ProcessEnv, now: number, main: string | null, project: string | null): Section;
@@ -167,7 +168,7 @@ test("each number in the bundle comes from the fixture repo, logs, records and f
   assert.deepEqual(section(text, "Biggest source files"), ["- src/a.css: 12 lines (+6)", "- src/big.ts: 10 lines (0)",
     "- scripts/agents/kit.d/foo: 7 lines (+7)", "- scripts/x.sh: 6 lines (0)", "- src/main.ts: 5 lines (+2)", "- src/new.ts: 4 lines (+4)"]);
   assert.deepEqual(section(text, "Biggest growth"), ["- scripts/agents/kit.d/foo: +7 to 7 lines", "- src/a.css: +6 to 12 lines", "- src/new.ts: +4 to 4 lines", "- src/main.ts: +2 to 5 lines"]);
-  assert.deepEqual(section(text, "Hand-typed values in src/**/*.css"), ["- raw px spacing: 3 (+1)", "- raw radii: 2 (+1)", "- bespoke shadows: 1 (0)",
+  assert.deepEqual(section(text, "Hand-typed values in CSS files and HTML <style> blocks"), ["- raw px spacing: 3 (+1)", "- raw radii: 2 (+1)", "- bespoke shadows: 1 (0)",
     "- hand-timed transitions: 1 (0)", "", "Files with the most (px, radii, shadows, timings; change):", "- src/a.css: 3, 2, 1, 1; +2"]);
   assert.deepEqual(section(text, "Tests that failed then passed in kit pr runs"), ["- 7 kit pr runs read from 2 live worktrees, 5 tests flipped", flipNote,
     "- native-save/x.spec.ts › loads: 1× in repo", "- native-save/x.spec.ts › saves: 1× in repo", "- unit › adds one: 1× in repo", "- unit › shared: 1× in w2", "- unit › tap one: 1× in repo"]);
@@ -366,9 +367,61 @@ test("a missing sharedFile, maps or techDebt setting drops its section or says s
   const files = new Map([["src/main.ts", "a\nb\n"], ["src/other.ts", "c\n"]]);
   const titles = (sections: Section[]) => sections.map(section => section.title);
   assert.ok(titles(sweep.codeSections(files, new Map(), "src/main.ts")).includes("src/main.ts"));
-  assert.deepEqual(titles(sweep.codeSections(files, new Map(), null)), ["Biggest source files", "Biggest growth", "Hand-typed values in src/**/*.css"]);
+  assert.deepEqual(titles(sweep.codeSections(files, new Map(), null)), ["Biggest source files", "Biggest growth", "Hand-typed values in CSS files and HTML <style> blocks"]);
   assert.deepEqual(sweep.correctionsSection(repo, "", "HEAD", null).lines, ["- no maps folder in scripts/agents/kit.json"]);
   assert.deepEqual(sweep.staleDebtSection(repo, Date.now(), null).lines, ["- no techDebt folder in scripts/agents/kit.json"]);
+});
+
+test("sweepPaths in kit.json names the folders the sweep reads: .py, .rs and public/ files and CSS inside HTML count", t => {
+  const { repo } = repository(t);
+  write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" },
+    sweepPaths: ["public", "rust", "app.py", "automations/"] }));
+  write(join(repo, "public/ink.mjs"), lines(8));
+  write(join(repo, "public/site.css"), firstCss);
+  write(join(repo, "public/draw.html"), "<html><style>\n.a { padding: 4px 8px; border-radius: 6px; }\n</style><body></body></html>\n");
+  // A script without an extension counts by its #! line; minified, vendored and plain extensionless files do not.
+  write(join(repo, "public/run"), "#!/bin/sh\necho\n");
+  write(join(repo, "public/CNAME"), "example.test\n");
+  write(join(repo, "public/lib.min.js"), "x\n".repeat(50));
+  write(join(repo, "automations/vendor/big.js"), lines(30));
+  write(join(repo, "automations/job.py"), lines(4));
+  write(join(repo, "rust/src/main.rs"), lines(6));
+  write(join(repo, "app.py"), lines(3));
+  // Outside the named folders: not read.
+  write(join(repo, "src/main.ts"), lines(20));
+  commit(repo, Date.now() - day, "code");
+  const result = run(repo);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.doesNotMatch(result.stdout, /^warning:/m);
+  const { text } = bundleOf(result.stdout);
+  assert.match(text, /^Code folders read \(sweepPaths\): public, rust, app\.py, automations$/m);
+  assert.deepEqual(section(text, "Biggest source files"), ["- public/ink.mjs: 8 lines (+8)", "- public/site.css: 6 lines (+6)",
+    "- rust/src/main.rs: 6 lines (+6)", "- automations/job.py: 4 lines (+4)", "- app.py: 3 lines (+3)", "- public/draw.html: 3 lines (+3)", "- public/run: 2 lines (+2)"]);
+  assert.deepEqual(section(text, "Hand-typed values in CSS files and HTML <style> blocks"), ["- raw px spacing: 4 (+4)", "- raw radii: 2 (+2)",
+    "- bespoke shadows: 1 (+1)", "- hand-timed transitions: 1 (+1)", "", "Files with the most (px, radii, shadows, timings; change):",
+    "- public/site.css: 2, 1, 1, 1; +5", "- public/draw.html: 2, 1, 0, 0; +3"]);
+  assert.ok(!text.includes("## Sweep warnings"), text);
+});
+
+test("the sweep warns when it finds no code outside scripts/agents, or when sweepPaths is not a list of folders", t => {
+  const { repo } = repository(t);
+  write(join(repo, "scripts/agents/kit.d/foo"), "#!/usr/bin/env node\n".repeat(7));
+  write(join(repo, "public/app.js"), lines(5));
+  commit(repo, Date.now() - day, "code");
+  const empty = "no code files outside scripts/agents/ in src, worker, shared, scripts; set \"sweepPaths\" in scripts/agents/kit.json to the folders that hold this project's code, like [\"src\", \"public\"]";
+  const result = run(repo);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, new RegExp(`^warning: ${empty.replace(/[[\]().]/g, "\\$&")}$`, "m"));
+  assert.deepEqual(section(bundleOf(result.stdout).text, "Sweep warnings"), [`- ${empty}`]);
+
+  const bad = "\"sweepPaths\" in scripts/agents/kit.json must be a list of folders inside the project, like [\"src\", \"public\"]; the sweep read the default folders";
+  write(join(repo, "scripts/agents/kit.json"), JSON.stringify({ project: "kit-sweep", branches: { land: "dev" }, sweepPaths: "public" }));
+  assert.deepEqual(section(bundleOf(run(repo).stdout).text, "Sweep warnings"), [`- ${bad}`, `- ${empty}`]);
+
+  assert.deepEqual(sweep.sweepPaths(undefined), { paths: ["src", "worker", "shared", "scripts"], problem: null });
+  assert.deepEqual(sweep.sweepPaths(["public/", ".", "./", "public"]), { paths: ["public", "."], problem: null });
+  for (const value of ["public", [], ["/etc"], ["../other"], ["a/../../b"], [3], [""]])
+    assert.deepEqual(sweep.sweepPaths(value), { paths: ["src", "worker", "shared", "scripts"], problem: bad }, JSON.stringify(value));
 });
 
 test("corrections name their map under a maps folder other than docs/wayfinder", t => {
