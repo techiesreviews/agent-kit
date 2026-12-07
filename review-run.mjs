@@ -102,8 +102,8 @@ async function reviewOnce(flags, look, io) {
     // One count for the computer; this project's old per-project count moves in on first use.
     ledger = { path: join(kitStateDir(env), "review-budget.json"), project: kitSettings(root).project, legacy: join(kitMainRoot(), ".scratch/review-budget.json") };
     try { budget = reserveReviewBudget(ledger, { cli, model }, env); }
-    catch (error) { unavailable = /^\S+ review budget used up: /.test(error.message); throw error; }
-    if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week}`);
+    catch (error) { unavailable = /^\S+ review (?:budget|share) used up: /.test(error.message); throw error; }
+    if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week} (${budget.project} ${budget.mine} of its share of ${budget.share})`);
     spawned = true;
     status = await new Promise((accept, reject) => {
       const child = spawn(env.KIT_NODE, [resolve(import.meta.dirname, "agent-run.mjs"), ...agentArgs], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
