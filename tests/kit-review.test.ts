@@ -679,7 +679,7 @@ test("kit review counts outside reviews per week, refuses at the budget and neve
   assert.equal(claude.status, 0, claude.stderr);
   assert.doesNotMatch(claude.stdout, /^budget:/m);
   // An empty diff never reaches the model, so nothing is reserved for it.
-  const empty = f.run(["--base", "HEAD"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2" });
+  const empty = f.run(["--base", "HEAD"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4" });
   assert.equal(empty.status, 3);
   assert.match(empty.stdout, /nothing to review/);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
@@ -752,9 +752,9 @@ test("kit review keeps the budget counted once the CLI has started, even when it
 
 test("kit review gives the budget back when the provider refuses on a usage limit", (t) => {
   const f = fixture(t);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2", FAKE_MODE: "usage-limit" });
+  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4", FAKE_MODE: "usage-limit" });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /^problem: gpt usage limit until Oct 25th, 2026 3:14 PM$/m);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
@@ -762,9 +762,9 @@ test("kit review gives the budget back when the provider refuses on a usage limi
 
 test("kit review keeps the spent review when the first call works before the usage limit", (t) => {
   const f = fixture(t);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const late = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2", FAKE_MODE: "late-usage-limit" });
+  const late = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4", FAKE_MODE: "late-usage-limit" });
   assert.equal(late.status, 1);
   assert.match(late.stderr, /^problem: gpt usage limit until Oct 25th, 2026 3:14 PM$/m);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 2 } });
@@ -772,17 +772,17 @@ test("kit review keeps the spent review when the first call works before the usa
 
 test("kit review keeps the budget counted when the first call fails for another reason", (t) => {
   const f = fixture(t);
-  const failed = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2", FAKE_MODE: "retry-fail", FAKE_EXIT: "7" });
+  const failed = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4", FAKE_MODE: "retry-fail", FAKE_EXIT: "7" });
   assert.equal(failed.status, 1);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
 });
 
 test("kit review keeps the spent review when only the completeness retry is refused", (t) => {
   const f = fixture(t);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4" });
   assert.equal(first.status, 0, first.stderr);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
-  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "2", FAKE_MODE: "retry-usage-limit" });
+  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4", FAKE_MODE: "retry-usage-limit" });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /^problem: gpt usage limit until Oct 25th, 2026 3:14 PM$/m);
   assert.match(refused.stderr, /result lacks REVIEW_STATUS: complete/);
@@ -794,10 +794,10 @@ test("kit review gives the budget back when Grok prints its refusal on stdout", 
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
-  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "usage-limit" });
+  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "usage-limit" });
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /^problem: grok usage limit until 9:00 AM$/m);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
@@ -832,18 +832,18 @@ test("the first counted review moves the project's old count into the machine le
   writeFileSync(join(f.dir, "bin", "grok"), fake); chmodSync(join(f.dir, "bin", "grok"), 0o755);
   const week = isoWeek(), env = { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "8" };
   mkdirSync(join(f.main, ".scratch"), { recursive: true });
-  writeFileSync(f.legacy, JSON.stringify({ [week]: { grok: 5, gpt: 1 } }));
+  writeFileSync(f.legacy, JSON.stringify({ [week]: { grok: 2, gpt: 1 } }));
   // Claude is never counted, so it leaves the old file alone.
   assert.equal(f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "claude-opus-5-5" }).status, 0);
   assert.ok(existsSync(f.legacy));
   const first = f.run(["--base", "HEAD~1"], env);
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /^budget: grok 6\/8 in /m);
+  assert.match(first.stdout, /^budget: grok 3\/8 in /m);
   assert.ok(!existsSync(f.legacy), "the old ledger is moved, not copied");
   const second = f.run(["--base", "HEAD~1"], env);
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stdout, /^budget: grok 7\/8 in /m);
-  assert.deepEqual(JSON.parse(readFileSync(f.ledger, "utf8")), { [week]: { grok: { "kit-review": 7 }, gpt: { "kit-review": 1 } } });
+  assert.match(second.stdout, /^budget: grok 4\/8 in /m);
+  assert.deepEqual(JSON.parse(readFileSync(f.ledger, "utf8")), { [week]: { grok: { "kit-review": 4 }, gpt: { "kit-review": 1 } } });
 });
 
 test("a refusal right after the old count moves in keeps the moved count", (t) => {
@@ -863,9 +863,9 @@ test("kit review keeps the spent review when Grok works on stderr before its std
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const late = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "late-usage-limit" });
+  const late = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "late-usage-limit" });
   assert.equal(late.status, 1);
   assert.match(late.stderr, /^problem: grok usage limit until 9:00 AM$/m);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 2 } });
@@ -875,12 +875,12 @@ test("an empty Grok account after a turn skips the review with exit 3 and gives 
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
-  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "out-of-credit" }, true);
+  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "out-of-credit" }, true);
   assert.equal(empty.status, 3, empty.stdout + empty.stderr);
-  assert.match(empty.stdout, /^budget: grok 2\/2 in /m);
+  assert.match(empty.stdout, /^budget: grok 2\/4 in /m);
   const problems = empty.stderr.trimEnd().split("\n").filter(line => line.startsWith("problem: "));
   assert.equal(problems.at(-1), "problem: grok out of credit: 402 Payment Required: Grok Build usage balance exhausted");
   assert.equal(empty.stdout.trim().split("\n").at(-1), "RESULT: skip review out of credit (grok-4.7)");
@@ -894,9 +894,9 @@ test("a Grok first call that prints only the 402 line gives the count back once"
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "out-of-credit-only" });
+  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "out-of-credit-only" });
   assert.equal(empty.status, 3, empty.stdout + empty.stderr);
   assert.equal(empty.stdout.trim().split("\n").at(-1), "RESULT: skip review out of credit (grok-4.7)");
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
@@ -906,7 +906,7 @@ test("an empty Grok account on the completeness retry still skips the review and
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "retry-out-of-credit" });
+  const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "retry-out-of-credit" });
   assert.equal(result.status, 3, result.stdout + result.stderr);
   assert.equal(f.calls().length, 2);
   assert.ok(f.calls()[1].args.includes("--resume"));
@@ -920,9 +920,9 @@ test("a failed Grok run whose tool trace names 402 is a failed review, not out o
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const failed = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "trace-402" });
+  const failed = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "trace-402" });
   assert.equal(failed.status, 1, failed.stdout + failed.stderr);
   assert.doesNotMatch(failed.stderr, /out of credit/);
   assert.match(failed.stdout.trim().split("\n").at(-1)!, /^RESULT: fail /);
@@ -933,9 +933,9 @@ test("an out-of-credit run whose evidence cannot be saved fails with exit 1 and 
   const f = fixture(t);
   const grok = join(f.dir, "bin", "grok");
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
-  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" });
+  const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4" });
   assert.equal(first.status, 0, first.stderr);
-  const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "out-of-credit", FAKE_LOCK_DIFF: "1" });
+  const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "out-of-credit", FAKE_LOCK_DIFF: "1" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout.trim().split("\n").at(-1)!, /^RESULT: fail saving evidence failed: /);
   assert.doesNotMatch(result.stdout, /RESULT: skip/);
@@ -1319,7 +1319,7 @@ test("a counted OpenCode review that answered on its first call keeps its count 
   const twice = fixture(t);
   withOpencode(twice);
   for (let run = 0; run < 2; run++) {
-    const result = twice.run(["--base", "HEAD~1"], { ASE_AGENT_CLI: "opencode", ASE_REVIEW_MODEL: "openai/gpt-6.1", ASE_REVIEW_BUDGET_GPT: "2",
+    const result = twice.run(["--base", "HEAD~1"], { ASE_AGENT_CLI: "opencode", ASE_REVIEW_MODEL: "openai/gpt-6.1", ASE_REVIEW_BUDGET_GPT: "4",
       FAKE_MODE: "retry-silent", ASE_OPENCODE_START_TIMEOUT_MS: "500" });
     assert.equal(result.status, 1, result.stdout + result.stderr);
   }
@@ -2053,7 +2053,7 @@ test("a second look's evidence folder is marked before its files land, so a fail
 
 test("Grok's own out-of-credit error event skips its review, and hands the second look to OpenCode", (t) => {
   const f = fixture(t); withOpencode(f);
-  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2", FAKE_MODE: "out-of-credit-event" });
+  const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "out-of-credit-event" });
   assert.equal(empty.status, 3, empty.stdout + empty.stderr);
   const problems = empty.stderr.trimEnd().split("\n").filter(line => line.startsWith("problem: "));
   assert.equal(problems.at(-1), "problem: grok out of credit: API error (status 402 Payment Required): Grok Build usage balance exhausted");
