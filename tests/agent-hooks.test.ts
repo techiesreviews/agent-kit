@@ -934,6 +934,32 @@ test("notes skip kit pr only where the project lands on its release branch, neve
   assert.equal(pushCase(pinned, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, notesRefused(
     "Only notes may go straight to `main` here; `docs/agents/kitchen-extras.md` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models."));
   assert.equal(pushCase(pinned, "notes", { "docs/a.md": "a\n" }).status, 0);
+  // `direct` alone is no proof: a broken dev/main setting that says direct still keeps notes out.
+  const broken = notesProject(t, notesList, false, {}, { land: "dev", release: "main", direct: true });
+  commitFiles(broken, { "docs/a.md": "a\n" });
+  assert.equal(pushGuard("git push origin main", broken.work).stderr,
+    notesRefused("Notes go straight to `main` only in a project that lands on it (branches.land equal to branches.release); here they go through `kit pr`."));
+  // The remote's settings count too: a remote that lands on dev keeps notes out, whatever this checkout says.
+  const remoteSplit = notesProject(t);
+  remoteSplit.git("checkout", "-q", "-b", "split", "origin/main");
+  const remoteKit = join(remoteSplit.work, "scripts/agents/kit.json"), localKit = readFileSync(remoteKit, "utf8");
+  writeFileSync(remoteKit, JSON.stringify({ project: "site", branches: { land: "dev", release: "main" }, directPush: { paths: notesList } }));
+  commitFiles(remoteSplit, {}, "split");
+  remoteSplit.git("push", "-q", "origin", "split:main");
+  writeFileSync(remoteKit, localKit);
+  writeFileSync(join(remoteSplit.work, "docs/a.md"), "a\n");
+  remoteSplit.git("add", "docs/a.md");
+  remoteSplit.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "note");
+  assert.equal(pushGuard("git push origin split:main", remoteSplit.work).stderr,
+    notesRefused("Notes go straight to `main` only in a project that lands on it (branches.land equal to branches.release); here they go through `kit pr`."));
+  // The extras path as the rulebook takes it: with ./, absolute inside the checkout, or outside it (never in a push).
+  const dotted = notesProject(t, notesList, false, { rulebookExtras: "./docs/agents/kitchen-extras.md" });
+  assert.equal(pushCase(dotted, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, notesRefused(
+    "Only notes may go straight to `main` here; `docs/agents/kitchen-extras.md` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models."));
+  const outside = join(temp(t), "extras.md");
+  const away = notesProject(t, notesList, false, { rulebookExtras: outside });
+  const awayPush = pushCase(away, "notes", { "docs/a.md": "a\n" });
+  assert.equal(awayPush.status, 0, awayPush.stderr);
   // Nothing new to push: the remote's main is already this commit.
   const same = notesProject(t);
   const upToDate = pushGuard("git push origin main", same.work);

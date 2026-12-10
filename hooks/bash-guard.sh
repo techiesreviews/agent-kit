@@ -404,7 +404,8 @@ notes_only() {
   local bad="The notes list (directPush.paths in $kit) is not a non-empty list of plain paths, so notes were not let through; \`scripts/agents/kit doctor\` names what is wrong."
   local split="Notes go straight to \`$release\` only in a project that lands on it (branches.land equal to branches.release); here they go through \`kit pr\`."
   # A project that lands on its release branch: elsewhere a note pushed to it would be a change the landing branch lacks.
-  local lands='(.branches // {}) as $b | $b.direct == true or ($b.land != null and $b.land == $b.release)'
+  # `direct` alone is not enough (a broken dev/main setting may say it); a valid one implies land equal to release.
+  local lands='(.branches // {}) as $b | $b.land != null and $b.land == $b.release'
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
   # The checkout's list only opts in; the list that counts is the one on the remote's branch (below).
   listed=$(note_globs <"$root/$kit" 2>/dev/null) || listed=''
@@ -479,7 +480,14 @@ notes_only() {
   while IFS= read -r glob; do globs+=("$glob"); done <<<"$listed"
   # The rulebook extras (rulebookExtras) pick the builder and reviewer models: never a note, whatever their name.
   extras=$("${g[@]}" show "$tip:$kit" 2>/dev/null | jq -r '.rulebookExtras | strings' 2>/dev/null | tr -d '\r') || extras=''
+  # The rulebook takes the path from the top folder or absolute: an absolute one inside the checkout is made
+  # relative, and one outside it (or above it) can never be in the push.
+  extras=${extras//\\//}
+  if [[ $extras == /* || $extras == [A-Za-z]:/* ]]; then
+    if [[ $extras == "$root"/* ]]; then extras=${extras#"$root"/}; else extras=''; fi
+  fi
   extras=${extras#./}
+  [[ $extras == ../* || $extras == .. ]] && extras=''
   if [[ -n $extras ]]; then
     file=$(changed_in ":(top,icase,literal)$extras")
     if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
