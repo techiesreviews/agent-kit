@@ -15,8 +15,9 @@ import { resultLine, review as reviewRun, secondLook as secondLookRun } from "..
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
+import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
-const { kitBranch, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
+const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
@@ -24,7 +25,7 @@ const { checkSteps, classify, docsOnly, doneHeading, featureListGuard, featureLi
 const { coverageHash, readUxResult, uxGuard, visibleFiles } = await import(pathToFileURL(resolve(import.meta.dirname, "../ux-gate.mjs")).href);
 const { checkLock, keyGuardOn, openLocalPushTarget, runPath, runProgram, startCommand } = await import(pathToFileURL(resolve(import.meta.dirname, "../key-guard.mjs")).href);
 const { folderRemote, gitCommonDir, gitNetworkCall, gitSafety, gitTop, loopbackRemote } = await import(pathToFileURL(resolve(import.meta.dirname, "../git-safety.mjs")).href);
-const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3; once the fix rounds are used up, P0 and P1) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason in the PR text (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no model can take it, the PR lands and says "second look: skipped (<reason>)".\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its follow-ups on the card, and says to close it once the PR lands.\n';
+const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3; once the fix rounds are used up, P0 and P1) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason in the PR text (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no model can take it, the PR lands and says "second look: skipped (<reason>)".\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its follow-ups on the card, and says to close it once the PR lands.\nWithout gh (Windows), kit pr talks to GitHub\'s API itself with GH_TOKEN or the token git keeps for the host; with neither, it pushes the branch,\nprints the PR\'s title and body and ends with RESULT: fail and the link that opens the PR (a release or a sync stops before pushing).\n';
 const kit = process.env.KIT_PR_KIT || resolve(import.meta.dirname, "../kit");
 // The kit's own steps kit pr calls in this process (the release check, the review and the second look); tests replace any
 // of them with KIT_PR_CALLS, a module exporting releaseCheck, review or secondLook, as KIT_PR_KIT replaces the kit program.
@@ -301,6 +302,16 @@ async function main(args) {
     const gitStart = guarded ? startCommand(gitBin, [], process.env, { worktree: root, common, kind: "kit pr" }).flat() : [gitBin];
     const gitArgs = args => [gitStart[0], [...gitStart.slice(1), ...args]];
     const env = nodeEnv(), ghEnv = kitGhEnv(env, root);
+    // Without gh (Windows has none by default), gh-rest.mjs does kit pr's gh commands over GitHub's API, with the token
+    // git's credential helper keeps for the host (the one its pushes use), asked for once. The token goes only into the
+    // gh calls' own variables and the review's PR comment, never into output, logs or other calls.
+    const ghProgram = kitGhCommand(ghEnv), ghHost = (ghEnv.GH_HOST || "github.com").toLowerCase();
+    let ghToken;
+    const ghTokenEnv = () => {
+      if (!ghProgram.rest) return {};
+      ghToken ??= ghRestToken(env, ghHost, { git: gitStart[0], gitArgs: gitStart.slice(1) });
+      return ghToken ? { [ghHost === "github.com" ? "GH_TOKEN" : "GH_ENTERPRISE_TOKEN"]: ghToken } : {};
+    };
     // The variables one call gets on top of its own: gitSafety's (a git call's network or not, as its arguments say).
     const safety = (environment, network = false) => {
       if (!guarded) return {};
@@ -419,6 +430,7 @@ async function main(args) {
       // check, the review and the second look run in this process (inProcess) and take the same settings there.
       // node is this process's own, never a bare name PATH may resolve to a link into the worktree.
       let program = command === "node" ? process.execPath : command === "gh" && linked.gh ? linked.gh : command, args = argv, childEnv = { ...(command === "gh" ? ghEnv : env), ...extraEnv };
+      if (command === "gh" && ghProgram.rest) [program, args, childEnv] = [ghProgram.command, [...ghProgram.args, ...argv], { ...childEnv, ...ghTokenEnv() }];
       let pushLock = null, pushTargets = [], specsLock = null;
       let fd = null, logged = null;
       let stdout = "", stderr = "", failure;
@@ -449,7 +461,7 @@ async function main(args) {
         }
         else {
           Object.assign(childEnv, safety(childEnv));
-          if (guarded) [program, args] = startCommand(program, argv, childEnv, { worktree: root, common, kind: "kit pr" });
+          if (guarded) [program, args] = startCommand(program, args, childEnv, { worktree: root, common, kind: "kit pr" });
         }
         const log = join(directory, `${name}.log`);
         fd = openSync(log, "a");
@@ -1293,6 +1305,7 @@ async function main(args) {
       // The plan names the repo gh is told, so a command copied from it never lands in another remote's repo.
       const named = ghEnv.GH_REPO ? ["--repo", ghEnv.GH_REPO] : [];
       if (!named.length) console.log("note: origin is not a GitHub repo and GH_REPO is unset, so a real run stops before opening a PR");
+      if (ghProgram.rest) console.log(`gh: not on this machine; kit pr talks to GitHub's API itself, with the token git keeps for ${ghHost}`);
       for (const command of [["git", ...pushArgs()], ["gh", ...createArgs, ...named], ...(review ? [reviewCommand([])] : []), reviewCommand(["--second-look"])])
         console.log(command.map(quote).join(" "));
       if (!flags.noMerge && !joins)
@@ -1300,6 +1313,23 @@ async function main(args) {
       if (joins) console.log(flags.noMerge ? landHint() : "merge: the real run lands it once CI passes, as a merge commit pinned to the pushed head (never --rebase)");
       kitResult("ok", `dry-run ${head.slice(0, 7)} ${branch} -> ${flags.base}${releaseWaived()}${flakyNote()}`);
       return 0;
+    }
+    // No gh and no token: an ordinary PR is pushed and named, with the link that opens it on GitHub; a release or a sync,
+    // which must read the merge queue first, stops before anything is pushed.
+    const push = async () => {
+      await git("push", pushArgs());
+      pushed = head;
+      ok("push");
+    };
+    if (ghProgram.rest && !Object.keys(ghTokenEnv()).length) {
+      const missing = "no gh and no GitHub token on this machine";
+      if (joins) throw new Error(`a ${flags.release ? "release" : "sync"} needs gh or a GitHub token (${missing}): set GH_TOKEN, or let git's credential helper keep one for ${ghHost}, then run kit pr again`);
+      await push();
+      const { host, owner, name } = ghRestRepo(ghEnv, ghEnv.GH_REPO);
+      const link = `https://${host}/${owner}/${name}/compare/${flags.base}...${branch}?expand=1&title=${encodeURIComponent(prTitle)}`;
+      console.log(`title: ${prTitle}\n${readFileSync(body, "utf8").trimEnd()}`);
+      kitResult("fail", `pushed ${branch} ${head.slice(0, 7)}; PR not opened (${missing}): open it at ${link}, or set GH_TOKEN and run kit pr again`);
+      return 1;
     }
     // A release or a sync reads how its base's merge queue lands before anything is pushed or opened: a queue that squashes or
     // rebases, or one that cannot be read, stops it here. (--no-merge only opens the PR; its advice says the same.)
@@ -1309,11 +1339,6 @@ async function main(args) {
       const refusal = queue ? await queueRefusal(names) : "";
       if (refusal) throw new Error(refusal);
     }
-    const push = async () => {
-      await git("push", pushArgs());
-      pushed = head;
-      ok("push");
-    };
     await push();
     const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number"]));
     let number = existing[0]?.number;
@@ -1470,7 +1495,8 @@ async function main(args) {
         await gh("review", ["pr", "comment", number, "--body-file", comment]);
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: `origin/${flags.base}`, pr: number, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}) };
+        const look = { base: `origin/${flags.base}`, pr: number, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+          ...(ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);
           io.out(`${resultLine(outcome)}\n`);

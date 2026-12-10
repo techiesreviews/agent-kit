@@ -10,6 +10,7 @@ import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mj
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
+import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 import { onMacos, pathWithout, pathWithoutBwrap } from "./support/no-bwrap.ts";
@@ -182,7 +183,7 @@ const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n")
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
 const git = (...argv) => execFileSync("git", argv, { encoding: "utf8" }).trim();
 const refs = () => git("rev-parse", "HEAD") + "\\n" + git("merge-base", "origin/" + (env.FAKE_BASE || "dev"), "HEAD") + "\\n";
-const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : [])];
+const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : []), ...(flags.ghEnv?.GH_TOKEN ? ["--with-gh-token"] : [])];
 // FAKE_FAIL=review: the look fails with 35 lines on stderr (and FAKE_FAIL_TEXT last).
 const failed = io => {
   for (let i = 1; i <= 35; i++) io.err("failure line " + i + "\\n");
@@ -6063,4 +6064,74 @@ test("kit pr weighs push addresses with the global and system URL rewrites the p
     assert.match(result.stdout, /^RESULT: fail push: origin pushes to this machine itself \(ssh:\/\/(git@)?localhost\/srv\/repo\.git\)/m, where);
     assert.ok(!existsSync(noted), `${where}: an ssh started: ${existsSync(noted) ? readFileSync(noted, "utf8") : ""}`);
   }
+});
+
+// TOOLS-579: LexTop (Windows, Git Bash) has no gh. kit pr then talks to GitHub's API itself (gh-rest.mjs), with the token
+// git's credential helper keeps for github.com (the one its pushes use), and never prints it.
+function noGh(f: ReturnType<typeof fixture>, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  rmSync(join(f.bin, "gh"), { force: true });
+  return { PATH: `${f.bin}:${pathWithout(f.dir, ["gh"], "no-gh-bin")}`, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, ...overrides };
+}
+// Every file under folder, read as text.
+const allText = (folder: string): string => readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  .map(entry => readFileSync(join(entry.parentPath, entry.name), "utf8")).join("\n");
+
+test("without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it", async t => {
+  const f = fixture(t), token = "ghp_kitTestToken579secret";
+  // A helper program, as Git Credential Manager is on Windows (an inline password in the config is a key file kit pr's
+  // guard hides from the checks).
+  const config = join(f.dir, "credential.gitconfig"), helper = join(f.dir, "git-credential-saved");
+  writeFileSync(helper, `#!/bin/sh\ntest "$1" = get && echo username=x-access-token && echo password=${token}\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(config, `[credential]\n\thelper = ${helper}\n`);
+  const pull = { number: 73, node_id: "PR_73", html_url: "https://github.com/test/repo/pull/73", state: "open", title: "Ticket title",
+    head: { ref: "feature/kit-pr", sha: f.head, repo: { full_name: "test/repo" } }, base: { ref: "dev" } };
+  const merged = { ...pull, state: "closed", merged_at: "2026-12-10T10:00:00Z", merge_commit_sha: "abcdef0123456789abcdef0123456789abcdef01" };
+  const github = await githubStub(t, {
+    "GET /repos/test/repo/pulls": { body: [] },
+    "POST /repos/test/repo/pulls": { status: 201, body: pull },
+    "PATCH /repos/test/repo/pulls/73": { body: pull },
+    "GET /repos/test/repo/issues/73/comments": { body: [] },
+    "POST /repos/test/repo/issues/73/comments": { status: 201, body: { html_url: "https://github.com/test/repo/pull/73#issuecomment-1" } },
+    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo" } },
+    "POST /graphql": { body: { data: { repository: { mergeQueue: null } } } },
+    "GET /repos/test/repo/pulls/73": [{ body: pull }, { body: merged }],
+    "PUT /repos/test/repo/pulls/73/merge": { body: { merged: true } },
+    "DELETE /repos/test/repo/git/refs/heads/feature/kit-pr": { status: 204 },
+  });
+  const overrides = noGh(f, { GIT_CONFIG_GLOBAL: config, KIT_GH_API: github.url });
+  // The plan says how kit pr reaches GitHub here, and asks GitHub nothing.
+  const planned = f.run(["--dry-run"], overrides);
+  assert.equal(planned.status, 0, planned.stdout + planned.stderr);
+  assert.match(planned.stdout, /^gh: not on this machine; kit pr talks to GitHub's API itself, with the token git keeps for github\.com$/m);
+  assert.deepEqual(github.requests(), []);
+  const result = f.run(["--ticket", "ticket.md"], overrides);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: ok merged #73 abcdef0/);
+  const asked = github.requests();
+  assert.deepEqual(asked.filter(request => request.authorization !== `Bearer ${token}`), []);
+  const create = asked.find(request => request.method === "POST" && request.path === "/repos/test/repo/pulls");
+  assert.deepEqual([create?.body.base, create?.body.head, create?.body.title], ["dev", "feature/kit-pr", "Ticket title"]);
+  assert.match(create?.body.body, /## Summary\n\n- First change\n- Second change/);
+  assert.equal(asked.find(request => request.method === "PUT")?.body.sha, f.head);
+  assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
+  // The review, which kit pr runs in its own process, saw the PR it opened and has the token to comment on it.
+  assert.ok(f.calls().some(call => claudeReview(call) && call.args.includes("73") && call.args.includes("--with-gh-token")));
+  // The token reaches GitHub only: not the output, not the run's logs, not the checks' or the review's calls.
+  for (const [where, text] of [["stdout", result.stdout], ["stderr", result.stderr], ["logs", allText(join(f.root, ".scratch"))], ["main logs", existsSync(join(f.main, ".scratch")) ? allText(join(f.main, ".scratch")) : ""]])
+    assert.ok(!text.includes(token), `the token is in ${where}`);
+});
+
+test("without gh or a GitHub token, kit pr pushes the branch, prints the title, body and the link that opens the PR, and fails plainly", async t => {
+  const f = fixture(t), github = await githubStub(t, {});
+  const result = f.run(["--ticket", "ticket.md"], noGh(f, { KIT_GH_API: github.url }));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
+  assert.match(result.stdout, /^title: Ticket title$/m);
+  assert.match(result.stdout, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change/m);
+  const link = "https://github.com/test/repo/compare/dev...feature/kit-pr?expand=1&title=Ticket%20title";
+  assert.equal(result.stdout.trimEnd().split("\n").at(-1),
+    `RESULT: fail pushed feature/kit-pr ${f.head.slice(0, 7)}; PR not opened (no gh and no GitHub token on this machine): open it at ${link}, or set GH_TOKEN and run kit pr again`);
+  // Nothing went to GitHub, and with no PR there is nothing to review.
+  assert.deepEqual(github.requests(), []);
+  assert.equal(f.calls().some(claudeReview), false);
 });

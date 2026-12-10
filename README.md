@@ -205,6 +205,17 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   another extension (`.ps1`, `.py`, `.js`) is refused, to be started through its own program, and a Windows program
   with no extension at all is refused too (Node adds `.com` or `.exe` to such a name). A program, or a word not found,
   starts as given, as before.
+- A machine without `gh` (LexTop's Windows) still runs `kit pr`, `kit review --pr` and `kit wait ci`: when `PATH` has
+  no `gh` (on Windows no `gh.exe` or `gh.com`), or with `KIT_GH=rest`, the kit does the few gh commands it uses
+  itself through GitHub's API (`gh-rest.mjs`; `KIT_GH_API` points it elsewhere, for tests). Its token is `GH_TOKEN` or
+  `GITHUB_TOKEN` (`GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` off github.com), else the one git's credential
+  helper keeps for the host (`git credential fill`, never asking). The token goes only to those calls and is never
+  printed or written down. With no token at all, `kit pr` still pushes the branch, prints the PR's title and body and
+  ends with `RESULT: fail pushed <branch> <sha>; PR not opened (…): open it at <compare link>, or set GH_TOKEN and run
+  kit pr again`; a release or sync stops before it pushes, since it needs GitHub to land. `kit review --pr` keeps its
+  review and says `review: not posted on PR #<n>: …`. On Windows `kit wait pid` asks Windows whether the process is
+  still there (give it the Windows pid: `cat /proc/<pid>/winpid` in Git Bash), and `kit wait output` ends on the quiet
+  period alone, since nothing lists which process holds the file; neither needs `sleep`. Linux works as before.
 - Two hooks back this up. `brief-guard` (Claude `PreToolUse` on `mcp__t3-code__delegate_task` and `Agent|Task`)
   refuses a brief without the marker; research, review-only and question tasks start with
   `kit-brief: none (<reason>)`, and the read-only agent types (Explore, Plan) pass. `stop-guard` (Claude and Codex

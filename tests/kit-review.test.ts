@@ -15,6 +15,8 @@ import { builderChecks, plainEnglish, reviewBrief, reviewFormat, ticketReviewBri
 // @ts-expect-error The agent helpers are plain JavaScript without declarations.
 import { saveReview } from "../review-records.mjs";
 import { insideKitPrLock, kitEnv } from "./support/kit-env.ts";
+import { githubStub } from "./support/github-stub.ts";
+import { pathWithout } from "./support/no-bwrap.ts";
 
 const kit = resolve("kit");
 const review = resolve("kit.d/review");
@@ -571,6 +573,29 @@ test("--pr posts on origin's GitHub repo, not the upstream a site made from the 
   assert.equal(f.run(["--base", "HEAD^", "--pr", "7"], { GH_REPO: "acme/starter", GH_HOST: "github.com" }).status, 0);
   const enterprise: { repo?: string; host?: string } = JSON.parse(readFileSync(f.ghFile, "utf8"));
   assert.deepEqual([enterprise.repo, enterprise.host], ["git.example.com/acme/site", "git.example.com"]);
+});
+
+// TOOLS-579: without gh (Windows), --pr posts through GitHub's API with a token; with none, the review stands, unposted.
+test("--pr without gh posts through GitHub's API with a token, and without one says the review was not posted", async (t) => {
+  const f = fixture(t), token = "ghp_kitReviewToken579";
+  rmSync(join(f.dir, "bin", "gh"));
+  const github = await githubStub(t, { "POST /repos/acme/site/issues/7/comments": { status: 201, body: { html_url: "https://github.com/acme/site/pull/7#issuecomment-1" } } });
+  // No credential helper either: git's global and system config are left out. The kit puts Node's folder first on
+  // PATH, so that folder must not hold the machine's real reviewers, which would run instead of the fakes in bin.
+  const noGh = { PATH: `${join(f.dir, "bin")}:${pathWithout(f.dir, ["gh", "codex", "claude", "grok"], "no-gh-bin")}`, GH_REPO: "acme/site", KIT_GH_API: github.url,
+    GH_TOKEN: undefined, GITHUB_TOKEN: undefined, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  const unposted = f.run(["--base", "HEAD^", "--pr", "7"], noGh);
+  assert.equal(unposted.status, 0, unposted.stdout + unposted.stderr);
+  assert.match(unposted.stdout + unposted.stderr, /review: not posted on PR #7: no gh and no GitHub token on this machine/);
+  assert.match(unposted.stdout, /^RESULT: ok /m);
+  assert.deepEqual(github.requests(), []);
+  const posted = f.run(["--base", "HEAD^", "--pr", "7"], { ...noGh, GH_TOKEN: token });
+  assert.equal(posted.status, 0, posted.stdout + posted.stderr);
+  const [comment, ...more] = github.requests();
+  assert.deepEqual(more, []);
+  assert.equal(comment.authorization, `Bearer ${token}`);
+  assert.match(comment.body.body, /^Model: claude-opus-5-5\nScope: git diff /);
+  assert.ok(!(posted.stdout + posted.stderr).includes(token), "the token is printed");
 });
 
 test("kit review removes its temporary files after a good save and keeps them, named, when a copy fails", (t) => {
