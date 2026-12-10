@@ -2,7 +2,7 @@
 
 The push guard refuses every agent push to a project's release branch and sends it through `kit pr`. A project made mostly of notes (the chat repo: rules, plans, YouTube project files) then needs a card and a review for every note, and a machine where `kit pr` cannot run (LexTop on Windows) cannot land anything. Chat ADR 0002 (Lex, 2026-12-10: "A") decided that notes land directly and code stays reviewed (TOOLS-578).
 
-So a project may set a notes list, `"directPush": { "paths": [globs] }` in `scripts/agents/kit.json`. A push to the release branch passes the guard only when it is a lone `git push <remote> <branch>`, without force, of a commit on top of the remote's branch, and every file changed in the whole pushed range matches the list and is not code or a script. Without a list every project behaves as before.
+So a project may set a notes list, `"directPush": { "paths": [globs] }` in `scripts/agents/kit.json`. A push to the release branch passes the guard only when it is a lone `git push <remote> <branch>`, without force, of a commit on top of the remote's branch, and every file changed in the whole pushed range matches the list and is not one of the guard's named kinds of code, script or build file. Without a list every project behaves as before.
 
 ## Considered
 
