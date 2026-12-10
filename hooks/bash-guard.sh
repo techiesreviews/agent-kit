@@ -366,17 +366,18 @@ guarded_in() {
   if [[ -n $why ]]; then printf '\036%s' "$why"; fi
 }
 # The notes list (directPush.paths) of the kit.json on standard input, one glob per line; nothing when the
-# list is missing, empty or holds anything but plain paths (no pathspec magic, no leading /, no ..).
+# list is missing, empty or holds anything but plain paths (no pathspec magic, no leading /, no ..). jq on
+# Windows may end its lines with \r, hence the tr.
 note_globs() {
   jq -r '.directPush.paths | if type == "array" and length > 0 and all(.[]; type == "string" and test("\\A[^/:!\\s][^\\r\\n]*\\z") and (contains("..") | not)) then .[] else empty end' 2>/dev/null | tr -d '\r'
 }
-# The first file the pushed range base..head changes within the pathspecs given: in the net change and in each
-# commit (a merge by what differs from all its parents), with renames as a delete and an add, so a file counts
-# by its old and its new path. Prints \001 when git cannot tell.
+# The first file the pushed range tip..head (notes_only's) changes within the pathspecs given: in the net change
+# and in each commit (a merge by what differs from all its parents), with renames as a delete and an add, so a
+# file counts by its old and its new path. Prints \001 when git cannot tell.
 changed_in() {
   local out file
-  for out in "$("${g[@]}" diff --name-only --no-renames --no-ext-diff --no-color "$base" "$head" -- "$@" 2>/dev/null || printf '\001')" \
-    "$("${g[@]}" log --name-only --format= --no-renames --full-history -c --no-color "$base..$head" -- "$@" 2>/dev/null || printf '\001')"; do
+  for out in "$("${g[@]}" diff --name-only --no-renames --no-ext-diff --no-color "$tip" "$head" -- "$@" 2>/dev/null || printf '\001')" \
+    "$("${g[@]}" log --name-only --format= --no-renames --full-history -c --no-color "$tip..$head" -- "$@" 2>/dev/null || printf '\001')"; do
     if [[ $out == *$'\001' ]]; then printf '\001'; return 0; fi
     while IFS= read -r file; do
       if [[ -n $file ]]; then printf '%s' "$file"; return 0; fi
@@ -389,7 +390,7 @@ changed_in() {
 # notes were not let through, or nothing in a project without a list. Every step that fails refuses: the
 # hook lets a call through on its own errors (the ERR trap at the top), never here.
 notes_only() {
-  local dir=$1 release=$2 root arg remote='' refspec='' src base head listed glob meta file mode out kit=scripts/agents/kit.json
+  local dir=$1 release=$2 root arg remote='' refspec='' src tip head listed glob meta file mode out kit=scripts/agents/kit.json
   local -a globs=() keep=(':(top)') fields=() g=() code=()
   shift 2
   local cut="Only notes may go straight to \`$release\` here;"
@@ -418,12 +419,13 @@ notes_only() {
   src=${refspec%%:*}
   # Settings that change what diff and log print are pinned, so the lists read the same on every machine.
   g=(git -C "$root" -c core.quotePath=false -c log.showSignature=false -c diff.relative=false -c diff.ignoreSubmodules=none)
-  base=$("${g[@]}" rev-parse --verify --quiet "refs/remotes/$remote/$release^{commit}" 2>/dev/null) || base=''
-  if [[ -z $base ]]; then
+  # The remote's branch as this checkout last fetched it (tip); the push is checked from there.
+  tip=$("${g[@]}" rev-parse --verify --quiet "refs/remotes/$remote/$release^{commit}" 2>/dev/null) || tip=''
+  if [[ -z $tip ]]; then
     printf 'Notes go straight to `%s` only to a remote whose `%s` this checkout has fetched: run `git fetch %s` first.' "$release" "$release" "$remote"
     return 1
   fi
-  listed=$("${g[@]}" show "$base:$kit" 2>/dev/null | note_globs) || listed=''
+  listed=$("${g[@]}" show "$tip:$kit" 2>/dev/null | note_globs) || listed=''
   if [[ -z $listed ]]; then
     printf 'The notes list (directPush.paths in %s) counts only once it is on `%s/%s`; land it with kit pr first.' "$kit" "$remote" "$release"
     return 1
@@ -431,14 +433,14 @@ notes_only() {
   while IFS= read -r glob; do globs+=("$glob"); done <<<"$listed"
   head=$("${g[@]}" rev-parse --verify --quiet "$src^{commit}" 2>/dev/null) || head=''
   if [[ -z $head ]]; then printf '%s' "$lone"; return 1; fi
-  if ! "${g[@]}" merge-base --is-ancestor "$base" "$head" 2>/dev/null; then
+  if ! "${g[@]}" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then
     printf 'Notes go straight to `%s` only on top of `%s/%s`: run `git fetch %s` and rebase first.' "$release" "$remote" "$release" "$remote"
     return 1
   fi
   # A link, a submodule or an executable file is not a note, whatever its name: every mode in the range
   # (old and new, each commit and the net change) is a plain file's or none.
-  for out in "$("${g[@]}" diff --raw --no-renames --no-ext-diff --no-abbrev --no-color "$base" "$head" 2>/dev/null || printf '\001')" \
-    "$("${g[@]}" log --raw --format= --no-renames --full-history -c --no-abbrev --no-color "$base..$head" 2>/dev/null || printf '\001')"; do
+  for out in "$("${g[@]}" diff --raw --no-renames --no-ext-diff --no-abbrev --no-color "$tip" "$head" 2>/dev/null || printf '\001')" \
+    "$("${g[@]}" log --raw --format= --no-renames --full-history -c --no-abbrev --no-color "$tip..$head" 2>/dev/null || printf '\001')"; do
     if [[ $out == *$'\001' ]]; then printf '%s' "$unread"; return 1; fi
     while IFS=$'\t' read -r meta file; do
       [[ $meta == :* ]] || continue
@@ -451,9 +453,11 @@ notes_only() {
       done
     done <<<"$out"
   done
-  # Code and scripts by name, whatever the list says (case ignored, as on Windows and macOS); then anything off the list.
-  code=(":(glob,icase)**/*."{js,mjs,cjs,ts,mts,cts,tsx,jsx,py,sh,bash,ps1,bat,cmd,rb,go,rs}
-    ":(glob,icase)**/"{scripts,automations,hooks,tests}"/**" ':(glob,icase)**/kit.json' ':(glob)**/.*' ':(glob)**/.*/**')
+  # Code, scripts and build files by name, whatever the list says (case ignored, as on Windows and macOS); then
+  # anything off the list. Other kinds of file are kept out only by a list that names what it means.
+  code=(":(glob,icase)**/*."{js,mjs,cjs,ts,mts,cts,tsx,jsx,py,sh,bash,zsh,ps1,psm1,bat,cmd,vbs,rb,go,rs,php,pl,lua,java,kt,swift,c,h,cc,cpp,cs,html,htm,vue,svelte}
+    ":(glob,icase)**/"{scripts,automations,hooks,tests}"/**" ':(glob,icase)**/'{kit.json,package.json,package-lock.json,npm-shrinkwrap.json,Makefile,Dockerfile}
+    ':(glob)**/.*' ':(glob)**/.*/**')
   file=$(changed_in "${code[@]}")
   if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
   if [[ -n $file ]]; then printf '%s `%s` is code or a script.' "$cut" "$file"; return 1; fi

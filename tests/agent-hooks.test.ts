@@ -533,6 +533,7 @@ function pushProject(t: { after: (fn: () => void) => void }, branches: Record<st
   const git = (...args: string[]) => {
     const result = spawnSync("git", ["-C", work, ...args], { encoding: "utf8", env: { ...process.env, ...gitEnv } });
     assert.equal(result.status, 0, result.stderr);
+    return result.stdout;
   };
   for (const args of [["init", "-q", "--bare", "-b", "main", join(dir, "remote.git")], ["init", "-q", "-b", "main", work]]) {
     const result = spawnSync("git", args, { encoding: "utf8", env: { ...process.env, ...gitEnv } });
@@ -771,6 +772,8 @@ test("an opted-in project lets a notes-only push go straight to main; every othe
   for (const [command, cwd] of [
     ["git push origin main", chat.work], ["git push -u origin main", chat.work], ["git push origin HEAD:main", chat.work],
     ["git push origin main:main", chat.work], ["git push --quiet origin main 2>&1", chat.work], ["git push -v origin main", chat.work],
+    ["git push --set-upstream origin main", chat.work], ["git push --progress --verbose origin main", chat.work],
+    ["git push --no-progress -q origin main", chat.work],
     [`git -C ${chat.work} push origin main`, chat.dir], ["git push origin main", join(chat.work, "docs")],
   ]) {
     const result = pushGuard(command, cwd);
@@ -805,7 +808,8 @@ test("a push with code, a script or a file off the list is refused even in an op
   let n = 0;
   for (const file of ["run.sh", "x.py", "src/a.ts", "a/b.tsx", "c.jsx", "d.cjs", "e.mjs", "Tool.JS", "f.bash", "g.ps1", "h.bat", "i.cmd",
     "j.rb", "k.go", "l.rs", "scripts/a.md", "tests/a.md", "hooks/a.md", "automations/a.md", ".github/a.md", ".claude/a.md",
-    "docs/.hidden.md", ".env", "sub/kit.json", "deep/er/scripts/a.md"])
+    "docs/.hidden.md", ".env", "sub/kit.json", "deep/er/scripts/a.md", "package.json", "web/package-lock.json", "Makefile",
+    "app/Dockerfile", "index.html", "a.php", "b.vue", "c.svelte", "d.java", "e.c", "f.cpp", "g.cs", "h.lua"])
     assert.equal(pushCase(all, `code${n++}`, { [file]: "x\n" }).stderr, isCode(file), file);
   assert.equal(pushCase(all, "settings", { "scripts/agents/kit.json": "{}\n" }).stderr, isCode("scripts/agents/kit.json"));
   // A rename out of a code folder and a deleted script count by their old path.
@@ -818,6 +822,28 @@ test("a push with code, a script or a file off the list is refused even in an op
   commitFiles(all, {});
   all.git("checkout", "-q", "main");
   assert.equal(pushGuard("git push origin link:main", all.work).stderr, oddFile("docs/link.md"));
+  // A file made executable and plain again within the push, and a submodule, are caught commit by commit.
+  all.git("checkout", "-q", "-b", "flip", "origin/main");
+  commitFiles(all, { "docs/old.md": "+x" });
+  chmodSync(join(all.work, "docs/old.md"), 0o644);
+  commitFiles(all, {}, "plain again");
+  all.git("checkout", "-q", "main");
+  assert.equal(pushGuard("git push origin flip:main", all.work).stderr, oddFile("docs/old.md"));
+  all.git("checkout", "-q", "-b", "module", "origin/main");
+  all.git("update-index", "--add", "--cacheinfo", `160000,${all.git("rev-parse", "HEAD").trim()},docs/sub`);
+  all.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "submodule");
+  all.git("checkout", "-q", "main");
+  assert.equal(pushGuard("git push origin module:main", all.work).stderr, oddFile("docs/sub"));
+  // A merge that brings in a script of its own, gone again by the last commit, is caught by the merge's own change.
+  chat.git("checkout", "-q", "-b", "side", "origin/main");
+  commitFiles(chat, { "docs/side.md": "side\n" });
+  chat.git("checkout", "-q", "-b", "merged", "origin/main");
+  commitFiles(chat, { "docs/mine.md": "mine\n" });
+  chat.git("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side");
+  commitFiles(chat, { "evil.mjs": "export {}\n" }, "merge side");
+  commitFiles(chat, { "evil.mjs": null }, "gone again");
+  chat.git("checkout", "-q", "main");
+  assert.equal(pushGuard("git push origin merged:main", chat.work).stderr, isCode("evil.mjs"));
 });
 
 test("force, other options, other commands, an unknown remote base and a list only in this checkout are refused even for notes", (t) => {
