@@ -83,6 +83,16 @@ test("ghRestJq reads a path, with a // fallback, as gh --jq prints it", () => {
   assert.throws(() => ghRestJq({}, ".a | length"), /unsupported --jq/);
 });
 
+test("pr list --state merged lists only the closed PRs that were merged", async t => {
+  const stub = await githubStub(t, {
+    "GET /repos/test/repo/pulls": { body: [{ number: 5, state: "closed", merged_at: null }, { number: 6, state: "closed", merged_at: "2026-12-10T00:00:00Z" }] },
+  });
+  const listed = await gh(["pr", "list", "--head", "feature", "--state", "merged", "--json", "number,state"], env(stub.url));
+  assert.equal(listed.status, 0, listed.stderr);
+  assert.deepEqual(JSON.parse(listed.stdout), [{ number: 6, state: "MERGED" }]);
+  assert.match(stub.requests()[0].path, /[?&]state=closed(&|$)/);
+});
+
 test("pr list, pr create, pr view and pr comment go to the REST API with the token, and print what gh prints", async t => {
   const dir = temp(t);
   const stub = await githubStub(t, {

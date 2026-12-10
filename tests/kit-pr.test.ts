@@ -23,7 +23,7 @@ const pr = resolve("kit.d/pr");
 const kit = resolve("kit");
 const cleanReview = "REVIEW_STATUS: complete\nDefects:\n- Spec: none.\n- Standards: none.\nValidation gaps: none.\nOptional nits: none.\n";
 // A kit specs call also says whether the machine's full-run lock (full) and quiet lock (quiet) were held during it.
-interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; full?: boolean; quiet?: boolean; holder?: string }
+interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; token?: boolean; full?: boolean; quiet?: boolean; holder?: string }
 // Claude's review, not the second look that kit pr runs after it.
 const claudeReview = (call: Call) => call.tool === "fake-kit" && call.args[0] === "review" && !call.args.includes("--second-look");
 const fake = `#!/usr/bin/env node
@@ -43,7 +43,7 @@ const failPending = tool === "gh" && env.FAKE_FAIL_PENDING && bodyPath && readFi
 const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536;
 // repo: the GH_REPO a call was told, when it was told one.
 appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
-  ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}),
+  ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
 const action = tool === "npm" ? (args[0] === "test" ? "unit" : args[1]) : scripts[tool] || (tool === "fake-kit" ? args[0] : args.slice(0, 2).join("-"));
@@ -6116,6 +6116,10 @@ test("without gh, kit pr opens, reviews and lands the PR through GitHub's API wi
   assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
   // The review, which kit pr runs in its own process, saw the PR it opened and has the token to comment on it.
   assert.ok(f.calls().some(call => claudeReview(call) && call.args.includes("73") && call.args.includes("--with-gh-token")));
+  // The CI wait (this repo's workflow runs on pull requests) gets it too: its own git hides the credential helper. No
+  // other program kit pr starts does.
+  const given = f.calls().filter(call => call.token).map(call => `${call.tool} ${call.args.join(" ")}`);
+  assert.deepEqual(given, ["fake-kit wait ci --pr 73 --timeout 60m"]);
   // The token reaches GitHub only: not the output, not the run's logs, not the checks' or the review's calls.
   for (const [where, text] of [["stdout", result.stdout], ["stderr", result.stderr], ["logs", allText(join(f.root, ".scratch"))], ["main logs", existsSync(join(f.main, ".scratch")) ? allText(join(f.main, ".scratch")) : ""]])
     assert.ok(!text.includes(token), `the token is in ${where}`);
@@ -6134,4 +6138,25 @@ test("without gh or a GitHub token, kit pr pushes the branch, prints the title, 
   // Nothing went to GitHub, and with no PR there is nothing to review.
   assert.deepEqual(github.requests(), []);
   assert.equal(f.calls().some(claudeReview), false);
+});
+
+test("without gh or a GitHub token, a release and a sync stop before anything is pushed", async t => {
+  const f = fixture(t), github = await githubStub(t, {}), peer = f.peer();
+  const heads = () => f.gitAt(f.origin, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+  // main holds a copy of a dev change, so the sync has a merge to make that changes no file of dev's.
+  const branch = f.git("rev-parse", "--abbrev-ref", "HEAD");
+  f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
+  f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first); f.gitAt(peer, "push", "-q", "origin", "main");
+  f.git("checkout", "-q", branch);
+  const before = heads(), overrides = noGh(f, { KIT_GH_API: github.url });
+  const release = f.run(["--base", "main", "--release"], overrides);
+  assert.equal(release.status, 1, release.stdout + release.stderr);
+  assert.match(resultLine(release.stdout), /^RESULT: fail .*a release needs gh or a GitHub token \(no gh and no GitHub token on this machine\): set GH_TOKEN, or let git's credential helper keep one for github\.com, then run kit pr again$/);
+  assert.equal(heads(), before);
+  f.git("fetch", "-q", "origin"); f.git("checkout", "-q", "-B", "sync/main", "origin/dev");
+  const sync = f.run(["--sync-main"], { ...overrides, FAKE_EMPTY: "1" });
+  assert.equal(sync.status, 1, sync.stdout + sync.stderr);
+  assert.match(resultLine(sync.stdout), /^RESULT: fail .*a sync needs gh or a GitHub token \(no gh and no GitHub token on this machine\)/);
+  assert.equal(heads(), before);
+  assert.deepEqual(github.requests(), []);
 });

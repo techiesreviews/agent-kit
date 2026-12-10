@@ -459,6 +459,20 @@ test("pid on Windows waits for the process to exit without /proc", async (t) => 
   result(await collect(child(t, process.execPath, [...windows.args, "pid", "2147483647"], windows.env)), 0, /ok pid 2147483647 not running/);
 });
 
+test("pid on Windows counts a process it may not signal (EPERM) as running", async (t) => {
+  const windows = windowsLike(t);
+  // Another user's process answers signal 0 with EPERM: it is there, so the wait runs out its time.
+  const preload = join(windows.directory, "eperm.mjs");
+  writeFileSync(preload, `const kill = process.kill;
+process.kill = function (pid, signal) {
+  if (Number(pid) === 2147483646 && signal === 0) throw Object.assign(new Error("EPERM: operation not permitted, kill"), { code: "EPERM" });
+  return kill.call(this, pid, signal);
+};
+`);
+  const output = await collect(child(t, process.execPath, ["--import", pathToFileURL(preload).href, ...windows.args, "pid", "2147483646", "--timeout", "0.3s"], windows.env));
+  result(output, 1, /still running, timed out after 0\.3s/);
+});
+
 test("output on Windows finishes on the quiet period without /proc", async (t) => {
   const windows = windowsLike(t);
   const file = join(windows.directory, "output");
