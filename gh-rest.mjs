@@ -148,7 +148,7 @@ function pick(record, fields) {
 }
 
 function print(value, options) {
-  const jq = options.flag("--jq", "-q");
+  const jq = options.flag("--jq");
   return `${jq ? ghRestJq(value, jq) : JSON.stringify(value)}\n`;
 }
 
@@ -202,13 +202,13 @@ async function api(options, github) {
   if (endpoint === "graphql") {
     const { query, ...variables } = values;
     const data = await github.graphql(query, variables);
-    return options.flag("--jq", "-q") ? print(data, options) : `${JSON.stringify(data)}\n`;
+    return options.flag("--jq") ? print(data, options) : `${JSON.stringify(data)}\n`;
   }
   const method = String(options.flag("--method", "-X") || (Object.keys(values).length ? "POST" : "GET")).toUpperCase();
   let path = endpoint;
   if (method === "GET" && Object.keys(values).length) path += `${path.includes("?") ? "&" : "?"}${new URLSearchParams(Object.entries(values).map(([key, value]) => [key, String(value)]))}`;
   const { data, text } = await github.call(method, path, method === "GET" || !Object.keys(values).length ? undefined : values);
-  if (options.flag("--jq", "-q")) return print(data, options);
+  if (options.flag("--jq")) return print(data, options);
   return text ? `${text}\n` : "";
 }
 
@@ -220,9 +220,11 @@ async function pr(options, github) {
     const head = options.flag("--head", "-H"), base = options.flag("--base", "-B");
     if (typeof head === "string") query.set("head", head.includes(":") ? head : `${owner}:${head}`);
     if (typeof base === "string") query.set("base", base);
-    query.set("state", String(options.flag("--state", "-s") || "open").toLowerCase() === "merged" ? "closed" : String(options.flag("--state", "-s") || "open").toLowerCase());
+    // GitHub's API has no merged state: merged PRs are the closed ones with a merge time.
+    const state = String(options.flag("--state", "-s") || "open").toLowerCase(), merged = state === "merged";
+    query.set("state", merged ? "closed" : state);
     query.set("per_page", "100");
-    const pulls = await github.all(github.path(`pulls?${query}`));
+    const pulls = (await github.all(github.path(`pulls?${query}`))).filter(pull => !merged || pull.merged_at);
     return json(pulls.map(pullRecord).slice(0, Number(options.flag("--limit", "-L") || 30)), options);
   }
   if (action === "create") {
