@@ -39,6 +39,16 @@ only a small launcher and its own settings; the kit itself lives here, once.
   without `branches.release`. The hook reads the settings only when a command pushes.
 - A landing branch that goes live on every push (a site that deploys from it) is guarded by naming it as the release
   branch too: `"branches": { "land": "main", "release": "main" }`.
+- A project may let notes go straight to its release branch with a notes list, `"directPush": { "paths": [globs] }`
+  (off unless set; see [ADR 0009](docs/adr/0009-a-notes-list-lets-notes-skip-kit-pr.md)). A push then passes only when every file
+  changed anywhere in the pushed range, by its old and its new path (a rename counts as a delete and an add), matches a glob
+  (git's `:(glob)` rules: `**/` is any number of folders), and none is code or a script: `.js .mjs .cjs .ts .mts .cts .tsx .jsx
+  .py .sh .bash .ps1 .bat .cmd .rb .go .rs`, anything in a `scripts/`, `automations/`, `hooks/` or `tests/` folder, any
+  `kit.json`, any dotfile or dot-folder (`.github/`, `.claude/`), a link, a submodule or an executable file. It must also be a
+  lone `git push <remote> <branch>` (optionally `-u`, `-q`, `-v`; no force, no other options, nothing else in the command), of
+  a commit on top of the remote's branch as this checkout last fetched it. The list that counts is the one on that remote
+  branch, so a new or wider list lands through `kit pr` first. A refused push says which rule stopped it. Chat's list:
+  `["**/*.md", "youtube/**/*.json", "youtube/**/*.txt", "youtube/**/*.jpg", "youtube/**/*.png", "youtube/**/*.webp"]`.
 - Only agents' shells are guarded: the hook runs in Claude and Codex sessions, so a person's own terminal, CI and the
   Native Site Editor's saves (through the GitHub API) are untouched. The kit's own pushes run inside kit commands
   (`kit pr`'s PR branch, from Node; `kit pr`'s merge goes through
