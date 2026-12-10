@@ -135,7 +135,7 @@ A private project whose landing branch and release branch are the same, so a cha
 _Avoid_: main-only project
 
 **Notes list**:
-The files a project lets an agent push straight to the release branch without `kit pr` (`directPush.paths` in its kit settings); code and scripts never count as notes.
+The kinds of file a project lets an agent push straight to the release branch without `kit pr` (`directPush.paths` in its kit settings); the guard's named kinds of code, script and build file never count as notes.
 _Avoid_: allowlist, docs bypass
 
 **Release check**:

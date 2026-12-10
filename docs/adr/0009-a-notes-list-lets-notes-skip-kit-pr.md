@@ -11,8 +11,9 @@ So a project may set a notes list, `"directPush": { "paths": [globs] }` in `scri
 
 ## Consequences
 
-- Code and scripts never count as notes, whatever the list says: the code extensions, `scripts/`, `automations/`, `hooks/` and `tests/` folders, any `kit.json`, dotfiles and dot-folders, links, submodules and executable files. A wide list cannot let them through.
-- The list that counts is the one on the remote's branch, read from this checkout's last fetch, so a list added or widened in a checkout lands through `kit pr` first. A stale fetch can only refuse a push the remote would take, or let the remote refuse a push that is not on top of its branch.
+- The guard's named kinds of code, script and build file never count as notes, whatever the list says: the common code extensions, `scripts/`, `automations/`, `hooks/` and `tests/` folders, `kit.json`, `package.json` and its lock files, `Makefile`, `Dockerfile`, dotfiles and dot-folders, links, submodules and executable files. Any other kind is kept out only by the list, so a list names the kinds it means (`**/*.md`, never `**`).
+- The list that counts is the one on the remote's branch, read from this checkout's last fetch, so a list added or widened in a checkout lands through `kit pr` first. A fetch that is behind the remote can only refuse a push the remote would take, or let the remote refuse a push that is not on top of its branch.
+- One case is not covered: if someone rewinds the remote's branch after this checkout fetched it, a notes push on top of the old fetch puts back the removed commits, code included, which the guard never sees. Checking the remote itself would put a network call in every push the hook checks; a rewind of a live branch is rare and done by a person, so this stays a known limit.
 - The guard checks names and modes, not contents: a note is never run by the kit, so its contents are not reviewed.
 - Only agents' shells are guarded, as before; a person's own pushes are untouched.
 
