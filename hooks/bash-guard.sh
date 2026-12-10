@@ -386,7 +386,7 @@ changed_in() {
 }
 # Whether a push to the release branch carries only notes, in a project that lists them (directPush.paths in
 # scripts/agents/kit.json, TOOLS-578). Succeeds only for a lone push of a commit on top of the remote's branch
-# whose whole range changes only listed, plain files, none of them code or a script. Otherwise prints why the
+# whose whole range changes only listed, plain files, none of them code, a script or a build file. Otherwise prints why the
 # notes were not let through, or nothing in a project without a list. Every step that fails refuses: the
 # hook lets a call through on its own errors (the ERR trap at the top), never here.
 notes_only() {
@@ -460,7 +460,7 @@ notes_only() {
     ':(glob)**/.*' ':(glob)**/.*/**')
   file=$(changed_in "${code[@]}")
   if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
-  if [[ -n $file ]]; then printf '%s `%s` is code or a script.' "$cut" "$file"; return 1; fi
+  if [[ -n $file ]]; then printf '%s `%s` is code, a script or a build file.' "$cut" "$file"; return 1; fi
   for glob in "${globs[@]}"; do keep+=(":(exclude,glob)$glob"); done
   file=$(changed_in "${keep[@]}")
   if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi

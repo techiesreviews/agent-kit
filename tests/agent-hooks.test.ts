@@ -732,7 +732,7 @@ test("the push guard reads git and the settings only when a command pushes", (t)
 const notesList = ["**/*.md", "youtube/**/*.json", "youtube/**/*.txt", "youtube/**/*.jpg", "youtube/**/*.png", "youtube/**/*.webp"];
 const directRefused = "Pushing straight to `main` puts it live without review. Land it with `scripts/agents/kit pr --ticket <ticket>` (this project lands directly on `main`; there is no release step).";
 const notesRefused = (why: string) => `${directRefused} ${why}\n`;
-const isCode = (file: string) => notesRefused(`Only notes may go straight to \`main\` here; \`${file}\` is code or a script.`);
+const isCode = (file: string) => notesRefused(`Only notes may go straight to \`main\` here; \`${file}\` is code, a script or a build file.`);
 const offList = (file: string) => notesRefused(`Only notes may go straight to \`main\` here; \`${file}\` is not on the notes list (directPush.paths in scripts/agents/kit.json).`);
 const oddFile = (file: string) => notesRefused(`Only notes may go straight to \`main\` here; \`${file}\` is a link, a submodule or an executable file.`);
 const notLone = notesRefused("Notes go straight to `main` only by a lone `git push <remote> <branch>`, without force, other options or other commands.");
@@ -842,6 +842,7 @@ test("a push with code, a script or a file off the list is refused even in an op
   chat.git("-c", "user.name=t", "-c", "user.email=t@t", "merge", "-q", "--no-ff", "--no-commit", "side");
   commitFiles(chat, { "evil.mjs": "export {}\n" }, "merge side");
   commitFiles(chat, { "evil.mjs": null }, "gone again");
+  assert.equal(chat.git("rev-list", "--parents", "-n1", "HEAD~1").trim().split(" ").length, 3);
   chat.git("checkout", "-q", "main");
   assert.equal(pushGuard("git push origin merged:main", chat.work).stderr, isCode("evil.mjs"));
 });
