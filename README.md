@@ -48,10 +48,14 @@ only a small launcher and its own settings; the kit itself lives here, once.
   any `kit.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `Makefile` or `Dockerfile`, any dotfile or
   dot-folder (`.github/`, `.claude/`), a link, a submodule or an executable file. Any other kind of file is kept out only by the
   list, so a list names the kinds it means (`**/*.md`, never `**`). The push must also be a lone `git push <remote> <branch>`
-  or `<commit>:<branch>`, optionally after `git -C <folder>`, with only `-u`/`--set-upstream`, `-q`/`--quiet`, `-v`/`--verbose`,
-  `--progress` or `--no-progress` and a trailing `2>&1` (no force, nothing else in the command), of a commit on top of the
-  remote's branch as this checkout last fetched it. The list that counts is the one on that remote branch, so a new or wider
-  list lands through `kit pr` first. A refused push says which rule stopped it. Chat's list:
+  or `<commit>:<branch>`, optionally after `git -C <folder>` (plain or in quotes), with only `-u`/`--set-upstream`,
+  `-q`/`--quiet`, `-v`/`--verbose`, `--progress` or `--no-progress` and a trailing `2>&1` (no force, nothing else in the
+  command), of a commit on top of the remote's branch. The guard asks the remote where that branch is with a dry run of the
+  same push (no prompts, at most 30 seconds), so a remote it cannot reach means the notes are refused. Both lists count: the
+  checkout's list turns the check on (a project without one makes no network call), and the list on the remote's branch is
+  the one the files are checked against, so a new or wider list lands through `kit pr` first. A list that is set but malformed
+  is named in the refusal and by `kit doctor`. A checkout with grafts (`info/grafts`) is refused, and replace refs are ignored.
+  A refused push says which rule stopped it. Chat's list:
   `["**/*.md", "youtube/**/*.json", "youtube/**/*.txt", "youtube/**/*.jpg", "youtube/**/*.png", "youtube/**/*.webp"]`.
 - Only agents' shells are guarded: the hook runs in Claude and Codex sessions, so a person's own terminal, CI and the
   Native Site Editor's saves (through the GitHub API) are untouched. The kit's own pushes run inside kit commands

@@ -10,6 +10,8 @@ file wins.
 - **Landing branch `<land>`, release branch `<release>`** (`branches` in `scripts/agents/kit.json`).
   The push guard reads only `branches.release`: a landing branch that deploys on every push needs
   `"release"` set to it in `scripts/agents/kit.json`, or an agent's raw `git push` to it is not stopped.
+- **Notes list** (`directPush.paths`, like `["**/*.md"]`), or none: the files an agent may push straight to the
+  release branch without `kit pr`. Code, scripts and build files never count as notes.
 - **Checks:** the commands in `checks` (`check`, `lint`, `test`) and when each runs.
 - **Own check commands** (the `commands` folder): which to run for which change.
 - **Shared file:** the file the weekly sweep watches for growth (`sharedFile`), or none.

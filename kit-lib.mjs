@@ -48,6 +48,18 @@ function kitDirectProblems(branches) {
 }
 
 /**
+ * Problems with the notes list (directPush.paths, TOOLS-578): when set, a non-empty list of plain paths, the same test the
+ * push guard (note_globs in hooks/bash-guard.sh) applies, which lets no notes through on a list that fails it.
+ */
+function kitDirectPushProblems(directPush) {
+  if (directPush === undefined) return [];
+  const paths = directPush?.paths;
+  const plain = path => typeof path === "string" && /^[^/:!\s][^\r\n]*$/.test(path) && !path.includes("..");
+  return Array.isArray(paths) && paths.length > 0 && paths.every(plain) ? []
+    : [`"directPush.paths" must be a non-empty list of plain paths (no leading /, no .., no pathspec magic) in ${kitSettingsFile}, like ["**/*.md"]`];
+}
+
+/**
  * Problems with the ticket store settings: "tickets" is files or orbit (default files), and "orbit" names the project's
  * Orbit board and, if it has one, the card new tickets go under; "tickets": "orbit" needs the board.
  */
@@ -71,6 +83,7 @@ export function kitSettingsProblems(settings) {
     ...(text(settings.project) ? [] : [`add "project": "<name>" to ${kitSettingsFile}`]),
     ...(text(settings.branches?.land) ? [] : [`add "branches": { "land": "<branch>" } to ${kitSettingsFile}`]),
     ...kitDirectProblems(settings.branches),
+    ...kitDirectPushProblems(settings.directPush),
     ...kitTicketProblems(settings),
   ];
 }

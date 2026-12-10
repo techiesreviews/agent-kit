@@ -319,10 +319,14 @@ function scan(s, timed, depth,    a,n,i,c,q,word,started,escaped,quoted,redirect
 { source = source $0 "\n" }
 END { scan(source, 0, 0); if (reason) print "reason\037" reason; for (i = 1; i <= pushCount; i++) print pushes[i] }
 ')
-# A lone push: one plain git push (an optional -C folder) and nothing else, so the push the guard checks is
-# the only thing the command does; a trailing 2>&1 is the one redirect allowed. Only a lone push may carry notes.
+# A lone push: one plain git push (an optional -C folder, plain or in quotes) and nothing else, so the push the
+# guard checks is the only thing the command does; a trailing 2>&1 is the one redirect allowed. Only a lone push
+# may carry notes.
 lone_push=''
-lone_shape='^[[:blank:]]*git([[:blank:]]+-C[[:blank:]]+[A-Za-z0-9._/~@+:-]+)?[[:blank:]]+push([[:blank:]]+[A-Za-z0-9._/~@+:^-]+)*[[:blank:]]*$'
+plain_dir='[A-Za-z0-9._/~@+:-]+'
+double_dir='"[^"$`\'$'\n'']*"'
+single_dir="'[^'"$'\n'"]*'"
+lone_shape='^[[:blank:]]*git([[:blank:]]+-C[[:blank:]]+('"$plain_dir|$double_dir|$single_dir"'))?[[:blank:]]+push([[:blank:]]+[A-Za-z0-9._/~@+:^-]+)*[[:space:]]*$'
 shape=${command%' 2>&1'}
 if [[ $shape =~ $lone_shape ]]; then lone_push=1; fi
 # A push to the project's release branch (branches.release in scripts/agents/kit.json) puts it live
@@ -386,20 +390,25 @@ changed_in() {
 }
 # Whether a push to the release branch carries only notes, in a project that lists them (directPush.paths in
 # scripts/agents/kit.json, TOOLS-578). Succeeds only for a lone push of a commit on top of the remote's branch
-# whose whole range changes only listed, plain files, none of them code, a script or a build file. Otherwise prints why the
-# notes were not let through, or nothing in a project without a list. Every step that fails refuses: the
-# hook lets a call through on its own errors (the ERR trap at the top), never here.
+# whose whole range changes only listed, plain files, none of them code, a script or a build file. Otherwise
+# prints why the notes were not let through, or nothing in a project without a list. Every step that fails
+# refuses: the hook lets a call through on its own errors (the ERR trap at the top), never here.
 notes_only() {
-  local dir=$1 release=$2 root arg remote='' refspec='' src tip head listed glob meta file mode out kit=scripts/agents/kit.json
-  local -a globs=() keep=(':(top)') fields=() g=() code=()
+  local dir=$1 release=$2 root arg remote='' refspec='' src tip='' head listed glob meta file mode out flag pair summary
+  local grafts kit=scripts/agents/kit.json lines=0
+  local -a globs=() keep=(':(top)') fields=() g=() code=() wait=()
   shift 2
   local cut="Only notes may go straight to \`$release\` here;"
   local lone="Notes go straight to \`$release\` only by a lone \`git push <remote> <branch>\`, without force, other options or other commands."
   local unread="The guard could not read what this push changes, so notes were not let through."
+  local bad="The notes list (directPush.paths in $kit) is not a non-empty list of plain paths, so notes were not let through; \`scripts/agents/kit doctor\` names what is wrong."
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
   # The checkout's list only opts in; the list that counts is the one on the remote's branch (below).
   listed=$(note_globs <"$root/$kit" 2>/dev/null) || listed=''
-  [[ -n $listed ]] || return 1
+  if [[ -z $listed ]]; then
+    if jq -e 'has("directPush")' <"$root/$kit" >/dev/null 2>&1; then printf '%s' "$bad"; fi
+    return 1
+  fi
   # notes_here: set by guarded_target for a lone push in a folder it is sure of.
   if [[ -z ${notes_here-} ]]; then printf '%s' "$lone"; return 1; fi
   for arg; do
@@ -417,26 +426,50 @@ notes_only() {
     printf '%s' "$lone"; return 1
   fi
   src=${refspec%%:*}
-  # Settings that change what diff and log print are pinned, so the lists read the same on every machine.
-  g=(git -C "$root" -c core.quotePath=false -c log.showSignature=false -c diff.relative=false -c diff.ignoreSubmodules=none)
-  # The remote's branch as this checkout last fetched it (tip); the push is checked from there.
-  tip=$("${g[@]}" rev-parse --verify --quiet "refs/remotes/$remote/$release^{commit}" 2>/dev/null) || tip=''
-  if [[ -z $tip ]]; then
-    printf 'Notes go straight to `%s` only to a remote whose `%s` this checkout has fetched: run `git fetch %s` first.' "$release" "$release" "$remote"
+  local behind="Notes go straight to \`$release\` only on top of the remote's \`$release\`: run \`git fetch $remote\` and rebase first."
+  # Settings that change what diff and log print are pinned, so the lists read the same on every machine;
+  # replace refs are ignored, so every check reads the commits the push really sends.
+  g=(git --no-replace-objects -C "$root" -c core.quotePath=false -c log.showSignature=false -c diff.relative=false -c diff.ignoreSubmodules=none)
+  # Grafts (info/grafts) rewrite a commit's parents for every reader and could hide commits from the checks.
+  grafts=$("${g[@]}" rev-parse --git-path info/grafts 2>/dev/null) || grafts=''
+  [[ -z $grafts || $grafts == /* || $grafts == [A-Za-z]:* ]] || grafts=$root/$grafts
+  if [[ -z $grafts || -e $grafts ]]; then
+    printf 'This checkout has grafts (info/grafts) that can hide commits, so notes were not let through.'
     return 1
   fi
+  head=$("${g[@]}" rev-parse --verify --quiet "$src^{commit}" 2>/dev/null) || head=''
+  if [[ -z $head ]]; then printf '%s' "$lone"; return 1; fi
+  # The remote's branch as the remote has it now (tip), asked by a dry run of this very push: a tracking ref
+  # in this checkout could be set to anything. A ' ' line (a fast-forward) names the remote's commit, which
+  # git has then found here and below the pushed one. No prompts, hooks or signing; at most 30 seconds.
+  if command -v timeout >/dev/null 2>&1; then wait=(timeout 30); fi
+  out=$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never ${wait[@]+"${wait[@]}"} "${g[@]}" -c core.abbrev=no -c push.gpgSign=false \
+    -c push.recurseSubmodules=no push --dry-run --porcelain --no-verify "$remote" "$refspec" </dev/null 2>/dev/null) || true
+  while IFS=$'\t' read -r flag pair summary; do
+    [[ $pair == *":refs/heads/$release" ]] || continue
+    lines=$((lines + 1))
+    case $flag in
+      '=') return 0 ;;
+      ' ')
+        if [[ $summary =~ ^([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})$ && ${BASH_REMATCH[2]} == "$head" ]]; then
+          tip=${BASH_REMATCH[1]}
+        fi ;;
+      *) printf '%s' "$behind"; return 1 ;;
+    esac
+  done <<<"$out"
+  if [[ $lines != 1 || -z $tip ]]; then
+    printf 'The guard could not ask `%s` where its `%s` is, so notes were not let through.' "$remote" "$release"
+    return 1
+  fi
+  if ! "${g[@]}" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then printf '%s' "$behind"; return 1; fi
   listed=$("${g[@]}" show "$tip:$kit" 2>/dev/null | note_globs) || listed=''
   if [[ -z $listed ]]; then
-    printf 'The notes list (directPush.paths in %s) counts only once it is on `%s/%s`; land it with kit pr first.' "$kit" "$remote" "$release"
+    if "${g[@]}" show "$tip:$kit" 2>/dev/null | jq -e 'has("directPush")' >/dev/null 2>&1; then printf '%s' "$bad"
+    else printf 'The notes list (directPush.paths in %s) counts only once it is on `%s/%s`; land it with kit pr first.' "$kit" "$remote" "$release"
+    fi
     return 1
   fi
   while IFS= read -r glob; do globs+=("$glob"); done <<<"$listed"
-  head=$("${g[@]}" rev-parse --verify --quiet "$src^{commit}" 2>/dev/null) || head=''
-  if [[ -z $head ]]; then printf '%s' "$lone"; return 1; fi
-  if ! "${g[@]}" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then
-    printf 'Notes go straight to `%s` only on top of `%s/%s`: run `git fetch %s` and rebase first.' "$release" "$remote" "$release" "$remote"
-    return 1
-  fi
   # A link, a submodule or an executable file is not a note, whatever its name: every mode in the range
   # (old and new, each commit and the net change) is a plain file's or none.
   for out in "$("${g[@]}" diff --raw --no-renames --no-ext-diff --no-abbrev --no-color "$tip" "$head" 2>/dev/null || printf '\001')" \
