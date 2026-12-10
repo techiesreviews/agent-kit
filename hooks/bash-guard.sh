@@ -395,7 +395,7 @@ changed_in() {
 # refuses: the hook lets a call through on its own errors (the ERR trap at the top), never here.
 notes_only() {
   local dir=$1 release=$2 root arg remote='' refspec='' src tip='' head listed glob meta file mode out flag pair summary
-  local grafts extras kit=scripts/agents/kit.json lines=0
+  local grafts extras kit=scripts/agents/kit.json lines=0 same=''
   local -a globs=() keep=(':(top)') fields=() g=() code=() wait=()
   shift 2
   local cut="Only notes may go straight to \`$release\` here;"
@@ -455,7 +455,7 @@ notes_only() {
     [[ $pair == *":refs/heads/$release" ]] || continue
     lines=$((lines + 1))
     case $flag in
-      '=') return 0 ;;
+      '=') same=1 ;;
       ' ')
         if [[ $summary =~ ^([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})$ && ${BASH_REMATCH[2]} == "$head" ]]; then
           tip=${BASH_REMATCH[1]}
@@ -464,10 +464,13 @@ notes_only() {
       *) printf '%s' "$behind"; return 1 ;;
     esac
   done <<<"$out"
-  if [[ $lines != 1 || -z $tip ]]; then
+  # One answer only: a remote with several push addresses answers once per address, and an address already up
+  # to date says nothing about what the others would get.
+  if [[ $lines != 1 ]] || [[ -z $same && -z $tip ]]; then
     printf 'The guard could not ask `%s` where its `%s` is, so notes were not let through.' "$remote" "$release"
     return 1
   fi
+  [[ -z $same ]] || return 0
   if ! "${g[@]}" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then printf '%s' "$behind"; return 1; fi
   listed=$("${g[@]}" show "$tip:$kit" 2>/dev/null | note_globs) || listed=''
   if [[ -z $listed ]]; then
@@ -481,13 +484,21 @@ notes_only() {
   # The rulebook extras (rulebookExtras) pick the builder and reviewer models: never a note, whatever their name.
   extras=$("${g[@]}" show "$tip:$kit" 2>/dev/null | jq -r '.rulebookExtras | strings' 2>/dev/null | tr -d '\r') || extras=''
   # The rulebook takes the path from the top folder or absolute: an absolute one inside the checkout is made
-  # relative, and one outside it (or above it) can never be in the push.
+  # relative (Windows folders ignore case, so the checkout's folder is matched without it). A path the guard
+  # cannot place as a plain one inside the checkout keeps notes out rather than leave the extras unguarded.
+  local place="The rulebook extras path (rulebookExtras in $kit) is not a plain path inside this checkout, so notes were not let through."
   extras=${extras//\\//}
   if [[ $extras == /* || $extras == [A-Za-z]:/* ]]; then
-    if [[ $extras == "$root"/* ]]; then extras=${extras#"$root"/}; else extras=''; fi
+    if [[ $(printf '%s' "$extras" | tr 'A-Z' 'a-z') == "$(printf '%s/' "$root" | tr 'A-Z' 'a-z')"* ]]; then
+      extras=${extras:${#root}+1}
+    else
+      printf '%s' "$place"; return 1
+    fi
   fi
   extras=${extras#./}
-  [[ $extras == ../* || $extras == .. ]] && extras=''
+  if [[ $extras == ../* || $extras == .. || $extras == ./* || $extras == */../* || $extras == */.. || $extras == */./* || $extras == */. || $extras == *//* ]]; then
+    printf '%s' "$place"; return 1
+  fi
   if [[ -n $extras ]]; then
     file=$(changed_in ":(top,icase,literal)$extras")
     if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi

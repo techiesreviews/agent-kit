@@ -59,7 +59,9 @@ only a small launcher and its own settings; the kit itself lives here, once.
   is not checked again (a known limit, see the ADR). Both lists count: the checkout's list turns the check on (a project
   without one makes no network call), and the list on the remote's branch is the one the files are checked against, so a
   new or wider list lands through `kit pr` first. A list that is set but malformed is named in the refusal and by `kit
-  doctor`. A checkout with grafts (`info/grafts`) is refused, and replace refs are ignored. A refused push says which rule
+  doctor`. A checkout with grafts (`info/grafts`) is refused, and replace refs are ignored. Also refused, to be safe: a
+  remote with several push addresses, a `rulebookExtras` path that is not a plain path inside the checkout, and a `git
+  -C` folder written with backslashes or a drive letter (use a plain `cd` instead). A refused push says which rule
   stopped it. Chat's list:
   `["**/*.md", "youtube/**/*.json", "youtube/**/*.txt", "youtube/**/*.jpg", "youtube/**/*.png", "youtube/**/*.webp"]`.
 - Only agents' shells are guarded: the hook runs in Claude and Codex sessions, so a person's own terminal, CI and the
