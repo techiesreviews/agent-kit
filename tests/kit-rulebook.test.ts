@@ -320,3 +320,11 @@ test("a project's extras row with the old builder name still sets the builder pi
   assert.equal(old.status, 0, old.stderr);
   assert.deepEqual(JSON.parse(old.stdout), { builder: "claude-sonnet-5-5", reviewer: "claude-opus-5-5" });
 });
+
+test("the rulebook's never-push rule names the one exception, a notes list (TOOLS-578)", () => {
+  const never = read(shared).split("\n").findIndex(line => line.startsWith("- **Never:** a raw `git push` to the release branch"));
+  assert.ok(never >= 0, "docs/kitchen.md: the never-push rule");
+  const rule = read(shared).split("\n").slice(never, never + 5).join(" ");
+  assert.match(rule, /directPush\.paths/, "docs/kitchen.md: the never-push rule names the notes list");
+  assert.match(read(template), /directPush/, "the extras template names the notes list");
+});
