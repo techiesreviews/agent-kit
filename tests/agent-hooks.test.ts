@@ -952,14 +952,27 @@ test("notes skip kit pr only where the project lands on its release branch, neve
   remoteSplit.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "note");
   assert.equal(pushGuard("git push origin split:main", remoteSplit.work).stderr,
     notesRefused("Notes go straight to `main` only in a project that lands on it (branches.land equal to branches.release); here they go through `kit pr`."));
-  // The extras path as the rulebook takes it: with ./, absolute inside the checkout, or outside it (never in a push).
+  // The extras path as the rulebook takes it: with ./ or absolute inside the checkout it is still guarded; a path the
+  // guard cannot place in the checkout (outside it, or with // or ..) keeps notes out rather than leave the extras open.
+  const extrasRefused = notesRefused(
+    "Only notes may go straight to `main` here; `docs/agents/kitchen-extras.md` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models.");
+  const unplaced = notesRefused(
+    "The rulebook extras path (rulebookExtras in scripts/agents/kit.json) is not a plain path inside this checkout, so notes were not let through.");
   const dotted = notesProject(t, notesList, false, { rulebookExtras: "./docs/agents/kitchen-extras.md" });
-  assert.equal(pushCase(dotted, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, notesRefused(
-    "Only notes may go straight to `main` here; `docs/agents/kitchen-extras.md` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models."));
-  const outside = join(temp(t), "extras.md");
-  const away = notesProject(t, notesList, false, { rulebookExtras: outside });
-  const awayPush = pushCase(away, "notes", { "docs/a.md": "a\n" });
-  assert.equal(awayPush.status, 0, awayPush.stderr);
+  assert.equal(pushCase(dotted, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, extrasRefused);
+  const inside = notesProject(t);
+  inside.git("checkout", "-q", "-b", "abs", "origin/main");
+  const insideKit = join(inside.work, "scripts/agents/kit.json");
+  writeFileSync(insideKit, JSON.stringify({ project: "site", branches: { land: "main", release: "main", direct: true }, directPush: { paths: notesList },
+    rulebookExtras: join(realpathSync(inside.work), "docs/agents/kitchen-extras.md") }));
+  commitFiles(inside, {}, "absolute extras");
+  inside.git("push", "-q", "origin", "abs:main");
+  inside.git("checkout", "-q", "main");
+  assert.equal(pushCase(inside, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, extrasRefused);
+  for (const odd of [join(temp(t), "extras.md"), "docs//agents/kitchen-extras.md", "docs/x/../agents/kitchen-extras.md", "../extras.md"]) {
+    const away = notesProject(t, notesList, false, { rulebookExtras: odd });
+    assert.equal(pushCase(away, "notes", { "docs/a.md": "a\n" }).stderr, unplaced, odd);
+  }
   // Nothing new to push: the remote's main is already this commit.
   const same = notesProject(t);
   const upToDate = pushGuard("git push origin main", same.work);
@@ -978,10 +991,21 @@ test("notes skip kit pr only where the project lands on its release branch, neve
   assert.equal(pushGuard("git push origin bad:main", same.work).stderr, badList);
   // A remote that has no main yet.
   const fresh = join(same.dir, "fresh.git");
-  spawnSync("git", ["init", "-q", "--bare", "-b", "main", fresh], { encoding: "utf8" });
+  const made = spawnSync("git", ["init", "-q", "--bare", "-b", "main", fresh], { encoding: "utf8", env: { ...process.env, ...gitEnv } });
+  assert.equal(made.status, 0, made.stderr);
   same.git("remote", "add", "fresh", fresh);
   assert.equal(pushGuard("git push fresh main", same.work).stderr,
     notesRefused("The remote `fresh` has no `main` yet, so notes were not let through."));
+  // Two push addresses: one already up to date must not wave the push through to the other, which gets code.
+  const twice = notesProject(t);
+  commitFiles(twice, { "evil.mjs": "x\n", "docs/a.md": "a\n" });
+  const mirror = join(twice.dir, "mirror.git");
+  const mirrored = spawnSync("git", ["init", "-q", "--bare", "-b", "main", mirror], { encoding: "utf8", env: { ...process.env, ...gitEnv } });
+  assert.equal(mirrored.status, 0, mirrored.stderr);
+  twice.git("push", "-q", mirror, "main");
+  twice.git("config", "--add", "remote.origin.pushurl", mirror);
+  twice.git("config", "--add", "remote.origin.pushurl", join(twice.dir, "remote.git"));
+  assert.equal(pushGuard("git push origin main", twice.work).stderr, unasked("origin"));
   // A project without a list never asks the remote; one with a list does.
   const shims = temp(t), log = join(shims, "calls.log");
   const real = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
