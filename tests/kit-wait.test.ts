@@ -8,7 +8,9 @@ import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { failingTests } from "../ci-summary.mjs";
+import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
+import { pathWithout } from "./support/no-bwrap.ts";
 
 const script = resolve("kit.d/wait");
 const kit = resolve("kit");
@@ -418,6 +420,54 @@ test("output timeout names missing files and prints existing content once", asyn
   assert.equal(output.stdout.split("\n").filter((line) => line === "unfinished").length, 1);
 });
 
+// Windows has no /proc: the preload makes every /proc read fail as it would there, and KIT_BG_PLATFORM=win32 picks
+// the Windows way, as on LexTop (Git Bash and native Node).
+const noProc = `
+import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+const blocked = (path) => /^\\/proc(\\/|$)/.test(String(path));
+const existsSync = fs.existsSync;
+fs.existsSync = function (path, ...rest) { return blocked(path) ? false : existsSync.call(this, path, ...rest); };
+for (const name of ["readFileSync", "readdirSync", "readlinkSync", "statSync"]) {
+  const original = fs[name];
+  fs[name] = function (path, ...rest) {
+    if (blocked(path)) throw Object.assign(new Error("ENOENT: no /proc on this machine, " + path), { code: "ENOENT" });
+    return original.call(this, path, ...rest);
+  };
+}
+syncBuiltinESMExports();
+`;
+function windowsLike(t: TestContext) {
+  const directory = temp(t);
+  const preload = join(directory, "no-proc.mjs");
+  writeFileSync(preload, noProc);
+  // LexTop's harness also blocks sleep: none on PATH, so a wait that started one would fail here.
+  const path = pathWithout(directory, ["sleep"], "no-sleep-bin");
+  return { directory, args: ["--import", pathToFileURL(preload).href, script], env: { ...baseEnv, KIT_BG_PLATFORM: "win32", PATH: path } };
+}
+
+test("pid on Windows waits for the process to exit without /proc", async (t) => {
+  const windows = windowsLike(t);
+  const sleeper = child(t, process.execPath, ["-e", "process.stdin.once('data', () => process.exit(0));"], baseEnv, "pipe");
+  const waiting = child(t, process.execPath, [...windows.args, "pid", String(sleeper.pid), "--timeout", "5"], { ...windows.env, KIT_WAIT_STATUS_MS: "1" });
+  const pending = collect(waiting);
+  await nextLine(waiting, /^waiting /);
+  const exited = once(sleeper, "close");
+  sleeper.stdin!.end("finish");
+  await exited;
+  result(await pending, 0, /ok pid \d+ exited after \d+(?:ms|s)/);
+  result(await collect(child(t, process.execPath, [...windows.args, "pid", "2147483647"], windows.env)), 0, /ok pid 2147483647 not running/);
+});
+
+test("output on Windows finishes on the quiet period without /proc", async (t) => {
+  const windows = windowsLike(t);
+  const file = join(windows.directory, "output");
+  writeFileSync(file, Array.from({ length: 30 }, (_, i) => `line-${i + 1}\n`).join(""));
+  const output = await collect(child(t, process.execPath, [...windows.args, "output", file, "--quiet", "0.1s", "--timeout", "2"], windows.env));
+  result(output, 0, /finished after /);
+  last20(output.stdout, "line-");
+});
+
 const head = "abcdef0123456789abcdef0123456789abcdef01";
 const newer = "123456789abcdef0123456789abcdef0123456789";
 function fakeGh(t: TestContext, mode: string) {
@@ -728,6 +778,38 @@ test("ci pending timeout deduplicates workflow lines and rate limits status", as
   result(output, 1, /ci dev abcdef0 timed out after 0.4s/);
   assert.equal(output.stdout.split("\n").filter((line) => line.startsWith("Checks:")).length, 1);
   assert.doesNotMatch(output.stdout, /waiting /);
+});
+
+test("ci without gh reads GitHub's API with the token and never prints it", async (t) => {
+  const fixture = fakeGh(t, "unused");
+  for (const args of [["init", "-q"], ["remote", "add", "origin", "https://github.com/test/repo.git"]])
+    assert.equal(spawnSync("git", ["-C", fixture.project, ...args]).status, 0);
+  const run10 = { id: 10, name: "Checks", status: "completed", conclusion: "failure", head_sha: head, head_branch: "dev", created_at: "2026-10-16", html_url: "https://example.test/run/10" };
+  const github = await githubStub(t, {
+    "GET /repos/test/repo/commits/dev": { body: { sha: head } },
+    "GET /repos/test/repo/actions/workflows": { body: { workflows: [{ id: 1, name: "Checks", state: "active" }, { id: 2, name: "Old", state: "disabled_manually" }] } },
+    "GET /repos/test/repo/actions/workflows/1/runs": { body: { workflow_runs: [run10] } },
+    "GET /repos/test/repo/actions/runs/10/jobs": { body: { jobs: [{ id: 5, name: "unit", status: "completed", conclusion: "failure",
+      steps: [{ name: "Test suite", status: "completed", conclusion: "failure", number: 1 }] }] } },
+    // A job log as GitHub serves it: every line starts with its time.
+    "GET /repos/test/repo/actions/jobs/5/logs": { text: ["  not ok 7 - stopping group identity", "    location: tests/kit-bg.test.ts:170:1",
+      "    error: |-", "      expected stopped group", ...Array.from({ length: 30 }, (_, i) => `log-${i + 1}`)]
+      .map(line => `2026-10-16T12:00:01.1234567Z ${line}`).join("\n") + "\n" },
+  });
+  const token = "wait-secret-token-579";
+  const env = { ...fixture.env, PATH: pathWithout(temp(t), ["gh"], "no-gh-bin"), KIT_GH_API: github.url, GH_TOKEN: token };
+  const output = await run(t, ["ci", "--timeout", "5"], env);
+  result(output, 1, /ci dev abcdef0 failed: Checks/);
+  assert.match(output.stdout, /unit: Test suite \(failure\)/);
+  assert.match(output.stdout, /not ok 7 - stopping group identity — tests\/kit-bg.test.ts:170:1 — expected stopped group/);
+  // Like gh's --log-failed: job, step and the log line, the last 20 of them.
+  assert.deepEqual(output.stdout.split("\n").filter(line => /\blog-\d+$/.test(line)),
+    Array.from({ length: 20 }, (_, i) => `unit\tUNKNOWN STEP\t2026-10-16T12:00:01.1234567Z log-${i + 11}`));
+  assert.doesNotMatch(output.stdout + output.stderr, new RegExp(token));
+  const requests = github.requests();
+  assert.ok(requests.every(request => request.authorization === `Bearer ${token}`));
+  assert.ok(requests.some(request => request.path === `/repos/test/repo/actions/workflows/1/runs?branch=dev&head_sha=${head}&per_page=1`), JSON.stringify(requests));
+  assert.ok(!requests.some(request => request.path.startsWith("/repos/test/repo/actions/workflows/2/")));
 });
 
 test("ci gh errors report only their first line", async (t) => {
