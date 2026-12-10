@@ -39,19 +39,24 @@ only a small launcher and its own settings; the kit itself lives here, once.
   without `branches.release`. The hook reads the settings only when a command pushes.
 - A landing branch that goes live on every push (a site that deploys from it) is guarded by naming it as the release
   branch too: `"branches": { "land": "main", "release": "main" }`.
-- A project may let notes go straight to its release branch with a notes list, `"directPush": { "paths": [globs] }`
-  (off unless set; see [ADR 0009](docs/adr/0009-a-notes-list-lets-notes-skip-kit-pr.md)). A push then passes only when every file
+- A project that lands on its release branch (`branches.direct`, or `land` equal to `release`, in its settings here and on
+  the remote's branch) may let notes go straight to it with a notes list, `"directPush": { "paths": [globs] }`
+  (off unless set; see [ADR 0009](docs/adr/0009-a-notes-list-lets-notes-skip-kit-pr.md)); in a dev/main project notes still
+  go through `kit pr`, so the landing branch never lacks them. A push then passes only when every file
   changed anywhere in the pushed range, by its old and its new path (a rename counts as a delete and an add), matches a glob
   (git's `:(glob)` rules: `**/` is any number of folders), and none is a named kind of code, script or build file, whatever the
   list says: `.js .mjs .cjs .ts .mts .cts .tsx .jsx .py .sh .bash .zsh .ps1 .psm1 .bat .cmd .vbs .rb .go .rs .php .pl .lua .java
   .kt .swift .c .h .cc .cpp .cs .html .htm .vue .svelte`, anything in a `scripts/`, `automations/`, `hooks/` or `tests/` folder,
   any `kit.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `Makefile` or `Dockerfile`, any dotfile or
-  dot-folder (`.github/`, `.claude/`), a link, a submodule or an executable file. Any other kind of file is kept out only by the
+  dot-folder (`.github/`, `.claude/`), the file `rulebookExtras` names (it picks the builder and reviewer models), a link, a
+  submodule or an executable file. Any other kind of file is kept out only by the
   list, so a list names the kinds it means (`**/*.md`, never `**`). The push must also be a lone `git push <remote> <branch>`
   or `<commit>:<branch>`, optionally after `git -C <folder>` (plain or in quotes), with only `-u`/`--set-upstream`,
   `-q`/`--quiet`, `-v`/`--verbose`, `--progress` or `--no-progress` and a trailing `2>&1` (no force, nothing else in the
   command), of a commit on top of the remote's branch. The guard asks the remote where that branch is with a dry run of the
-  same push (no prompts, at most 30 seconds), so a remote it cannot reach means the notes are refused. Both lists count: the
+  same push (no prompts, at most 30 seconds), so a remote it cannot reach means the notes are refused; a remote without that
+  branch yet is refused too. The guard checks the commit the branch names when the command is checked: a branch moved after
+  that, before git runs, is not checked again (a known limit, see the ADR). Both lists count: the
   checkout's list turns the check on (a project without one makes no network call), and the list on the remote's branch is
   the one the files are checked against, so a new or wider list lands through `kit pr` first. A list that is set but malformed
   is named in the refusal and by `kit doctor`. A checkout with grafts (`info/grafts`) is refused, and replace refs are ignored.
