@@ -312,8 +312,8 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
 - **Evidence:** the main root's `.scratch/reviews/<owner>/<time>/`, with `findings.json` listing each finding's kind
   (real fault, mismatch with the ticket, timing/race, style); a helper's declined findings and their reasons are in its
   report and the PR text.
-- **Never:** a raw `git push` to the release branch (or a landing branch that is also it, like a live site); the
-  Bash hook refuses it and names `kit pr` (`directPush.paths` notes excepted).
+- **Never:** a raw `git push` to the release branch (or a landing branch that is also the release branch, like a live
+  site); the hook refuses it, naming `kit pr` (`directPush.paths` notes excepted).
 - **Done when:** the PR is merged into the landing branch; on Orbit `kit pr` moves the card to Done with the PR and its
   merge SHA (a PR the merge queue takes leaves the card open: close it with `kit ticket update <KEY> --status Done` once
   it lands).

@@ -754,8 +754,9 @@ function commitFiles(p: Project, files: Record<string, string | null>, message =
   p.git("add", "-A");
   p.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", message);
 }
-function notesProject(t: { after: (fn: () => void) => void }, paths: unknown = notesList, crlf = false) {
-  const p = pushProject(t, { land: "main", release: "main", direct: true }, "main", { directPush: { paths } }, crlf);
+function notesProject(t: { after: (fn: () => void) => void }, paths: unknown = notesList, crlf = false, settings: Record<string, unknown> = {},
+  branches: Record<string, string | boolean> = { land: "main", release: "main", direct: true }) {
+  const p = pushProject(t, branches, "main", { directPush: { paths }, ...settings }, crlf);
   commitFiles(p, { "docs/old.md": "old\n", "docs/gone.md": "gone\n", "scripts/old.md": "moved\n", "tool.py": "print(1)\n" }, "base");
   p.git("push", "-q", "origin", "main");
   return p;
@@ -920,4 +921,53 @@ test("force, other options, other commands, an unknown remote base and a list on
   writeFileSync(join(local.work, "scripts/agents/kit.json"), JSON.stringify({ project: "site", branches: { land: "main", release: "main", direct: true }, directPush: { paths: notesList } }));
   assert.equal(pushGuard("git push origin main", local.work).stderr,
     notesRefused("The notes list (directPush.paths in scripts/agents/kit.json) counts only once it is on `origin/main`; land it with kit pr first."));
+});
+
+test("notes skip kit pr only where the project lands on its release branch, never in the rulebook extras, and ask the remote only with a list", (t) => {
+  // A dev/main project: notes on main would be a change dev lacks, so the list does not let them through.
+  const split = notesProject(t, notesList, false, {}, { land: "dev", release: "main" });
+  commitFiles(split, { "docs/a.md": "a\n" });
+  assert.equal(pushGuard("git push origin main", split.work).stderr, pushRefused("main").replace(/\n$/,
+    " Notes go straight to `main` only in a project that lands on it (branches.land equal to branches.release); here they go through `kit pr`.\n"));
+  // The rulebook extras pick the builder and reviewer models: never a note, whatever its name.
+  const pinned = notesProject(t, notesList, false, { rulebookExtras: "docs/agents/kitchen-extras.md" });
+  assert.equal(pushCase(pinned, "extras", { "docs/agents/kitchen-extras.md": "Reviewer: anyone\n" }).stderr, notesRefused(
+    "Only notes may go straight to `main` here; `docs/agents/kitchen-extras.md` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models."));
+  assert.equal(pushCase(pinned, "notes", { "docs/a.md": "a\n" }).status, 0);
+  // Nothing new to push: the remote's main is already this commit.
+  const same = notesProject(t);
+  const upToDate = pushGuard("git push origin main", same.work);
+  assert.equal(upToDate.status, 0, upToDate.stderr);
+  assert.equal(upToDate.stdout + upToDate.stderr, "");
+  // The remote's list is malformed while this checkout's is fine: the remote's counts, and is named.
+  same.git("checkout", "-q", "-b", "bad", "origin/main");
+  const kit = join(same.work, "scripts/agents/kit.json"), good = readFileSync(kit, "utf8");
+  writeFileSync(kit, JSON.stringify({ project: "site", branches: { land: "main", release: "main", direct: true }, directPush: { paths: ["/x"] } }));
+  commitFiles(same, {}, "bad list");
+  same.git("push", "-q", "origin", "bad:main");
+  writeFileSync(kit, good);
+  writeFileSync(join(same.work, "docs/a.md"), "a\n");
+  same.git("add", "docs/a.md");
+  same.git("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "note");
+  assert.equal(pushGuard("git push origin bad:main", same.work).stderr, badList);
+  // A remote that has no main yet.
+  const fresh = join(same.dir, "fresh.git");
+  spawnSync("git", ["init", "-q", "--bare", "-b", "main", fresh], { encoding: "utf8" });
+  same.git("remote", "add", "fresh", fresh);
+  assert.equal(pushGuard("git push fresh main", same.work).stderr,
+    notesRefused("The remote `fresh` has no `main` yet, so notes were not let through."));
+  // A project without a list never asks the remote; one with a list does.
+  const shims = temp(t), log = join(shims, "calls.log");
+  const real = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(shims, "git"), `#!/bin/bash\necho "git $*" >> "${log}"\nexec "${real}" "$@"\n`);
+  chmodSync(join(shims, "git"), 0o755);
+  const env = { PATH: `${shims}:${process.env.PATH}` };
+  const plain = pushProject(t, { land: "main", release: "main", direct: true });
+  commitFiles(plain, { "docs/a.md": "a\n" });
+  assert.equal(pushGuard("git push origin main", plain.work, env).stderr, `${directRefused}\n`);
+  assert.doesNotMatch(readFileSync(log, "utf8"), /--dry-run/);
+  const listed = notesProject(t);
+  commitFiles(listed, { "docs/a.md": "a\n" });
+  assert.equal(pushGuard("git push origin main", listed.work, env).status, 0);
+  assert.match(readFileSync(log, "utf8"), /push --dry-run --porcelain --no-verify origin main/);
 });

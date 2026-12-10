@@ -395,13 +395,16 @@ changed_in() {
 # refuses: the hook lets a call through on its own errors (the ERR trap at the top), never here.
 notes_only() {
   local dir=$1 release=$2 root arg remote='' refspec='' src tip='' head listed glob meta file mode out flag pair summary
-  local grafts kit=scripts/agents/kit.json lines=0
+  local grafts extras kit=scripts/agents/kit.json lines=0
   local -a globs=() keep=(':(top)') fields=() g=() code=() wait=()
   shift 2
   local cut="Only notes may go straight to \`$release\` here;"
   local lone="Notes go straight to \`$release\` only by a lone \`git push <remote> <branch>\`, without force, other options or other commands."
   local unread="The guard could not read what this push changes, so notes were not let through."
   local bad="The notes list (directPush.paths in $kit) is not a non-empty list of plain paths, so notes were not let through; \`scripts/agents/kit doctor\` names what is wrong."
+  local split="Notes go straight to \`$release\` only in a project that lands on it (branches.land equal to branches.release); here they go through \`kit pr\`."
+  # A project that lands on its release branch: elsewhere a note pushed to it would be a change the landing branch lacks.
+  local lands='(.branches // {}) as $b | $b.direct == true or ($b.land != null and $b.land == $b.release)'
   root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
   # The checkout's list only opts in; the list that counts is the one on the remote's branch (below).
   listed=$(note_globs <"$root/$kit" 2>/dev/null) || listed=''
@@ -409,6 +412,7 @@ notes_only() {
     if jq -e 'has("directPush")' <"$root/$kit" >/dev/null 2>&1; then printf '%s' "$bad"; fi
     return 1
   fi
+  if ! jq -e "$lands" <"$root/$kit" >/dev/null 2>&1; then printf '%s' "$split"; return 1; fi
   # notes_here: set by guarded_target for a lone push in a folder it is sure of.
   if [[ -z ${notes_here-} ]]; then printf '%s' "$lone"; return 1; fi
   for arg; do
@@ -433,7 +437,8 @@ notes_only() {
   # Grafts (info/grafts) rewrite a commit's parents for every reader and could hide commits from the checks.
   grafts=$("${g[@]}" rev-parse --git-path info/grafts 2>/dev/null) || grafts=''
   [[ -z $grafts || $grafts == /* || $grafts == [A-Za-z]:* ]] || grafts=$root/$grafts
-  if [[ -z $grafts || -e $grafts ]]; then
+  if [[ -z $grafts ]]; then printf 'The guard could not check this checkout for grafts, so notes were not let through.'; return 1; fi
+  if [[ -e $grafts ]]; then
     printf 'This checkout has grafts (info/grafts) that can hide commits, so notes were not let through.'
     return 1
   fi
@@ -454,6 +459,7 @@ notes_only() {
         if [[ $summary =~ ^([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})$ && ${BASH_REMATCH[2]} == "$head" ]]; then
           tip=${BASH_REMATCH[1]}
         fi ;;
+      '*') printf 'The remote `%s` has no `%s` yet, so notes were not let through.' "$remote" "$release"; return 1 ;;
       *) printf '%s' "$behind"; return 1 ;;
     esac
   done <<<"$out"
@@ -469,7 +475,19 @@ notes_only() {
     fi
     return 1
   fi
+  if ! "${g[@]}" show "$tip:$kit" 2>/dev/null | jq -e "$lands" >/dev/null 2>&1; then printf '%s' "$split"; return 1; fi
   while IFS= read -r glob; do globs+=("$glob"); done <<<"$listed"
+  # The rulebook extras (rulebookExtras) pick the builder and reviewer models: never a note, whatever their name.
+  extras=$("${g[@]}" show "$tip:$kit" 2>/dev/null | jq -r '.rulebookExtras | strings' 2>/dev/null | tr -d '\r') || extras=''
+  extras=${extras#./}
+  if [[ -n $extras ]]; then
+    file=$(changed_in ":(top,icase,literal)$extras")
+    if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
+    if [[ -n $file ]]; then
+      printf '%s `%s` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models.' "$cut" "$file"
+      return 1
+    fi
+  fi
   # A link, a submodule or an executable file is not a note, whatever its name: every mode in the range
   # (old and new, each commit and the net change) is a plain file's or none.
   for out in "$("${g[@]}" diff --raw --no-renames --no-ext-diff --no-abbrev --no-color "$tip" "$head" 2>/dev/null || printf '\001')" \
