@@ -134,6 +134,10 @@ _Avoid_: deploy, ship it
 A private project whose landing branch and release branch are the same, so a change goes live when it lands and needs no separate go.
 _Avoid_: main-only project
 
+**Notes list**:
+The files a project lets an agent push straight to the release branch without `kit pr` (`directPush.paths` in its kit settings); code and scripts never count as notes.
+_Avoid_: allowlist, docs bypass
+
 **Release check**:
 The check before a release that nothing unsaved or unlanded is about to go live.
 _Avoid_: preflight
