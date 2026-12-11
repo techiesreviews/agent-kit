@@ -118,18 +118,21 @@ test("a share holds every n-th case from its own index, so the shares together h
   assert.deepEqual(held.flat().sort(), [...cases].sort());
 });
 
-test("pickShare refuses a share that does not exist, and a pick after a case asked for its share", () => {
+test("pickShare refuses a share that does not exist and a second pick, and cases refuse to load without a share", () => {
   for (const [index, of] of [[6, 6], [0, 0], [-1, 6], [1.5, 6]]) assert.throws(() => pickShare(index, of), new RegExp(`^Error: pickShare: no share ${index} of ${of}$`));
-  const script = 'import { mine, pickShare } from "./tests/support/share.ts"; mine(); pickShare(0, 2);';
-  const ran = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: resolve(import.meta.dirname, ".."), encoding: "utf8", timeout: 15_000 });
-  assert.notEqual(ran.status, 0);
-  assert.match(ran.stderr, /pickShare: a case asked for its share before the share was picked/);
+  const run = (script: string) => spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: resolve(import.meta.dirname, ".."), encoding: "utf8", timeout: 15_000 });
+  const twice = run('import { pickShare } from "./tests/support/share.ts"; pickShare(0, 2); pickShare(1, 2);');
+  assert.notEqual(twice.status, 0);
+  assert.match(twice.stderr, /pickShare: this test file already picked its share/);
+  const unpicked = run('import { mine } from "./tests/support/share.ts"; mine();');
+  assert.notEqual(unpicked.status, 0);
+  assert.match(unpicked.stderr, /pickShare must run before the cases load: run them through tests\/kit-pr-N\.test\.ts/);
 });
 
 test("kit pr's cases run only as shares: one test file per share, each picking its own before the cases load", () => {
   const tests = resolve(import.meta.dirname);
   assert.ok(!existsSync(join(tests, "kit-pr.test.ts")), "kit pr's cases as one test file are the suite's long pole");
-  const shares = readdirSync(tests).filter(name => /^kit-pr-\d+\.test\.ts$/.test(name)).sort((a, b) => parseInt(a.slice(7)) - parseInt(b.slice(7)));
+  const shares = readdirSync(tests).filter(name => /^kit-pr-\d+\.test\.ts$/.test(name)).sort((a, b) => parseInt(a.slice(7), 10) - parseInt(b.slice(7), 10));
   assert.deepEqual(shares, Array.from({ length: kitPrShares }, (_, index) => `kit-pr-${index + 1}.test.ts`));
   for (const [index, name] of shares.entries()) {
     const text = readFileSync(join(tests, name), "utf8");

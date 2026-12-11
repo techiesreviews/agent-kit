@@ -17,15 +17,18 @@ export function sharePicker(share: () => Share) {
   };
 }
 
-let share: Share = { index: 0, of: 1 }, asked = false;
+let share: Share | undefined;
 
-/** Picks this test file's share of the cases; call it before they load. */
+/** Picks this test file's share of the cases, once; call it before they load. */
 export function pickShare(index: number, of: number) {
   if (!Number.isInteger(of) || of < 1 || !Number.isInteger(index) || index < 0 || index >= of)
     throw new Error(`pickShare: no share ${index} of ${of}`);
-  if (asked) throw new Error("pickShare: a case asked for its share before the share was picked");
+  if (share) throw new Error("pickShare: this test file already picked its share");
   share = { index, of };
 }
 
-/** Whether the next case is in this test file's share. */
-export const mine = sharePicker(() => { asked = true; return share; });
+/** Whether the next case is in this test file's share. Cases loaded without a picked share are refused: they would all run. */
+export const mine = sharePicker(() => {
+  if (!share) throw new Error("pickShare must run before the cases load: run them through tests/kit-pr-N.test.ts");
+  return share;
+});
