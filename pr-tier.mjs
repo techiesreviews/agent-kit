@@ -4,7 +4,7 @@
 // `paths.kit` marks kit plumbing (it runs `checks.extra`); `paths.unitTests` marks the unit test files.
 // It also names the second look's review kind and its model from second-look.json beside it.
 import { readFileSync } from "node:fs";
-import { join } from "node:path";
+import { join, posix } from "node:path";
 import { kitSettings } from "./kit-lib.mjs";
 import { lookFamily } from "./model-names.mjs";
 
@@ -191,6 +191,20 @@ export function focusedUnitFiles(changes, plan, sources, settings) {
       for (const test of tests) if (sources[test].includes(path)) files.add(test);
   }
   return [...files].sort();
+}
+
+/**
+ * Adds to each unit test file's text the text of the local modules it imports that are not unit tests themselves,
+ * so a focused run sees what they use: kit pr's cases live in one module that its share files import.
+ * `read` returns undefined for a path that is not there (an import named inside a fixture string, say).
+ */
+export function withLocalImports(sources, read, settings) {
+  const imports = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+\.[cm]?[jt]s)["']/g;
+  return Object.fromEntries(Object.entries(sources).map(([test, text]) => {
+    const local = [...new Set([...text.matchAll(imports)].map(match => posix.join(posix.dirname(test), match[1])))]
+      .filter(path => !unitTestFile(path, settings));
+    return [test, [text, ...local.map(read).filter(found => found !== undefined)].join("\n")];
+  }));
 }
 
 /** Ordered local steps for a tier; `review` says whether the Sol review runs. */

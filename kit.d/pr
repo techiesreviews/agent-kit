@@ -21,7 +21,7 @@ const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHom
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
-const { checkSteps, classify, docsOnly, doneHeading, featureListGuard, featureListProblem, focusedUnitFiles, lookFamily, parseChanges, secondLookPick, unitTestFile } = await import(pathToFileURL(resolve(import.meta.dirname, "../pr-tier.mjs")).href);
+const { checkSteps, classify, docsOnly, doneHeading, featureListGuard, featureListProblem, focusedUnitFiles, lookFamily, parseChanges, secondLookPick, unitTestFile, withLocalImports } = await import(pathToFileURL(resolve(import.meta.dirname, "../pr-tier.mjs")).href);
 const { coverageHash, readUxResult, uxGuard, visibleFiles } = await import(pathToFileURL(resolve(import.meta.dirname, "../ux-gate.mjs")).href);
 const { checkLock, keyGuardOn, openLocalPushTarget, runPath, runProgram, startCommand } = await import(pathToFileURL(resolve(import.meta.dirname, "../key-guard.mjs")).href);
 const { folderRemote, gitCommonDir, gitNetworkCall, gitSafety, gitTop, loopbackRemote } = await import(pathToFileURL(resolve(import.meta.dirname, "../git-safety.mjs")).href);
@@ -1184,9 +1184,11 @@ async function main(args) {
     if (ux.line) console.log(ux.line);
     const tests = [`Tier: ${plan.tier} (${plan.reason})`, ...(features.line ? [features.line] : []), ...(ux.line ? [ux.line] : []), "",
       `- skill guard: ok${guardNote ? ` — ${guardNote}` : ""}`, `- repeat guard: ${repeatNote.startsWith("skipped") ? repeatNote : `ok${repeatNote ? ` — ${repeatNote}` : ""}`}`, ...(releaseCheck ? [`- kit release-check --land: ${releaseCheck}`] : [])];
-    // The unit test files (paths.unitTests) the focused run picks from, wherever they live.
+    // The unit test files (paths.unitTests) the focused run picks from, wherever they live, with the local modules they import.
     const unitFiles = (await git("tier", ["ls-files", "-z"])).split("\0").filter(path => path && unitTestFile(path, settings));
-    const sources = () => Object.fromEntries(unitFiles.map(path => [path, readFileSync(join(root, path), "utf8")]));
+    const read = path => readFileSync(join(root, path), "utf8");
+    const readLocal = path => existsSync(join(root, path)) ? read(path) : undefined;
+    const sources = () => withLocalImports(Object.fromEntries(unitFiles.map(path => [path, read(path)])), readLocal, settings);
     // The project's own check commands (checks in scripts/agents/kit.json): a missing one is skipped with a line.
     const parse = text => {
       const [name, ...argv] = typeof text === "string" ? text.trim().split(/\s+/) : [];

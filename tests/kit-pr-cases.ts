@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath } from "../pr-tier.mjs";
+import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
@@ -3354,6 +3354,20 @@ if (mine()) test("focused unit files: changed tests, tests naming a changed help
   const owner = { ...sources, "tests/owner-setup.test.ts": 'readFile("docs/native-github-app.json")' };
   assert.deepEqual(focusedUnitFiles(rows("docs/native-github-app.json"), { tier: "docs", docs: true }, owner),
     ["tests/code-map.test.ts", "tests/owner-setup.test.ts"]);
+}));
+
+if (mine()) test("focused unit files see what a test file's local modules use, so kit pr's shares follow its helpers", () => asEditor(() => {
+  const share = 'pickShare(0, 6);\nawait import("./kit-pr-cases.ts");';
+  const files: Record<string, string> = { "tests/kit-pr-cases.ts": 'import { stub } from "./support/github-stub.ts";\nreadFileSync("docs/guide.md")' };
+  const read = (path: string) => files[path];
+  const sources = withLocalImports({ "tests/kit-pr-1.test.ts": share, "tests/other.test.ts": 'import "./kit-pr-1.test.ts"',
+    "tests/fixture.test.ts": 'write("x.test.ts", `import { a } from "./missing.ts"`)' }, read);
+  assert.deepEqual(focusedUnitFiles(rows("tests/support/github-stub.ts"), { tier: "tests", docs: false }, sources), ["tests/kit-pr-1.test.ts"]);
+  assert.deepEqual(focusedUnitFiles(rows("docs/guide.md"), { tier: "docs", docs: true }, sources), ["tests/kit-pr-1.test.ts"]);
+  // Another test file it imports is not read again: that file is a unit test of its own.
+  assert.equal(sources["tests/other.test.ts"], 'import "./kit-pr-1.test.ts"');
+  // An import named inside a fixture string, with no file behind it, is skipped.
+  assert.equal(sources["tests/fixture.test.ts"], 'write("x.test.ts", `import { a } from "./missing.ts"`)');
 }));
 
 if (mine()) test("a docs-only PR runs only doc guards, skips Claude's review but not the second look, and still waits for CI and merges", t => {
