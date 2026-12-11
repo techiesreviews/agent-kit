@@ -129,7 +129,7 @@ test(guardName, { timeout: ceiling + 60_000 }, async t => {
     (/^tests\/kit.*\.test\.ts$/.test(file) ||
       /\bkit\b|\b(?:agent|sol|review)\.sh\b|agent-run\.mjs/.test(readFileSync(file, "utf8"))),
   ).sort();
-  for (const file of ["kit-pr", "kit-review", "agent-resume", "agent-scripts", "kit-doctor"]) {
+  for (const file of ["kit-pr-1", "kit-pr-6", "kit-review", "agent-resume", "agent-scripts", "kit-doctor"]) {
     assert.ok(files.includes(`tests/${file}.test.ts`), `guard must run ${file}`);
   }
   // Short prefix keeps nested TMPDIR paths under Linux's 108-byte Unix domain socket limit inside kit pr's key lock.
