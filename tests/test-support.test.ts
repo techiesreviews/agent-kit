@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
 import { orbitWorkTreeAround } from "../orbit-client.mjs";
 import { kitCleanLimit, loadBesides, loadLimit } from "./support/machine-load.ts";
+import { kitPrShares, shareOf } from "./support/share.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 
 // TOOLS-359 follow-up (TOOLS-360): the kit-clean guard's 1200 s for the whole suite stretches the same way.
@@ -102,4 +103,33 @@ test("kit-env hides newer host Nodes on PATH while keeping sibling tools reachab
     timeout: 15_000,
   });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+});
+
+// kit pr's cases ran as one test file for about 1200 s on a laptop in power-saver mode: the kit-clean guard's whole
+// limit, while no other file took more than about 200 s. Shares of them run as test files of their own, in parallel.
+test("a share declares every n-th case from its own index, so the shares together declare each case once", () => {
+  const cases = Array.from({ length: 14 }, (_, number) => `case ${number}`);
+  const declared = Array.from({ length: 3 }, (_, index) => {
+    const names: string[] = [];
+    const test = shareOf((name: string) => { names.push(name); }, () => ({ index, of: 3 }));
+    for (const name of cases) test(name);
+    return names;
+  });
+  assert.deepEqual(declared[0], ["case 0", "case 3", "case 6", "case 9", "case 12"]);
+  assert.deepEqual(declared[2], ["case 2", "case 5", "case 8", "case 11"]);
+  assert.deepEqual(declared.flat().sort(), [...cases].sort());
+});
+
+test("kit pr's cases run only as shares: one test file per share, each picking its own before the cases load", () => {
+  const tests = resolve(import.meta.dirname);
+  assert.ok(!existsSync(join(tests, "kit-pr.test.ts")), "kit pr's cases as one test file are the suite's long pole");
+  const shares = readdirSync(tests).filter(name => /^kit-pr-\d+\.test\.ts$/.test(name)).sort((a, b) => parseInt(a.slice(7)) - parseInt(b.slice(7)));
+  assert.deepEqual(shares, Array.from({ length: kitPrShares }, (_, index) => `kit-pr-${index + 1}.test.ts`));
+  for (const [index, name] of shares.entries()) {
+    const text = readFileSync(join(tests, name), "utf8");
+    assert.match(text, new RegExp(`^pickShare\\(${index}, kitPrShares\\);\\nawait import\\("\\./kit-pr-cases\\.ts"\\);$`, "m"), name);
+  }
+  const cases = readFileSync(join(tests, "kit-pr-cases.ts"), "utf8");
+  assert.match(cases, /^import \{ test \} from "\.\/support\/share\.ts";$/m, "the cases declare through the share's test");
+  assert.doesNotMatch(cases, /^import test\b/m, "a case declared through node:test itself would run in every share");
 });
