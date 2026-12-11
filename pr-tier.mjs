@@ -194,15 +194,17 @@ export function focusedUnitFiles(changes, plan, sources, settings) {
 }
 
 /**
- * Adds to each unit test file's text the text of the local modules it imports that are not unit tests themselves,
+ * Adds to each unit test file's text the text of the test modules it imports (under paths.tests, not unit tests themselves),
  * so a focused run sees what they use: kit pr's cases live in one module that its share files import.
+ * Kit or app code a test imports is left out: its text would match helper names it never uses.
+ * Only imports written with their file extension are followed.
  * `read` returns undefined for a path that is not there (an import named inside a fixture string, say).
  */
 export function withLocalImports(sources, read, settings) {
   const imports = /(?:\bfrom\s*|\bimport\s*\(?\s*)["'](\.{1,2}\/[^"']+\.[cm]?[jt]s)["']/g;
   return Object.fromEntries(Object.entries(sources).map(([test, text]) => {
     const local = [...new Set([...text.matchAll(imports)].map(match => posix.join(posix.dirname(test), match[1])))]
-      .filter(path => !unitTestFile(path, settings));
+      .filter(path => matches(rules(settings).tests, path) && !unitTestFile(path, settings));
     return [test, [text, ...local.map(read).filter(found => found !== undefined)].join("\n")];
   }));
 }

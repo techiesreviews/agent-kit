@@ -3358,14 +3358,17 @@ if (mine()) test("focused unit files: changed tests, tests naming a changed help
 
 if (mine()) test("focused unit files see what a test file's local modules use, so kit pr's shares follow its helpers", () => asEditor(() => {
   const share = 'pickShare(0, 6);\nawait import("./kit-pr-cases.ts");';
-  const files: Record<string, string> = { "tests/kit-pr-cases.ts": 'import { stub } from "./support/github-stub.ts";\nreadFileSync("docs/guide.md")' };
+  const files: Record<string, string> = { "tests/kit-pr-cases.ts": 'import { stub } from "./support/github-stub.ts";\nreadFileSync("docs/guide.md")',
+    "lib.mjs": "// mentions github-stub and docs/guide.md" };
   const read = (path: string) => files[path];
   const sources = withLocalImports({ "tests/kit-pr-1.test.ts": share, "tests/other.test.ts": 'import "./kit-pr-1.test.ts"',
-    "tests/fixture.test.ts": 'write("x.test.ts", `import { a } from "./missing.ts"`)' }, read);
+    "tests/fixture.test.ts": 'write("x.test.ts", `import { a } from "./missing.ts"`)', "tests/lib.test.ts": 'import x from "../lib.mjs"' }, read);
   assert.deepEqual(focusedUnitFiles(rows("tests/support/github-stub.ts"), { tier: "tests", docs: false }, sources), ["tests/kit-pr-1.test.ts"]);
   assert.deepEqual(focusedUnitFiles(rows("docs/guide.md"), { tier: "docs", docs: true }, sources), ["tests/kit-pr-1.test.ts"]);
   // Another test file it imports is not read again: that file is a unit test of its own.
   assert.equal(sources["tests/other.test.ts"], 'import "./kit-pr-1.test.ts"');
+  // Kit or app code a test imports is not read: its text would match helper names it never uses.
+  assert.equal(sources["tests/lib.test.ts"], 'import x from "../lib.mjs"');
   // An import named inside a fixture string, with no file behind it, is skipped.
   assert.equal(sources["tests/fixture.test.ts"], 'write("x.test.ts", `import { a } from "./missing.ts"`)');
 }));
