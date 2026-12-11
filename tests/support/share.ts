@@ -1,31 +1,31 @@
-import nodeTest from "node:test";
-
 // kit pr's cases (tests/kit-pr-cases.ts) ran as one test file, and a test file's cases run one after another: about
 // 1200 s on a laptop in power-saver mode (2026-12-11), the kit-clean guard's whole limit, while no other file took
 // more than about 200 s. Each tests/kit-pr-N.test.ts picks its share before it loads the cases, so the shares run as
 // test files of their own, in parallel. A case is in share `index` when its place in the declaring order, counted from
-// 0, leaves `index` after dividing by `of`: the order is fixed, so every case runs in exactly one share.
+// 0, has remainder `index` when divided by `of`: the order is fixed, so every case runs in exactly one share.
+// Each case keeps its own `if (mine()) test(…)` line, so node:test records the case's line, not a wrapper's.
 export const kitPrShares = 6;
 
 type Share = { index: number; of: number };
 
-/** A test() that declares only its share of the calls it gets: every `of`-th one, from `index`. */
-export function shareOf<T extends (...args: never[]) => unknown>(declare: T, share: () => Share): T {
+/** A mine() for the given share: true for every `of`-th call, starting at call `index`. */
+export function sharePicker(share: () => Share) {
   let calls = 0;
-  return ((...args: Parameters<T>) => {
+  return () => {
     const { index, of } = share();
-    if (calls++ % of === index) return declare(...args);
-  }) as T;
+    return calls++ % of === index;
+  };
 }
 
-let share: Share = { index: 0, of: 1 }, declaring = false;
+let share: Share = { index: 0, of: 1 }, asked = false;
 
 /** Picks this test file's share of the cases; call it before they load. */
 export function pickShare(index: number, of: number) {
   if (!Number.isInteger(of) || of < 1 || !Number.isInteger(index) || index < 0 || index >= of)
     throw new Error(`pickShare: no share ${index} of ${of}`);
-  if (declaring) throw new Error("pickShare: cases were declared before the share was picked");
+  if (asked) throw new Error("pickShare: a case asked for its share before the share was picked");
   share = { index, of };
 }
 
-export const test = shareOf(nodeTest, () => { declaring = true; return share; });
+/** Whether the next case is in this test file's share. */
+export const mine = sharePicker(() => { asked = true; return share; });
