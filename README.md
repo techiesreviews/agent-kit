@@ -771,7 +771,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `docs/` | the shared kitchen rulebook, the template for a project's extras, and the flow chart (`flow-chart.html`) |
 | `skill-guard.mjs` | keeps paid skills out of every repo (below) |
 | `repeat-guard.mjs` | stops `kit pr` in every project on a line that repeats a review finding that kept coming back (a swallowed error, a fixed wait, a removed focus outline); `docs/repeat-findings.md` lists them, and `repeatGuard.skip` in the settings leaves paths out |
-| `tests/` | one test file per command or helper |
+| `tests/` | one test file per command or helper; `kit pr`'s cases run as six shares (`tests/kit-pr-N.test.ts`, see `tests/support/share.ts`) |
 
 ## Paid skills never go public
 
