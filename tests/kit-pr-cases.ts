@@ -5625,7 +5625,7 @@ if (mine()) test("a release re-cut from an unchanged dev is the same cut: its sa
 // worktree, a BASH_ENV file and the project's own checks; kit pr runs in the lead's process, with the keys.
 const bwrapProblem = bwrapWorks(), noBwrap = bwrapProblem === null ? false : `bubblewrap cannot run here: ${bwrapProblem}`;
 // Whether git's ssh runs in the clean room here (TOOLS-390): it needs more than bubblewrap, which a container can block.
-// Asked only by the one case that needs it, so the five shares without that case never run the probe.
+// Asked only by the one case that needs it, so the shares without that case never run this probe.
 const roomUsable = () => !noBwrap && (() => {
   const probe = mkdtempSync(join(tmpdir(), "kit-room-probe-"));
   try {
