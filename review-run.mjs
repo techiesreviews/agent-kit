@@ -13,6 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseAgentArgs } from "./agent-run.mjs";
+import { ghRestNoToken } from "./gh-rest.mjs";
 import { inferCli, lookFamily, opencodeModelRuns } from "./model-names.mjs";
 import { releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
 import { reviewBrief, reviewScope, ticketReviewBrief } from "./review-brief.mjs";
@@ -22,7 +23,7 @@ import { branchRisk, loopBriefSection, loopReviewerNote, parseMarks, roundLimit,
 import { docsOnly as docsOnlyChange, parseChanges, reviewKinds, secondLookEffort, secondLookPick, secondLookTable } from "./pr-tier.mjs";
 import { durationMilliseconds } from "./sol-run.mjs";
 
-const { kitBranch, kitGhEnv, kitHideUserInfo, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
+const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
 );
 
@@ -102,8 +103,8 @@ async function reviewOnce(flags, look, io) {
     // One count for the computer; this project's old per-project count moves in on first use.
     ledger = { path: join(kitStateDir(env), "review-budget.json"), project: kitSettings(root).project, legacy: join(kitMainRoot(), ".scratch/review-budget.json") };
     try { budget = reserveReviewBudget(ledger, { cli, model }, env); }
-    catch (error) { unavailable = /^\S+ review budget used up: /.test(error.message); throw error; }
-    if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week}`);
+    catch (error) { unavailable = /^\S+ review (?:budget|share) used up: /.test(error.message); throw error; }
+    if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week} (${budget.project} ${budget.mine} of its share of ${budget.share})`);
     spawned = true;
     status = await new Promise((accept, reject) => {
       const child = spawn(env.KIT_NODE, [resolve(import.meta.dirname, "agent-run.mjs"), ...agentArgs], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -162,8 +163,12 @@ async function reviewOnce(flags, look, io) {
       const body = join(temporary, "pr-comment.md");
       const [headName, baseName] = scope.commit ? ["Commit", "Parent"] : ["HEAD", "Base"];
       writeFileSync(body, `${look ? `Second look: ${look.kind}\n` : ""}Model: ${model}\nScope: ${label}\n${headName}: ${head}\n${baseName}: ${base}\n\n${readFileSync(join(temporary, "out.md"), "utf8")}`);
-      const posted = spawnSync("gh", ["pr", "comment", flags.pr, "--body-file", body], { cwd: root, env: kitGhEnv(env, root), encoding: "utf8" });
-      if (posted.error || posted.status !== 0) throw new Error(`gh pr comment failed: ${posted.error?.message || posted.stderr.trim() || posted.status}`);
+      // Without gh (Windows), gh-rest.mjs posts through GitHub's API; with no token either, the review stands unposted.
+      // kit pr hands its in-process review the token it found (flags.ghEnv), for this call only.
+      const ghEnv = { ...kitGhEnv(env, root), ...flags.ghEnv }, program = kitGhCommand(ghEnv);
+      const posted = spawnSync(program.command, [...program.args, "pr", "comment", flags.pr, "--body-file", body], { cwd: root, env: ghEnv, encoding: "utf8" });
+      if (program.rest && posted.status === ghRestNoToken) say(`review: not posted on PR #${flags.pr}: ${posted.stderr.trim()}`);
+      else if (posted.error || posted.status !== 0) throw new Error(`gh pr comment failed: ${posted.error?.message || posted.stderr.trim() || posted.status}`);
     }
   } catch (error) {
     reason = error.message;

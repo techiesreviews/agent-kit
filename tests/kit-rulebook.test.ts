@@ -152,11 +152,12 @@ test("kit rulebook prints the house rules from the 2026-10-30 retros under House
   const run = rulebook(t, project);
   assert.equal(run.status, 0, run.stderr);
   const house = run.stdout.split("\n## House rules\n")[1]?.split("\n## ")[0] ?? "";
-  for (const rule of ["Plain English", "Private repos land directly on main", "Kit changes go through one board", "A build's tests stay in the project", "Always-loaded files stay short"])
+  for (const rule of ["Plain English", "Private repos land directly on main", "Kit changes are cards on the Orbit board", "A build's tests stay in the project", "Always-loaded files stay short"])
     assert.ok(house.includes(`- **${rule}`), `House rules lack "${rule}"`);
-  // Where kit tickets go, and who builds them, as the ticket decided.
-  for (const words of ["`docs/wayfinder/kitchen-everywhere/build/`", "built only by the thread that orchestrates that board"])
+  // Where kit cards go (Lex, 2026-12-04: the Orbit board, no longer the kitchen-everywhere board).
+  for (const words of ["card on the Orbit board", "retires the 2026-10-30 rule"])
     assert.ok(house.replace(/\n\s+/g, " ").includes(words), `the board rule lacks ${words}`);
+  assert.ok(!house.includes("kitchen-everywhere/build"), "House rules still send kit changes to the kitchen-everywhere board");
 });
 
 test("kit rulebook: builds run as T3 helper threads, LexTop work goes through T3's environment link, and reviews run at high", t => {
@@ -318,4 +319,12 @@ test("a project's extras row with the old builder name still sets the builder pi
   const old = pins("extras.md");
   assert.equal(old.status, 0, old.stderr);
   assert.deepEqual(JSON.parse(old.stdout), { builder: "claude-sonnet-5-5", reviewer: "claude-opus-5-5" });
+});
+
+test("the rulebook's never-push rule names the one exception, a notes list (TOOLS-578)", () => {
+  const never = read(shared).split("\n").findIndex(line => line.startsWith("- **Never:** a raw `git push` to the release branch"));
+  assert.ok(never >= 0, "docs/kitchen.md: the never-push rule");
+  const rule = read(shared).split("\n").slice(never, never + 5).join(" ");
+  assert.match(rule, /directPush\.paths/, "docs/kitchen.md: the never-push rule names the notes list");
+  assert.match(read(template), /directPush/, "the extras template names the notes list");
 });

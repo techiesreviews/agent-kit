@@ -17,13 +17,28 @@ const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir }
 export const bundleLimit = 40_000;
 // sharedFile, maps and techDebt come from scripts/agents/kit.json; a missing one leaves its section out or says so.
 const setting = name => { try { return kitSettings()[name] || null; } catch { return null; } };
+// The folders the sweep reads code from when kit.json names none (sweepPaths).
+export const defaultSweepPaths = ["src", "worker", "shared", "scripts"];
+const sweepPathsProblem = `"sweepPaths" in scripts/agents/kit.json must be a list of folders inside the project, like ["src", "public"]; the sweep read the default folders`;
+
+/** The folders to read: sweepPaths from kit.json, or the default; a value that is not a list of folders inside the project falls back to the default and says so. */
+export function sweepPaths(value) {
+  if (value === undefined) return { paths: defaultSweepPaths, problem: null };
+  // Plain paths only (folders or single files): no spaces at the ends, no absolute or parent paths, no ":"
+  // pathspec magic (git ls-tree refuses it), and no wildcard characters, which ls-tree would match literally
+  // when the writer meant a pattern; a folder named with [ or ] is refused too, to keep the rule simple.
+  const folder = path => typeof path === "string" && path !== "" && path === path.trim() && !path.startsWith("/")
+    && !path.startsWith(":") && !/[*?[]/.test(path) && !path.split("/").includes("..");
+  if (!Array.isArray(value) || !value.length || !value.every(folder)) return { paths: defaultSweepPaths, problem: sweepPathsProblem };
+  return { paths: [...new Set(value.map(path => path.replace(/\/+$/, "") || "."))], problem: null };
+}
 const usage = `Usage: kit sweep [--since 7d|Nd|YYYY-MM-DD]
        kit sweep --learn [--since 14d|Nd|YYYY-MM-DD] [--project <slug>]
 --learn (was kit learn) gathers the chat-learning routine's corrections instead; kit sweep --learn --help says how.
 Changes nothing: reads the checkout's HEAD and the week's records, then writes main root
 .scratch/sweep/<date>/bundle.md (under ${bundleLimit} bytes): biggest source files and their growth,
-the shared file's lines (sharedFile), hand-typed CSS values (raw px spacing, raw radii, bespoke shadows, hand-timed
-transitions) and their change, tests that failed then passed in kit pr runs (the .scratch/pr/
+the shared file's lines (sharedFile), hand-typed CSS values in CSS files and HTML <style> blocks (raw px spacing,
+raw radii, bespoke shadows, hand-timed transitions) and their change, tests that failed then passed in kit pr runs (the .scratch/pr/
 logs of worktrees that still exist) and tests/known-failures.json, spec files kit pr forgave as flaky
 under load 3 or more times in 7 days (flaky.jsonl in the kit's state folder), review findings by kind
 (scoreboard records), Lex's corrections added to build feedback logs by the commits since the
@@ -34,11 +49,13 @@ copy is stale, gives no result or times out (each project's own scripts/agents/k
 folder, this project's in this checkout, up to 5 minutes, with git allowed no transport so the doctor's fetch
 moves no ref; checks that judge that folder, not the kit, are left out: place, base, hook config, node_modules,
 conflicts, and a missing settings file with the commands check it leaves undone); no section when all is well.
+Code is read from the folders "sweepPaths" in scripts/agents/kit.json names (default: ${defaultSweepPaths.join(", ")};
+"." is the whole project), and a "warning:" line says when they hold no code outside scripts/agents/.
 `;
 const day = 86_400_000;
-// Code files by extension, plus extensionless scripts such as the kit commands.
-const codeFile = /^(src|worker|shared|scripts)\/(.*\/)?([^/.]+|[^/]+\.(ts|tsx|js|mjs|css|html|sh))$/;
-const cssFile = /^src\/.*\.css$/;
+// Code files by extension; a file without one counts only when it starts with #!, like the kit commands.
+const codeExtension = /\.(ts|tsx|js|jsx|mjs|cjs|css|html|sh|py|rs|svelte|vue|swift|go)$/;
+const notCode = /(^|\/)(node_modules|vendor|dist)\/|\.min\.(js|css)$/;
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
 // A date must survive a round trip, so a day past its month's end is refused, not rolled over.
@@ -78,22 +95,45 @@ export function lineCount(text) {
   return text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 }
 
-/** Every code file at a ref as text, read in one git call; an empty ref is a tree with no files. */
-function readTree(root, ref) {
+/**
+ * Every code file at a ref under the given folders as text, read in one git call; an empty ref is a tree with no
+ * files. A file with no extension counts only when it starts with #!; binary files never count.
+ */
+export function readTree(root, ref, paths = defaultSweepPaths) {
   if (!ref) return new Map();
   // Blobs only: a gitlink (submodule) has no content to read.
-  const files = git(root, ["ls-tree", "-r", "-z", ref, "--", "src", "worker", "shared", "scripts"]).toString("utf8").split("\0")
-    .map(entry => /^\d+ blob \w+\t(.+)$/s.exec(entry)?.[1]).filter(file => file && codeFile.test(file));
+  const files = git(root, ["ls-tree", "-r", "-z", ref, "--", ...paths]).toString("utf8").split("\0")
+    .map(entry => /^\d+ blob \w+\t(.+)$/s.exec(entry)?.[1])
+    .filter(file => file && !notCode.test(file) && (codeExtension.test(file) || !basename(file).includes(".")));
+  if (!files.length) return new Map();
   const output = git(root, ["cat-file", "--batch"], files.map(file => `${ref}:${file}\n`).join("")), texts = new Map();
   let offset = 0;
   for (const file of files) {
     const end = output.indexOf(10, offset), header = output.subarray(offset, end).toString("utf8").split(" ");
     const size = Number(header[2]);
     const blob = output.subarray(end + 1, end + 1 + size);
-    if (!blob.includes(0)) texts.set(file, blob.toString("utf8"));
+    const script = codeExtension.test(file) || blob.subarray(0, 2).toString("utf8") === "#!";
+    if (script && !blob.includes(0)) texts.set(file, blob.toString("utf8"));
     offset = end + 1 + size + 1;
   }
   return texts;
+}
+
+/** The stylesheet text of a file: all of a .css file, or the <style> blocks of a .html file; null when it has none. */
+export function cssText(file, text) {
+  if (file.endsWith(".css")) return text;
+  if (!file.endsWith(".html")) return null;
+  const blocks = [...text.matchAll(/<style(?=[\s>])[^>]*>([\s\S]*?)<\/style>/gi)].map(match => match[1]);
+  return blocks.length ? blocks.join("\n") : null;
+}
+
+/** Warnings for the bundle and the command's output: a bad sweepPaths, and folders that hold no code outside scripts/agents/. */
+export function pathWarnings(now, paths, problem = null) {
+  const warnings = problem ? [problem] : [];
+  if (![...now.keys()].some(file => !file.startsWith("scripts/agents/"))) {
+    warnings.push(`no code files outside scripts/agents/ in ${paths.join(", ")}; set "sweepPaths" in scripts/agents/kit.json to the folders that hold this project's code, like ["src", "public"]`);
+  }
+  return warnings;
 }
 
 /**
@@ -122,7 +162,7 @@ export function codeSections(now, then, sharedFile = setting("sharedFile")) {
   const main = sharedFile && files.find(item => item.file === sharedFile);
   const biggest = [...files].sort((a, b) => b.lines - a.lines || a.file.localeCompare(b.file)).slice(0, 20);
   const growing = files.filter(item => item.growth > 0).sort((a, b) => b.growth - a.growth || a.file.localeCompare(b.file)).slice(0, 10);
-  const counted = texts => new Map([...texts].filter(([file]) => cssFile.test(file)).map(([file, text]) => [file, handTyped(text)]));
+  const counted = texts => new Map([...texts].map(([file, text]) => [file, cssText(file, text)]).filter(([, css]) => css !== null).map(([file, css]) => [file, handTyped(css)]));
   const cssNow = counted(now), cssThen = counted(then), zero = { px: 0, radii: 0, shadows: 0, timings: 0 };
   const sum = map => [...map.values()].reduce((all, counts) => Object.fromEntries(valueKinds.map(([key]) => [key, all[key] + counts[key]])), zero);
   const totalNow = sum(cssNow), totalThen = sum(cssThen);
@@ -134,7 +174,7 @@ export function codeSections(now, then, sharedFile = setting("sharedFile")) {
     ...sharedFile ? [{ title: sharedFile, priority: 9, lines: [main ? `- ${main.lines} lines (${signed(main.growth)})` : "- missing"] }] : [],
     { title: "Biggest source files", priority: 6, lines: biggest.map(item => `- ${item.file}: ${item.lines} lines (${signed(item.growth)})`) },
     { title: "Biggest growth", priority: 5, lines: growing.length ? growing.map(item => `- ${item.file}: ${signed(item.growth)} to ${item.lines} lines`) : ["- none"] },
-    { title: "Hand-typed values in src/**/*.css", priority: 8, lines: [
+    { title: "Hand-typed values in CSS files and HTML <style> blocks", priority: 8, lines: [
       ...valueKinds.map(([key, name]) => `- ${name}: ${totalNow[key]} (${signed(totalNow[key] - totalThen[key])})`),
       ...perFile.length ? ["", "Files with the most (px, radii, shadows, timings; change):"] : [],
       ...perFile.map(item => `- ${item.file}: ${valueKinds.map(([key]) => item.now[key]).join(", ")}; ${signed(total(item.now) - total(item.then))}`),
@@ -434,8 +474,11 @@ function sweep(args) {
     let known = [];
     try { known = JSON.parse(readFileSync(join(root, "tests/known-failures.json"), "utf8")); } catch { /* No registry: none known. */ }
     const thenLabel = then ? `${then.slice(0, 9)}, the last commit before the window` : "an empty tree (no commit before the window)";
+    const { paths, problem } = sweepPaths(settings.sweepPaths);
+    const nowTree = readTree(root, head, paths), warnings = pathWarnings(nowTree, paths, problem);
     const sections = [
-      ...codeSections(readTree(root, head), readTree(root, then), pick("sharedFile")),
+      ...warnings.length ? [{ title: "Sweep warnings", priority: 10, lines: warnings.map(warning => `- ${warning}`) }] : [],
+      ...codeSections(nowTree, readTree(root, then, paths), pick("sharedFile")),
       ...testSections(prRuns(trees, start), Array.isArray(known) ? known : [], trees.length),
       reviewSection(main, start),
       grokSection(process.env, now, main, settings.project),
@@ -446,13 +489,15 @@ function sweep(args) {
     ].filter(Boolean);
     const date = localDate(new Date(now));
     const { markdown } = composeBundle([`# Sweep bundle ${date}`, "",
-      `Since ${start.toISOString()} (--since ${flags.since}); code at ${head.slice(0, 9)} against ${thenLabel}. Numbers only; the routine judges.`], sections, bundleLimit);
+      `Since ${start.toISOString()} (--since ${flags.since}); code at ${head.slice(0, 9)} against ${thenLabel}. Numbers only; the routine judges.`,
+      `Code folders read (${settings.sweepPaths === undefined || problem ? "default" : "from sweepPaths"}): ${paths.join(", ")}`], sections, bundleLimit);
     const dir = join(main, ".scratch/sweep", date), path = join(dir, "bundle.md");
     mkdirSync(dir, { recursive: true });
     writeFileSync(path, markdown);
     // Each heading with its size, so a report can show the bundle's shape without opening it.
     for (const part of markdown.split(/\n(?=## )/).slice(1)) console.log(`${part.split("\n", 1)[0]} (${Buffer.byteLength(part)} bytes)`);
     console.log(`bundle: ${Buffer.byteLength(markdown)} bytes`);
+    for (const warning of warnings) console.log(`warning: ${warning}`);
     kitResult("ok", `sweep bundle ${path}`);
     return 0;
   } catch (error) {

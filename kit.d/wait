@@ -5,7 +5,7 @@ import { closeSync, createReadStream, existsSync, openSync, readdirSync, readFil
 import { createInterface } from "node:readline";
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
-import { kitBranch, kitGhEnv, kitResult, kitOwner, kitRoot, kitJob, kitJobDirectory, kitJobExit, kitJobRunning } from "../kit-lib.mjs";
+import { kitBranch, kitGhCommand, kitGhEnv, kitResult, kitOwner, kitRoot, kitJob, kitJobDirectory, kitJobExit, kitJobPlatform, kitJobRunning } from "../kit-lib.mjs";
 import { summarizeRuns, failingSteps, failingTests, latestWorkflowRuns } from "../ci-summary.mjs";
 
 const usage = `Usage: kit wait pid <pid> [--timeout D]
@@ -17,7 +17,9 @@ Output without --until finishes when every process seen writing the file has exi
 stayed unchanged for the quiet period (default 5s); a writer never seen holding the file is covered
 only by the quiet period. CI branch: branches.ci in scripts/agents/kit.json, else branches.land.
 --sha takes a full or short SHA (7+ characters); a short one is expanded through this project's git, else GitHub,
-and one neither knows fails at once.`;
+and one neither knows fails at once. Without gh, ci asks GitHub's API itself with the token git uses for it.
+On Windows (no /proc) a pid wait asks Windows whether the process is still there, so pass its Windows pid
+(in Git Bash: cat /proc/<pid>/winpid), and an output wait finishes on the quiet period alone.`;
 const args = process.argv.slice(2);
 const execute = promisify(execFile);
 const controller = new AbortController();
@@ -73,7 +75,13 @@ function parse() {
 // A process can exit between opening one of its /proc files and reading it:
 // the read then fails with ESRCH, which means the same as a missing file.
 const gone = (error) => ["ENOENT", "ESRCH"].includes(error.code);
+// Windows has no /proc: there a process is running while signal 0 reaches it (EPERM: it is there, but not ours).
+const procfs = kitJobPlatform() !== "win32" && existsSync("/proc/self");
 function running(pid) {
+  if (!procfs) {
+    try { process.kill(Number(pid), 0); return true; }
+    catch (error) { if (error.code === "ESRCH") return false; if (error.code === "EPERM") return true; throw error; }
+  }
   if (!existsSync(`/proc/${pid}`)) return false;
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
@@ -108,10 +116,11 @@ async function jobTail(input, checkJob) {
   } finally { lines.close(); }
   return [...tail, ...(lastResult && !tail.includes(lastResult) ? [lastResult] : [])];
 }
-// Return the PIDs that hold the file open for writing right now.
+// Return the PIDs that hold the file open for writing right now; none where there is no /proc to tell.
 function writers(file) {
-  const path = realpathSync(file);
   const found = new Set();
+  if (!procfs) return found;
+  const path = realpathSync(file);
   for (const pid of readdirSync("/proc").filter((name) => /^\d+$/.test(name) && Number(name) !== process.pid)) {
     let fds;
     try {
@@ -194,7 +203,8 @@ async function wait(config) {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error(timeoutMessage());
     ghEnv ??= { ...kitGhEnv(), GH_PAGER: "cat", NO_COLOR: "1" };
-    const { stdout } = await execute("gh", argv, {
+    const program = kitGhCommand(ghEnv);
+    const { stdout } = await execute(program.command, [...program.args, ...argv], {
       timeout: Math.min(60000, remaining), signal: controller.signal, maxBuffer: 32 * 1024 * 1024, env: ghEnv,
     });
     return stdout;

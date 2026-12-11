@@ -1,5 +1,5 @@
 import { execFileSync, spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { findingsRecord } from "./review-findings.mjs";
@@ -48,6 +48,18 @@ function kitDirectProblems(branches) {
 }
 
 /**
+ * Problems with the notes list (directPush.paths, TOOLS-578): when set, a non-empty list of plain paths, the same test the
+ * push guard (note_globs in hooks/bash-guard.sh) applies, which lets no notes through on a list that fails it.
+ */
+function kitDirectPushProblems(directPush) {
+  if (directPush === undefined) return [];
+  const paths = directPush?.paths;
+  const plain = path => typeof path === "string" && /^[^/:!\s][^\r\n]*$/.test(path) && !path.includes("..");
+  return Array.isArray(paths) && paths.length > 0 && paths.every(plain) ? []
+    : [`"directPush.paths" must be a non-empty list of plain paths (no leading /, no .., no pathspec magic) in ${kitSettingsFile}, like ["**/*.md"]`];
+}
+
+/**
  * Problems with the ticket store settings: "tickets" is files or orbit (default files), and "orbit" names the project's
  * Orbit board and, if it has one, the card new tickets go under; "tickets": "orbit" needs the board.
  */
@@ -71,6 +83,7 @@ export function kitSettingsProblems(settings) {
     ...(text(settings.project) ? [] : [`add "project": "<name>" to ${kitSettingsFile}`]),
     ...(text(settings.branches?.land) ? [] : [`add "branches": { "land": "<branch>" } to ${kitSettingsFile}`]),
     ...kitDirectProblems(settings.branches),
+    ...kitDirectPushProblems(settings.directPush),
     ...kitTicketProblems(settings),
   ];
 }
@@ -341,6 +354,28 @@ export function kitGhEnv(env = process.env, root = kitRoot()) {
   if (repo) return { ...env, GH_REPO: repo, GH_HOST: repo.split("/").length === 3 ? repo.split("/")[0] : "github.com" };
   const parts = env.GH_REPO?.split("/") ?? [];
   return parts.length === 3 ? { ...env, GH_HOST: parts[0] } : { ...env };
+}
+
+/**
+ * How to start gh: { command: "gh", args: [], rest: false } when PATH has it, else this Node with gh-rest.mjs, which
+ * does the gh commands the kit uses over GitHub's API ({ rest: true }). On Windows only gh.exe or gh.com counts: a
+ * program started without a shell is found by those names only. KIT_GH=rest takes gh-rest.mjs even with gh there.
+ */
+export function kitGhCommand(env = process.env, platform = kitJobPlatform(env)) {
+  const rest = { command: process.execPath, args: [join(import.meta.dirname, "gh-rest.mjs")], rest: true };
+  if (env.KIT_GH === "rest") return rest;
+  const names = platform === "win32" ? ["gh.exe", "gh.com"] : ["gh"];
+  for (const folder of (env.PATH ?? "").split(delimiter).filter(Boolean)) {
+    for (const name of names) {
+      try {
+        const file = join(folder, name);
+        if (!statSync(file).isFile()) continue;
+        if (platform !== "win32") accessSync(file, constants.X_OK);
+        return { command: "gh", args: [], rest: false };
+      } catch { /* Not here. */ }
+    }
+  }
+  return rest;
 }
 
 /**

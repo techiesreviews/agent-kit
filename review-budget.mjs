@@ -1,5 +1,6 @@
 // The weekly review budget (TOOLS-290: its own module, out of agent-run.mjs): one machine ledger counts the reviews each
-// outside family (GPT, Grok) ran this ISO week, per project, under a lock folder, and refuses a review at the limit.
+// outside family (GPT, Grok) ran this ISO week, per project, under a lock folder, and refuses a review at the limit,
+// or once its project has used its fair share of the week (TOOLS-572).
 import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
@@ -172,7 +173,7 @@ function restoreLegacyLedger(legacy, old, env) {
   }, env);
 }
 
-// Counts one review for an outside family in this ISO week, refusing at the limit. The ledger
+// Counts one review for an outside family in this ISO week, refusing at the limit or past the project's share. The ledger
 // ({ path, project, legacy }) is the machine's; legacy names the project's old ledger to move in.
 // The run is { cli, model }; returns null for Claude and OpenCode's free models, which are never counted.
 export function reserveReviewBudget({ path, project, legacy }, { cli, model = "" }, env = process.env, date = new Date()) {
@@ -195,9 +196,24 @@ export function reserveReviewBudget({ path, project, legacy }, { cli, model = ""
     const used = familyUse(ledger, week, family);
     // A refusal still saves the ledger, so counts just moved in are kept.
     if (used >= limit) return { refused: `${family} review budget used up: ${used}/${limit} in ${week}; raise ASE_REVIEW_BUDGET_${family.toUpperCase()} to override` };
-    const counts = projectCounts(ledger, week, family);
-    counts[project] = (counts[project] ?? 0) + 1;
-    return { family, week, used: used + 1, limit, project };
+    // Fair share (TOOLS-572): the week is split between the projects with a review this week or last, in any family,
+    // and never into fewer than two, so one busy project leaves room for the next one to start.
+    const active = new Set([project]);
+    for (const families of Object.values(ledger)) {
+      for (const perProject of Object.values(families)) {
+        for (const [name, count] of Object.entries(perProject)) if (count > 0) active.add(name);
+      }
+    }
+    const shares = Math.max(2, active.size), share = Math.max(1, Math.ceil(limit / shares));
+    const counts = projectCounts(ledger, week, family), mine = counts[project] ?? 0;
+    if (mine >= share) {
+      const nextWeek = isoWeek(new Date(date.getTime() + 7 * 86_400_000));
+      return { refused: `${family} review share used up: ${project} used ${mine} of its ${share} in ${week} ` +
+        `(${limit} a week split into ${shares} equal shares: ${active.size} active project${active.size === 1 ? "" : "s"}, never fewer than two shares); ` +
+        `it resets in ${nextWeek}; raise ASE_REVIEW_BUDGET_${family.toUpperCase()} to override` };
+    }
+    counts[project] = mine + 1;
+    return { family, week, used: used + 1, limit, project, mine: mine + 1, share };
   }, env, error => {
     // The ledger was not saved: the moved counts go back before another review can take the lock.
     if (!moved) return;

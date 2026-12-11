@@ -86,6 +86,33 @@ const settingsOf = (extra: Record<string, unknown> = {}) => JSON.stringify({ pro
 const written = (run: { stdout: string }) => run.stdout.split("\n").filter((line) => line.startsWith("wrote ")).map((line) => line.split(" ")[1]).sort();
 const hookCommand = (name: string) => `bash "\${CLAUDE_PROJECT_DIR:-$(git rev-parse --show-toplevel)}"/scripts/agents/hooks/run.sh ${name}`;
 
+test("an old kitchen pointer that sends kit changes to the kitchen-everywhere board is updated to the Orbit board", (t) => {
+  const f = fixture(t);
+  const old = "# The kitchen\n\nOur own note stays.\n\nA change to the shared kit is a ticket on the kitchen-everywhere board\n(`docs/wayfinder/kitchen-everywhere/build/` in native-site-editor, on `dev`), built only by that\nboard's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work.\n";
+  const { work } = f.repo("site", { "package.json": JSON.stringify({ scripts: { test: "node --test" } }), "docs/agents/kitchen.md": old });
+  const run = f.init(work);
+  assert.ok(written(run).includes("docs/agents/kitchen.md"), run.stdout + run.stderr);
+  const text = readFileSync(join(work, "docs/agents/kitchen.md"), "utf8");
+  assert.match(text, /^Our own note stays\.$/m);
+  assert.doesNotMatch(text, /kitchen-everywhere/);
+  assert.match(text, /^A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead\s+writes it \(a builder asks its lead to\) and goes on with this project's work\.$/m);
+  // A second run leaves the updated pointer alone.
+  assert.ok(!written(f.init(work)).includes("docs/agents/kitchen.md"));
+});
+
+test("kit init --check names an old kitchen pointer as outdated, and init.skip keeps it untouched", (t) => {
+  const f = fixture(t);
+  const old = "# The kitchen\n\nA change to the shared kit is a ticket on the kitchen-everywhere board\n(`docs/wayfinder/kitchen-everywhere/build/` in native-site-editor, on `dev`), built only by that\nboard's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work.\n";
+  const checked = f.repo("checked", { "scripts/agents/kit.json": settingsOf(), "docs/agents/kitchen.md": old });
+  const check = f.init(checked.work, ["--check"]);
+  assert.match(check.stdout, /^outdated: docs\/agents\/kitchen\.md \(sends kit changes to the retired kitchen-everywhere board\)$/m, check.stdout + check.stderr);
+  assert.equal(readFileSync(join(checked.work, "docs/agents/kitchen.md"), "utf8"), old);
+  const skipped = f.repo("skipped", { "scripts/agents/kit.json": settingsOf({ init: { skip: ["docs/agents/kitchen.md"] } }), "docs/agents/kitchen.md": old });
+  const run = f.init(skipped.work);
+  assert.ok(!written(run).includes("docs/agents/kitchen.md"), run.stdout + run.stderr);
+  assert.equal(readFileSync(join(skipped.work, "docs/agents/kitchen.md"), "utf8"), old);
+});
+
 test("a fresh npm repo gets a full setup that passes doctor, is listed in projects.json, and a rerun changes nothing", (t) => {
   const f = fixture(t);
   const { main, work } = f.repo("site", { "package.json": JSON.stringify({ scripts: { check: "tsc", test: "node --test", lint: "eslint ." } }) });
@@ -113,7 +140,7 @@ test("a fresh npm repo gets a full setup that passes doctor, is listed in projec
   assert.match(extras, /Landing branch `dev`, release branch `main`/);
   // The pointer sends a wanted kit change to the one board that builds kit changes.
   assert.match(readFileSync(join(work, "docs/agents/kitchen.md"), "utf8"),
-    /^A change to the shared kit is a ticket on the kitchen-everywhere board\s+\(`docs\/wayfinder\/kitchen-everywhere\/build\/` in native-site-editor, on `dev`\),\s+built only by that\s+board's orchestrator: write it there, or ask the orchestrator to, and go on with this project's work\.$/m);
+    /^A change to the shared kit is a card on the Orbit board, built in the Agent Kit repo: a lead\s+writes it \(a builder asks its lead to\) and goes on with this project's work\.$/m);
   assert.match(readFileSync(join(work, "AGENTS.md"), "utf8"), /`scripts\/agents\/kit rulebook`[\s\S]*`scripts\/agents\/kit --help`/);
   assert.deepEqual(f.projects(), { site: { root: main } });
   // The kit's hook set is this repo's own, so the two cannot drift apart.

@@ -4,12 +4,14 @@ import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSyn
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath } from "../pr-tier.mjs";
+import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
+import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 import { onMacos, pathWithout, pathWithoutBwrap } from "./support/no-bwrap.ts";
@@ -22,7 +24,7 @@ const pr = resolve("kit.d/pr");
 const kit = resolve("kit");
 const cleanReview = "REVIEW_STATUS: complete\nDefects:\n- Spec: none.\n- Standards: none.\nValidation gaps: none.\nOptional nits: none.\n";
 // A kit specs call also says whether the machine's full-run lock (full) and quiet lock (quiet) were held during it.
-interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; full?: boolean; quiet?: boolean; holder?: string }
+interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; token?: boolean; full?: boolean; quiet?: boolean; holder?: string }
 // Claude's review, not the second look that kit pr runs after it.
 const claudeReview = (call: Call) => call.tool === "fake-kit" && call.args[0] === "review" && !call.args.includes("--second-look");
 const fake = `#!/usr/bin/env node
@@ -42,7 +44,7 @@ const failPending = tool === "gh" && env.FAKE_FAIL_PENDING && bodyPath && readFi
 const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536;
 // repo: the GH_REPO a call was told, when it was told one.
 appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
-  ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}),
+  ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
 const action = tool === "npm" ? (args[0] === "test" ? "unit" : args[1]) : scripts[tool] || (tool === "fake-kit" ? args[0] : args.slice(0, 2).join("-"));
@@ -182,7 +184,7 @@ const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n")
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
 const git = (...argv) => execFileSync("git", argv, { encoding: "utf8" }).trim();
 const refs = () => git("rev-parse", "HEAD") + "\\n" + git("merge-base", "origin/" + (env.FAKE_BASE || "dev"), "HEAD") + "\\n";
-const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : [])];
+const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : []), ...(flags.ghEnv?.GH_TOKEN ? ["--with-gh-token"] : [])];
 // FAKE_FAIL=review: the look fails with 35 lines on stderr (and FAKE_FAIL_TEXT last).
 const failed = io => {
   for (let i = 1; i <= 35; i++) io.err("failure line " + i + "\\n");
@@ -367,7 +369,7 @@ process.exit(result.status ?? 1);
 `); chmodSync(join(bin, "git"), 0o755);
 }
 
-test("help and argument errors, including the kit front door", t => {
+if (mine()) test("help and argument errors, including the kit front door", t => {
   const f = fixture(t);
   for (const arg of ["--help", "-h"]) {
     const result = f.run([arg]); assert.equal(result.status, 0); assert.match(result.stdout, /Usage: kit pr/); assert.match(result.stdout, /--waive/); assert.match(result.stdout, /--sync-main/); assert.doesNotMatch(result.stdout, /RESULT:/);
@@ -379,7 +381,7 @@ test("help and argument errors, including the kit front door", t => {
   assert.deepEqual(f.calls(), []);
 });
 
-test("guards refuse dirty trees, protected branches, detached HEAD and invalid releases before child calls", t => {
+if (mine()) test("guards refuse dirty trees, protected branches, detached HEAD and invalid releases before child calls", t => {
   const f = fixture(t);
   writeFileSync(join(f.root, "untracked"), "dirty");
   let result = f.run(); assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail guards: uncommitted changes/);
@@ -395,14 +397,14 @@ test("guards refuse dirty trees, protected branches, detached HEAD and invalid r
   assert.deepEqual(f.calls(), []);
 });
 
-test("a failed review, run in kit pr's process, keeps its lines and RESULT line in review.log and prints only the log tail", t => {
+if (mine()) test("a failed review, run in kit pr's process, keeps its lines and RESULT line in review.log and prints only the log tail", t => {
   const f = fixture(t), result = f.run([], { FAKE_FAIL: "review" });
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail review: /);
   assert.doesNotMatch(result.stderr, /failure line 1\n/); assert.match(result.stderr, /failure line 35/);
   assert.match(readFileSync(join(f.logDir(), "review.log"), "utf8"), /failure line 1\n[\s\S]*failure line 35\n[\s\S]*RESULT: fail child failure\n$/);
 });
 
-test("deps failure stops before fetch, prints only log tail and one final result", t => {
+if (mine()) test("deps failure stops before fetch, prints only log tail and one final result", t => {
   const f = fixture(t), result = f.run([], { FAKE_FAIL: "deps" });
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail deps:/);
   assert.doesNotMatch(result.stderr, /failure line 1\n/); assert.match(result.stderr, /failure line 35/);
@@ -410,7 +412,7 @@ test("deps failure stops before fetch, prints only log tail and one final result
   assert.deepEqual(f.calls().map(call => call.args), [["deps", "check"]]);
 });
 
-test("rebase conflicts list files, abort and restore a clean branch", t => {
+if (mine()) test("rebase conflicts list files, abort and restore a clean branch", t => {
   const f = fixture(t); f.commit("feature conflict", "file.txt", "feature\n");
   const head = f.git("rev-parse", "HEAD"), peer = f.peer();
   writeFileSync(join(peer, "file.txt"), "upstream\n");
@@ -420,7 +422,7 @@ test("rebase conflicts list files, abort and restore a clean branch", t => {
   assert.equal(existsSync(join(f.root, ".git/rebase-merge")), false); assert.equal(existsSync(join(f.root, ".git/rebase-apply")), false);
 });
 
-test("dry-run builds the body, shows next commands and neither pushes nor calls gh", t => {
+if (mine()) test("dry-run builds the body, shows next commands and neither pushes nor calls gh", t => {
   const f = fixture(t), refs = f.gitAt(f.origin, "show-ref"), result = f.run(["--dry-run", "--ticket", "ticket.md"], {}, true);
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> dev/);
   for (const text of ["branch: feature/kit-pr", "base: dev", `HEAD: ${f.head}`, "title: Ticket title", "body:", "'push'", "'create'", "'review'", "gh pr merge"])
@@ -429,7 +431,7 @@ test("dry-run builds the body, shows next commands and neither pushes nor calls 
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket: Ticket title \(ticket.md\)/);
 });
 
-test("checks come from the settings file: every extra runs in order, a missing one is skipped with a line", t => {
+if (mine()) test("checks come from the settings file: every extra runs in order, a missing one is skipped with a line", t => {
   const f = fixture(t, { "scripts/agents/x.mjs": "x\n" }, { checks: { check: "npm run check", test: "npm test", extra: ["npm run extra-a", "npm run extra-b"] } });
   const result = f.run(["--dry-run", "--full"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -439,7 +441,7 @@ test("checks come from the settings file: every extra runs in order, a missing o
   assert.match(result.stdout, /^kit-clean: ok\nkit-clean: ok$/m);
 });
 
-test("checks.extra holds kit-plumbing checks: a diff outside kit files never runs them", t => {
+if (mine()) test("checks.extra holds kit-plumbing checks: a diff outside kit files never runs them", t => {
   const f = fixture(t, { "src/x.ts": "x\n" }, { checks: { check: "npm run check", test: "npm test", lint: "npm run lint", extra: ["npm run extra-a"] } });
   const result = f.run(["--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -447,7 +449,7 @@ test("checks.extra holds kit-plumbing checks: a diff outside kit files never run
   assert.doesNotMatch(result.stdout, /kit-clean/);
 });
 
-test("a project without checks.css skips the colour step with its line", t => {
+if (mine()) test("a project without checks.css skips the colour step with its line", t => {
   const f = fixture(t, { "worker/a.css": "a { color: red; }\n" }, { checks: { check: "npm run check", test: "npm test", lint: "npm run lint" } });
   const result = f.run(["--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -457,14 +459,14 @@ test("a project without checks.css skips the colour step with its line", t => {
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- colours: skipped \(no checks\.css in scripts\/agents\/kit\.json\)$/m);
 });
 
-test("with a PR workflow but no checks or specs command set, the body says CI still runs its workflows", t => {
+if (mine()) test("with a PR workflow but no checks or specs command set, the body says CI still runs its workflows", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" }, {}, { settings: { project: "kit-bare", branches: { land: "dev" }, paths: { docs: ["^docs/"] } } });
   const result = f.run(["--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- skipped for the docs tier \(CI still runs its workflows\): kit review$/m);
 });
 
-test("a project's own checks.css command runs in the css tier instead of check-colours.mjs", t => {
+if (mine()) test("a project's own checks.css command runs in the css tier instead of check-colours.mjs", t => {
   const f = fixture(t, { "worker/a.css": "a { color: red; }\n" }, { checks: { css: "node tools/colours.mjs" } });
   // The checker reaches the base, so the PR's diff stays css-only; it records its call like the other fakes.
   const peer = f.peer();
@@ -479,7 +481,7 @@ test("a project's own checks.css command runs in the css tier instead of check-c
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- node tools\/colours\.mjs: ok$/m);
 });
 
-test("docs guards need paths.unitTests: without it the docs tier skips its unit step with a line", t => {
+if (mine()) test("docs guards need paths.unitTests: without it the docs tier skips its unit step with a line", t => {
   const settings = { project: "kit-guards", branches: { land: "dev" }, paths: { docs: ["^docs/"] }, unit: { docsGuards: ["tests/code-map.test.ts"] } };
   const f = fixture(t, { "docs/guide.md": "# Guide\n" }, {}, { settings });
   const result = f.run(["--dry-run"]);
@@ -492,7 +494,7 @@ test("docs guards need paths.unitTests: without it the docs tier skips its unit 
 const elsewhere = { project: "kit-other", branches: { land: "dev" }, checks: { check: "npm run check", test: "npm test", extra: "npm run extra-a" },
   paths: { tests: ["^spec/"], kit: ["^tools/kit/"], unitTests: ["^spec/[^/]+\\.test\\.js$"] } };
 
-test("paths.kit drives the clean guard, and a string checks.extra runs as one command", t => {
+if (mine()) test("paths.kit drives the clean guard, and a string checks.extra runs as one command", t => {
   assert.equal(classify(parseChanges("M\tscripts/agents/x.mjs\nM\ttests/kit-a.test.ts\n"), { settings: elsewhere }).cleanGuard, undefined);
   assert.equal(classify(parseChanges("M\ttools/kit/x.mjs\n"), { settings: elsewhere }).cleanGuard, true);
   const f = fixture(t, { "tools/kit/x.mjs": "x\n" }, {}, { settings: elsewhere });
@@ -502,7 +504,7 @@ test("paths.kit drives the clean guard, and a string checks.extra runs as one co
   assert.match(result.stdout, /^kit-clean: ok$/m);
 });
 
-test("paths.unitTests picks the focused unit files from their own folder", t => {
+if (mine()) test("paths.unitTests picks the focused unit files from their own folder", t => {
   const f = fixture(t, { "spec/a.test.js": "// changed\n", "spec/fakes/thing.js": "export {};\n" }, {}, { settings: elsewhere });
   // The base gains a unit test naming the changed helper; tests/b.test.ts names it too but is no unit test here.
   const peer = f.peer();
@@ -515,7 +517,7 @@ test("paths.unitTests picks the focused unit files from their own folder", t => 
   assert.deepEqual(f.calls().filter(call => call.tool === "unit.sh").map(call => call.args), [["spec/a.test.js", "spec/b.test.js"]]);
 });
 
-test("without paths.unitTests or paths.kit their steps are skipped with a line, and a bad checks.extra fails", t => {
+if (mine()) test("without paths.unitTests or paths.kit their steps are skipped with a line, and a bad checks.extra fails", t => {
   const { kit: _kit, unitTests: _unit, ...paths } = elsewhere.paths;
   const settings = { ...elsewhere, paths };
   const f = fixture(t, { "spec/a.test.js": "// changed\n" }, {}, { settings });
@@ -541,7 +543,7 @@ test("without paths.unitTests or paths.kit their steps are skipped with a line, 
 const playground = { project: "techies-playground", branches: { land: "main", release: "main", ci: "main" }, checks: { test: "npm test" },
   unit: { run: "node --test", files: ["src/**/*.test.js"] } };
 
-test("a project with only checks.test: pr --dry-run runs only npm test and skips the rest with a line each", t => {
+if (mine()) test("a project with only checks.test: pr --dry-run runs only npm test and skips the rest with a line each", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: false });
   const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -553,7 +555,7 @@ test("a project with only checks.test: pr --dry-run runs only npm test and skips
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
-test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
+if (mine()) test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
   // Made-up skill text in a fake skill folder, named by KIT_SKILL_DIRS; the change holds none of it.
   const home = mkdtempSync(join(tmpdir(), "kit-pr-skills-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -566,7 +568,7 @@ test("with local skill folders and a clean change, the PR body says how many lin
     /\n- skill guard: ok — line check: \d+ lines against 1 skill lines from 1 skill files\n/);
 });
 
-test("a project's own skill in skillGuard.allow passes, and the PR body names it beside the line check", t => {
+if (mine()) test("a project's own skill in skillGuard.allow passes, and the PR body names it beside the line check", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n", ".claude/skills/heron/SKILL.md": "x\n" }, {},
     { settings: { ...playground, skillGuard: { allow: [".claude/skills/heron"] } }, workflows: false });
   const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
@@ -575,7 +577,7 @@ test("a project's own skill in skillGuard.allow passes, and the PR body names it
     "\n- skill guard: ok — line check: skipped (no local skill folders); allowed own skills: .claude/skills/heron (skillGuard.allow; lines still checked)\n"));
 });
 
-test("kit pr stops on a skillGuard.allow entry that is not one skill folder, before any check", t => {
+if (mine()) test("kit pr stops on a skillGuard.allow entry that is not one skill folder, before any check", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n", ".claude/skills/heron/SKILL.md": "x\n" }, {},
     { settings: { ...playground, skillGuard: { allow: [".claude/skills"] } }, workflows: false });
   const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
@@ -584,7 +586,7 @@ test("kit pr stops on a skillGuard.allow entry that is not one skill folder, bef
   assert.deepEqual(f.calls(), []);
 });
 
-test("kit pr stops before any check when the branch tracks a skill file, naming the path and never the text", t => {
+if (mine()) test("kit pr stops before any check when the branch tracks a skill file, naming the path and never the text", t => {
   // Made-up skill text in a fake skill folder, named by KIT_SKILL_DIRS.
   const home = mkdtempSync(join(tmpdir(), "kit-pr-skills-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -605,7 +607,7 @@ test("kit pr stops before any check when the branch tracks a skill file, naming 
   }
 });
 
-test("kit pr stops before any check on a repeat review finding, naming its line and the fix", t => {
+if (mine()) test("kit pr stops before any check on a repeat review finding, naming its line and the fix", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\nsave().catch(() => {});\n" }, {}, { settings: playground, workflows: false }); // a made-up repeat finding
   const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -614,7 +616,7 @@ test("kit pr stops before any check on a repeat review finding, naming its line 
   assert.ok(!result.stdout.split("\n").includes("repeats: ok"), result.stdout);
 });
 
-test("--base main is an ordinary PR when main is both land and release, and still needs --release when land is dev", t => {
+if (mine()) test("--base main is an ordinary PR when main is both land and release, and still needs --release when land is dev", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: false });
   const same = f.run(["--dry-run", "--base", "main"], { FAKE_BASE: "main" }, true);
   assert.equal(same.status, 0, same.stdout + same.stderr);
@@ -625,7 +627,7 @@ test("--base main is an ordinary PR when main is both land and release, and stil
   assert.match(refused.stdout, /RESULT: fail guards: --base main requires --release/);
 });
 
-test("a direct project (branches.direct, land and release both main) lands ordinary PRs on main and has no release step", t => {
+if (mine()) test("a direct project (branches.direct, land and release both main) lands ordinary PRs on main and has no release step", t => {
   const direct = { ...playground, branches: { land: "main", release: "main", ci: "main", direct: true } };
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: direct, workflows: false });
   for (const args of [["--dry-run"], ["--dry-run", "--base", "main"]]) {
@@ -649,7 +651,7 @@ test("a direct project (branches.direct, land and release both main) lands ordin
   assert.match(refused.stdout, /RESULT: fail guards: direct landing needs the same branch as "land" and "release"/);
 });
 
-test("a direct project's full kit pr runs the review, lands the PR on main and needs no release step", t => {
+if (mine()) test("a direct project's full kit pr runs the review, lands the PR on main and needs no release step", t => {
   const direct = { ...playground, branches: { land: "main", release: "main", ci: "main", direct: true } };
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: direct, workflows: false });
   const run = f.run([], { FAKE_BASE: "main" }, true);
@@ -659,7 +661,7 @@ test("a direct project's full kit pr runs the review, lands the PR on main and n
   assert.ok(f.calls().some(call => call.tool === "gh" && call.args.includes("--base") && call.args.includes("main")), JSON.stringify(f.calls().map(call => call.tool)));
 });
 
-test("with the playground settings and a CI workflow, pr still waits for CI and records ci: pass", t => {
+if (mine()) test("with the playground settings and a CI workflow, pr still waits for CI and records ci: pass", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   const result = f.run([], { FAKE_BASE: "main" }, true);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -668,7 +670,7 @@ test("with the playground settings and a CI workflow, pr still waits for CI and 
   assert.equal(JSON.parse(readFileSync(join(f.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8")).landed.ci, "pass");
 });
 
-test("a workflow the base gains during a behind retry is waited for after the rebase", t => {
+if (mine()) test("a workflow the base gains during a behind retry is waited for after the rebase", t => {
   const f = fixture(t, undefined, {}, { workflows: false }), peer = f.peer();
   const script = join(f.dir, "add-ci.sh");
   writeFileSync(script, `#!/bin/sh\nset -e\ncd '${peer}'\nmkdir -p .github/workflows\necho 'on: pull_request' > .github/workflows/ci.yml\ngit add .\ngit commit -qm 'Add CI'\ngit push -q origin dev\n`, { mode: 0o755 });
@@ -679,7 +681,7 @@ test("a workflow the base gains during a behind retry is waited for after the re
   assert.ok(f.calls().some(call => call.tool === "fake-kit" && call.args.join(" ") === "wait ci --pr 73 --timeout 60m"));
 });
 
-test("only a workflow that runs for a PR branch is CI to wait for; deploy-only, scheduled and main-only ones land after review", t => {
+if (mine()) test("only a workflow that runs for a PR branch is CI to wait for; deploy-only, scheduled and main-only ones land after review", t => {
   for (const [workflow, waits] of [
     ["name: Deploy\non:\n  push:\n    branches: [main] # deploy only\n  workflow_dispatch:\njobs: {}\n", false],
     ["on:\n  schedule:\n    - cron: '0 3 * * 1'\njobs:\n  sync:\n    if: github.event_name == 'pull_request'\n", false],
@@ -718,13 +720,13 @@ test("only a workflow that runs for a PR branch is CI to wait for; deploy-only, 
   }
 });
 
-test("with no CI workflow the PR body does not claim CI runs the skipped checks", t => {
+if (mine()) test("with no CI workflow the PR body does not claim CI runs the skipped checks", t => {
   const f = fixture(t, { "docs/note.md": "note\n" }, {}, { workflows: false });
   assert.equal(f.run(["--dry-run"]).status, 0);
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- skipped for the docs tier \(no CI workflow runs them\): /m);
 });
 
-test("a repo with no remote gets no GitHub repo from pr before any check runs", t => {
+if (mine()) test("a repo with no remote gets no GitHub repo from pr before any check runs", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: false });
   f.git("remote", "remove", "origin");
   const result = f.run(["--dry-run"], {}, true);
@@ -733,7 +735,7 @@ test("a repo with no remote gets no GitHub repo from pr before any check runs", 
   assert.deepEqual(f.calls(), []);
 });
 
-test("a site made from the starter opens its PR in origin's repo: every gh call is told origin's, never upstream's", t => {
+if (mine()) test("a site made from the starter opens its PR in origin's repo: every gh call is told origin's, never upstream's", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   // origin names the site's GitHub repo (insteadOf takes git to the local one); upstream is the starter it was made from,
   // which gh, left to itself, would pick.
@@ -756,7 +758,7 @@ test("a site made from the starter opens its PR in origin's repo: every gh call 
   assert.deepEqual(children.filter(call => call.repo !== "acme/starter" || call.host), []);
 });
 
-test("the dry-run plan names origin's repo, with its host, never upstream's", t => {
+if (mine()) test("the dry-run plan names origin's repo, with its host, never upstream's", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   f.git("config", `url.${f.origin}.insteadOf`, "https://github.com/acme/site.git");
   f.git("remote", "set-url", "origin", "https://github.com/acme/site.git");
@@ -772,7 +774,7 @@ test("the dry-run plan names origin's repo, with its host, never upstream's", t 
   assert.match(enterprise.stdout, /^gh pr merge N --rebase --delete-branch --repo git\.example\.com\/acme\/site /m);
 });
 
-test("an enterprise origin keeps its host on every gh call, the merge's --repo too", t => {
+if (mine()) test("an enterprise origin keeps its host on every gh call, the merge's --repo too", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   f.git("config", `url.${f.origin}.insteadOf`, "git@git.example.com:acme/site.git");
   f.git("remote", "set-url", "origin", "git@git.example.com:acme/site.git");
@@ -789,7 +791,7 @@ test("an enterprise origin keeps its host on every gh call, the merge's --repo t
   assert.equal(merge[merge.indexOf("--repo") + 1], "git.example.com/test/repo");
 });
 
-test("a folder origin with no GH_REPO stops kit pr before any gh call, as gh would pick the upstream itself", t => {
+if (mine()) test("a folder origin with no GH_REPO stops kit pr before any gh call, as gh would pick the upstream itself", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   f.git("remote", "add", "upstream", "https://github.com/acme/starter.git");
   const result = f.run([], { GH_REPO: "" }, true);
@@ -802,7 +804,7 @@ test("a folder origin with no GH_REPO stops kit pr before any gh call, as gh wou
   assert.match(plan.stdout, /^note: origin is not a GitHub repo and GH_REPO is unset, so a real run stops before opening a PR$/m);
 });
 
-test("a GitLab origin stops kit pr before any gh call: no GitHub repo gh knows", t => {
+if (mine()) test("a GitLab origin stops kit pr before any gh call: no GitHub repo gh knows", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   writeFileSync(join(f.bin, "ssh"), '#!/bin/bash\necho "hostname $3"\n'); chmodSync(join(f.bin, "ssh"), 0o755);
   f.git("config", `url.${f.origin}.insteadOf`, "git@gitlab.com:acme/site.git");
@@ -814,7 +816,7 @@ test("a GitLab origin stops kit pr before any gh call: no GitHub repo gh knows",
   assert.deepEqual(f.calls(), []);
 });
 
-test("a token in origin's url never shows: kit pr's messages, logs, records and gh calls show the host only", t => {
+if (mine()) test("a token in origin's url never shows: kit pr's messages, logs, records and gh calls show the host only", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   const token = "ke63-fake-token-0000";
   // Every file kit pr writes (its logs, the PR body, the scoreboard) and every call the fakes saw.
@@ -847,7 +849,7 @@ test("a token in origin's url never shows: kit pr's messages, logs, records and 
   assert.deepEqual(leaks(landed), []);
 });
 
-test("a token split across a child's output chunks, on a last line with no newline, is still hidden in the log and its tail", t => {
+if (mine()) test("a token split across a child's output chunks, on a last line with no newline, is still hidden in the log and its tail", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   const real = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   writeFileSync(join(f.bin, "git"), `#!/bin/bash\nif [[ $1 == fetch ]]; then printf 'fatal: https://ke63:ke63-fake' >&2; sleep 0.2\n` +
@@ -862,7 +864,7 @@ test("a token split across a child's output chunks, on a last line with no newli
   assert.equal(`${result.stdout}${result.stderr}`.includes("ke63-fake"), false, result.stdout + result.stderr);
 });
 
-test("a failing rebase or gh pr merge that names a tokened url fails with the host only, in RESULT, log tail and logs", t => {
+if (mine()) test("a failing rebase or gh pr merge that names a tokened url fails with the host only, in RESULT, log tail and logs", t => {
   const token = "ke63-fake-token-0000", url = `https://x-access-token:${token}@github.com/acme/site.git`;
   const logs = (f: ReturnType<typeof fixture>) => readdirSync(f.logDir()).map(name => readFileSync(join(f.logDir(), name), "utf8")).join("");
   const merge = fixture(t), merged = merge.run([], { FAKE_FAIL: "pr-merge", FAKE_FAIL_TEXT: `fatal: ${url}` });
@@ -880,7 +882,7 @@ test("a failing rebase or gh pr merge that names a tokened url fails with the ho
   assert.equal([rebased.stdout, rebased.stderr, logs(rebase)].some(text => text.includes(token)), false);
 });
 
-test("with a folder origin, a GH_REPO already set is what gh is told, and the merge keeps its host", t => {
+if (mine()) test("with a folder origin, a GH_REPO already set is what gh is told, and the merge keeps its host", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground });
   const result = f.run([], { FAKE_BASE: "main", GH_REPO: "git.example.com/acme/site" }, true);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -891,7 +893,7 @@ test("with a folder origin, a GH_REPO already set is what gh is told, and the me
   assert.equal(merge[merge.indexOf("--repo") + 1], "git.example.com/test/repo");
 });
 
-test("a land branch that gained commits after the branch started lands without a flag, and no workflows means no CI wait", t => {
+if (mine()) test("a land branch that gained commits after the branch started lands without a flag, and no workflows means no CI wait", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: false });
   // An editor save lands straight on main meanwhile (ticket 05 point 3).
   const peer = f.peer();
@@ -909,7 +911,7 @@ test("a land branch that gained commits after the branch started lands without a
   assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.git("rev-parse", "HEAD"));
 });
 
-test("PR body includes ordered commits, checks, ticket and conditional Claude credit", t => {
+if (mine()) test("PR body includes ordered commits, checks, ticket and conditional Claude credit", t => {
   for (const mode of ["none", "env", "trailer"]) {
     const f = fixture(t);
     if (mode === "trailer") f.commit("Third change\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
@@ -928,7 +930,7 @@ test("PR body includes ordered commits, checks, ticket and conditional Claude cr
   }
 });
 
-test("a PR body whose Summary would pass GitHub's limit keeps the subjects that fit and says how many more there are (TOOLS-495)", t => {
+if (mine()) test("a PR body whose Summary would pass GitHub's limit keeps the subjects that fit and says how many more there are (TOOLS-495)", t => {
   // GitHub refuses a body over 65,536 characters ("Body is too long"); the Site Editor release of 1,658 commits wrote 121,013.
   // A new PR (gh pr create --body-file) and an open one (the PATCH of its body) alike.
   for (const existing of ["", "1"]) {
@@ -950,7 +952,7 @@ test("a PR body whose Summary would pass GitHub's limit keeps the subjects that 
   }
 });
 
-test("a release of thousands of commits opens its PR and updates an open one, with the ticket line and Tests kept whole (TOOLS-497)", t => {
+if (mine()) test("a release of thousands of commits opens its PR and updates an open one, with the ticket line and Tests kept whole (TOOLS-497)", t => {
   // The Site Editor's release of 1,658 commits failed at "gh pr create": "Body is too long (maximum is 65536 characters)".
   // The fake gh refuses such a body as GitHub does, so this run fails wherever the body is not cut.
   const count = 2000;
@@ -981,7 +983,7 @@ test("a release of thousands of commits opens its PR and updates an open one, wi
   }
 });
 
-test("the fake gh refuses a body over 65,536 characters on a new PR and on a PATCH, as GitHub does (TOOLS-497)", t => {
+if (mine()) test("the fake gh refuses a body over 65,536 characters on a new PR and on a PATCH, as GitHub does (TOOLS-497)", t => {
   const f = fixture(t), file = join(f.dir, "body.md");
   for (const [length, refused] of [[65537, true], [65536, false]] as const) {
     writeFileSync(file, "x".repeat(length));
@@ -994,7 +996,7 @@ test("the fake gh refuses a body over 65,536 characters on a new PR and on a PAT
   }
 });
 
-test("a cut PR body names the current head's range after a behind retry moves the head (TOOLS-412 release review)", t => {
+if (mine()) test("a cut PR body names the current head's range after a behind retry moves the head (TOOLS-412 release review)", t => {
   const f = fixture(t), peer = f.peer(), long = (n: number) => `Change ${n} ${"x".repeat(990)}`;
   for (let n = 1; n <= 70; n++) f.git("commit", "--allow-empty", "-m", long(n));
   const before = f.git("rev-parse", "HEAD");
@@ -1012,7 +1014,7 @@ test("a cut PR body names the current head's range after a behind retry moves th
   assert.ok(last.includes(`(git log --oneline ${base.slice(0, 12)}..${head.slice(0, 12)})`), last.split("\n").find(line => line.includes("more commit")));
 });
 
-test("fitBody leaves a body that fits alone, cuts only the Summary list, and cuts it again when later text grows the body (TOOLS-495)", () => {
+if (mine()) test("fitBody leaves a body that fits alone, cuts only the Summary list, and cuts it again when later text grows the body (TOOLS-495)", () => {
   const range = "aaaaaaaaaaaa..bbbbbbbbbbbb";
   const make = (count: number, tail = "") => `Ticket: T (KEY)\n\n## Summary\n\n${Array.from({ length: count }, (_, i) => `- Subject ${i + 1} ${"é".repeat(40)}`).join("\n")}\n\n## Tests\n\n- npm test: ok\n${tail}`;
   const small = make(3);
@@ -1049,7 +1051,7 @@ test("fitBody leaves a body that fits alone, cuts only the Summary list, and cut
   assert.equal(bodyCap, 60000);
 });
 
-test("explicit title wins; latest subject is the fallback; existing PR body is updated", t => {
+if (mine()) test("explicit title wins; latest subject is the fallback; existing PR body is updated", t => {
   for (const explicit of [false, true]) {
     const f = fixture(t), result = f.run(["--no-merge", ...(explicit ? ["--title", "Chosen title", "--ticket", "ticket.md"] : [])]);
     assert.equal(result.status, 0, result.stderr);
@@ -1064,7 +1066,7 @@ test("explicit title wins; latest subject is the fallback; existing PR body is u
   assert.match(f.body(), /## Summary/);
 });
 
-test("a release with --no-merge opens but never waits or merges", t => {
+if (mine()) test("a release with --no-merge opens but never waits or merges", t => {
   const f = fixture(t), result = f.run(["--base", "main", "--release", "--no-merge"]);
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok opened #73/);
   assert.equal(f.ghCalls("merge").length, 0); assert.equal(f.calls().some(call => call.args[0] === "wait"), false);
@@ -1082,7 +1084,7 @@ const resultLine = (stdout: string) => stdout.trimEnd().split("\n").at(-1)!.repl
 // No stop sends its reader back to the command that just stopped (the sync's cherry-pick advice is the one rerun, and it is tested).
 const noRerun = (stdout: string) => assert.doesNotMatch(resultLine(stdout), /run this again|run kit pr --sync-main again|run kit pr again/);
 
-test("a release skips the repeat guard: what it carries passed on its way into dev, some of it from before the guard", t => {
+if (mine()) test("a release skips the repeat guard: what it carries passed on its way into dev, some of it from before the guard", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Landed before the guard", "old.ts", "save().catch(() => {});\n"); f.git("push", "-q", "origin", "dev"); // a made-up repeat finding
   f.git("checkout", "-q", "-b", "release/cut");
@@ -1093,7 +1095,7 @@ test("a release skips the repeat guard: what it carries passed on its way into d
 });
 
 // TOOLS-325: a release once landed on main as copied commits (a rebase merge), so dev and main split and the next release conflicted.
-test("a release lands into main by itself once CI passes, as a real merge commit that keeps main inside dev's history", t => {
+if (mine()) test("a release lands into main by itself once CI passes, as a real merge commit that keeps main inside dev's history", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -1114,7 +1116,7 @@ test("a release lands into main by itself once CI passes, as a real merge commit
   assert.match(result.stdout, new RegExp(`RESULT: ok merged #73 ${landed.slice(0, 7)}$`, "m"));
 });
 
-test("a release cut whose main holds copies of dev's commits keeps dev's files instead of a conflict", t => {
+if (mine()) test("a release cut whose main holds copies of dev's commits keeps dev's files instead of a conflict", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // An earlier release landed on main as a copy of dev's commit (a rebase merge), so main and dev split.
   f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
@@ -1134,7 +1136,7 @@ test("a release cut whose main holds copies of dev's commits keeps dev's files i
   assert.equal(f.git("log", "-1", "--format=%s"), "Merge origin/main into the release cut");
 });
 
-test("a release cut stops when main holds changes dev's files lack beside commits dev already holds", t => {
+if (mine()) test("a release cut stops when main holds changes dev's files lack beside commits dev already holds", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first);
@@ -1149,7 +1151,7 @@ test("a release cut stops when main holds changes dev's files lack beside commit
   noPr(f);
 });
 
-test("a rollback of a copied release on main stops both the release and the sync, never kept out", t => {
+if (mine()) test("a rollback of a copied release on main stops both the release and the sync, never kept out", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // dev has A and B; main took copies of both (a rebase merge), then rolled B back; dev moves on with C.
   f.git("checkout", "-q", "dev"); const a = f.commit("Change A", "a.txt"), b = f.commit("Change B", "b.txt"); f.git("push", "-q", "origin", "dev");
@@ -1178,7 +1180,7 @@ test("a rollback of a copied release on main stops both the release and the sync
 });
 
 // R10-7: GitHub's squash button makes one commit on main that is no exact copy of any dev commit.
-test("a squashed release on main that dev has since changed stops the release and the sync, and the merge by hand it names lands through kit pr --sync-main", t => {
+if (mine()) test("a squashed release on main that dev has since changed stops the release and the sync, and the merge by hand it names lands through kit pr --sync-main", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // dev has A and B; main took both as one squashed commit; dev then removes what A added.
   f.git("checkout", "-q", "dev"); f.commit("Change A", "x.txt"); const b = f.commit("Change B", "y.txt"); f.git("push", "-q", "origin", "dev");
@@ -1224,7 +1226,7 @@ test("a squashed release on main that dev has since changed stops the release an
   assert.match(f.run(["--sync-main"]).stdout, /RESULT: fail sync: nothing to sync: origin\/dev already holds origin\/main$/m);
 });
 
-test("a squashed release on main whose work dev's files still hold keeps dev's files, in the release and in the sync", t => {
+if (mine()) test("a squashed release on main whose work dev's files still hold keeps dev's files, in the release and in the sync", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Change A", "x.txt"); const b = f.commit("Change B", "y.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "merge", "-q", "--squash", b);
@@ -1244,7 +1246,7 @@ test("a squashed release on main whose work dev's files still hold keeps dev's f
 });
 
 // The same for an exact copy: main took only B, and dev has since rolled B back.
-test("a copy on main of work dev has since rolled back stops the release, never brought back", t => {
+if (mine()) test("a copy on main of work dev has since rolled back stops the release, never brought back", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Change A", "a.txt"); const b = f.commit("Change B", "b.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", b); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1257,7 +1259,7 @@ test("a copy on main of work dev has since rolled back stops the release, never 
 });
 
 // Two hotfixes on main for the same line: the merge holds the last one, so kit does not vouch for the first.
-test("hotfixes on main that change the same lines stop the release with the join by hand", t => {
+if (mine()) test("hotfixes on main that change the same lines stop the release with the join by hand", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main");
   for (const fix of ["one", "two"]) { writeFileSync(join(peer, "hotfix.txt"), `${fix}\n`); f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", `Hotfix ${fix}`); }
@@ -1271,7 +1273,7 @@ test("hotfixes on main that change the same lines stop the release with the join
 });
 
 // R11-2: a hotfix main itself undid leaves nothing to weigh; the same revert of work dev holds still stops (the tests above).
-test("a hotfix on main and its revert there join by themselves, in the release and in the sync", t => {
+if (mine()) test("a hotfix on main and its revert there join by themselves, in the release and in the sync", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "base\nhotfix\n");
   f.gitAt(peer, "commit", "-q", "-am", "Hotfix on main"); f.gitAt(peer, "revert", "--no-edit", "HEAD"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1291,7 +1293,7 @@ test("a hotfix on main and its revert there join by themselves, in the release a
 });
 
 // R12-4: with the pair left out, what is left on main is a copy, so the cut keeps dev's files.
-test("a hotfix and its revert on main beside a copied commit keep dev's files", t => {
+if (mine()) test("a hotfix and its revert on main beside a copied commit keep dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); const a = f.commit("Change A", "a.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", a);
@@ -1306,7 +1308,7 @@ test("a hotfix and its revert on main beside a copied commit keep dev's files", 
 });
 
 // R12-2: only an exact revert pairs up. Here the later commit differs from the hotfix's reverse by its spaces alone.
-test("a later commit on main that undoes a hotfix all but its spaces is no revert of it: the run stops", t => {
+if (mine()) test("a later commit on main that undoes a hotfix all but its spaces is no revert of it: the run stops", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "dev"); writeFileSync(join(peer, "ws.txt"), "a b\n");
   f.gitAt(peer, "add", "ws.txt"); f.gitAt(peer, "commit", "-q", "-m", "Add ws.txt"); f.gitAt(peer, "push", "-q", "origin", "dev");
@@ -1347,7 +1349,7 @@ const rollbackKinds: [string, (f: Fixture) => void, (f: Fixture) => void][] = [
   // The link's target is the file's old content, so only the kind of file changes.
   ["a file turned into a link", f => put(f, "tool.txt", "file.txt"), f => { rmSync(join(f.root, "tool.txt")); symlinkSync("file.txt", join(f.root, "tool.txt")); f.git("add", "tool.txt"); }],
 ];
-test("a rollback on main of a change it copied from dev stops the release and the sync, whatever kind of change it is", async t => {
+if (mine()) test("a rollback on main of a change it copied from dev stops the release and the sync, whatever kind of change it is", async t => {
   for (const [kind, add, change] of rollbackKinds) await t.test(kind, s => {
     const f = fixture(s), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
     // dev makes A, then M; main took copies of both, then rolled M back; dev moves on with C.
@@ -1378,7 +1380,7 @@ test("a rollback on main of a change it copied from dev stops the release and th
 });
 
 // Review 18 (GPT): a submodule set to ignore = all, or diff.ignoreSubmodules, hides its changes from git's diffs.
-test("a submodule's new commit on main that dev lacks is a file change the sync refuses, though git's diffs are set to pass over submodules", t => {
+if (mine()) test("a submodule's new commit on main that dev lacks is a file change the sync refuses, though git's diffs are set to pass over submodules", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // The submodule is released by a merge, then main moves it to another commit.
   f.gitAt(peer, "checkout", "-q", "dev"); pointer(f, "1".repeat(40), peer); f.gitAt(peer, "commit", "-q", "-m", "Add the submodule"); f.gitAt(peer, "push", "-q", "origin", "dev");
@@ -1401,7 +1403,7 @@ test("a submodule's new commit on main that dev lacks is a file change the sync 
 });
 
 // A rollback made inside a merge commit: no commit of main's own shows it, yet main's files are dev's from before B.
-test("a merge on main that rolls a copied commit back itself stops the release and the sync", t => {
+if (mine()) test("a merge on main that rolls a copied commit back itself stops the release and the sync", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); const a = f.commit("Change A", "a.txt"), b = f.commit("Change B", "b.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", a, b);
@@ -1423,7 +1425,7 @@ test("a merge on main that rolls a copied commit back itself stops the release a
 });
 
 // The stricter copy rule still knows a copy: the same changes, copied as they are, whatever kind they are.
-test("exact copies on main of a binary file, CRLF lines, a mode and a link still count as copies: the cut keeps dev's files", t => {
+if (mine()) test("exact copies on main of a binary file, CRLF lines, a mode and a link still count as copies: the cut keeps dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev");
   const copied: string[] = [];
@@ -1448,7 +1450,7 @@ test("exact copies on main of a binary file, CRLF lines, a mode and a link still
 });
 
 // An empty commit rolls nothing back, and a copy that is one exactly still counts: the cut keeps dev's files.
-test("an empty commit on main beside an exact copy keeps dev's files", t => {
+if (mine()) test("an empty commit on main beside an exact copy keeps dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first);
@@ -1463,7 +1465,7 @@ test("an empty commit on main beside an exact copy keeps dev's files", t => {
 
 // Only a mode the commit itself changes is compared: here main's squash of two dev commits (so no exact copy of either)
 // edits file.txt, and dev makes that file executable later.
-test("a squashed edit on main of a file dev later made executable keeps dev's files, in the release and in the sync", t => {
+if (mine()) test("a squashed edit on main of a file dev later made executable keeps dev's files, in the release and in the sync", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Change A", "a.txt"); const edit = f.commit("Edit file.txt", "file.txt", "edited\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "merge", "-q", "--squash", edit);
@@ -1483,7 +1485,7 @@ test("a squashed edit on main of a file dev later made executable keeps dev's fi
 });
 
 // A copy of a mode change that dev still holds is held, so the cut keeps dev's files as for any copy.
-test("a mode change main copied from dev, with nothing rolled back, keeps dev's files", t => {
+if (mine()) test("a mode change main copied from dev, with nothing rolled back, keeps dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); chmodSync(join(f.root, "file.txt"), 0o755); f.git("add", "file.txt"); f.git("commit", "-q", "-m", "Make file.txt run");
   const m = f.git("rev-parse", "HEAD"); f.git("push", "-q", "origin", "dev");
@@ -1498,7 +1500,7 @@ test("a mode change main copied from dev, with nothing rolled back, keeps dev's 
 });
 
 // SL-1 of review 12 (GPT): a queue on dev that squashes or rebases would flatten the join made by hand.
-test("the merge by hand reads no merge queue, and kit pr --sync-main stops before the push when dev's queue would flatten that merge", t => {
+if (mine()) test("the merge by hand reads no merge queue, and kit pr --sync-main stops before the push when dev's queue would flatten that merge", t => {
   for (const queue of [{}, { FAKE_QUEUE: "1", FAKE_QUEUE_METHOD: "SQUASH" }, { FAKE_QUEUE_ERROR: "1" }] as NodeJS.ProcessEnv[]) {
     const f = fixture(t), peer = f.peer();
     f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "hotfix\n");
@@ -1528,7 +1530,7 @@ test("the merge by hand reads no merge queue, and kit pr --sync-main stops befor
 });
 
 // SL-1 for a squash: the squashed commit's work is in dev's files, the rollback beside it is not, and no merge keeps it.
-test("a rollback beside a squashed release on main stops the release and the sync, never kept out", t => {
+if (mine()) test("a rollback beside a squashed release on main stops the release and the sync, never kept out", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Change A", "x.txt"); const b = f.commit("Change B", "y.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "merge", "-q", "--squash", b);
@@ -1561,7 +1563,7 @@ function hotfixed(f: ReturnType<typeof fixture>) {
   return peer;
 }
 
-test("a hotfix on main that dev took inside another commit joins by itself: its change is in dev's files", t => {
+if (mine()) test("a hotfix on main that dev took inside another commit joins by itself: its change is in dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   hotfixed(f);
   // dev's commit carries the fix beside other work, so it is no exact copy of main's commit.
@@ -1580,7 +1582,7 @@ test("a hotfix on main that dev took inside another commit joins by itself: its 
   assert.match(sync.stdout, /^sync: ok \(origin\/main joins dev, no file changes\)$/m);
 });
 
-test("a hotfix on main that dev took with other lines around it stops with the merge by hand, and a merge that keeps dev's lines is refused", t => {
+if (mine()) test("a hotfix on main that dev took with other lines around it stops with the merge by hand, and a merge that keeps dev's lines is refused", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = hotfixed(f);
   // dev changed the line above before taking the fix, so main's commit no longer applies to dev's files either way.
   f.commit("Dev moves on", "hot.txt", lines({ 5: "dev" })); f.commit("Take the hotfix", "hot.txt", lines({ 5: "dev", 6: "fixed" })); f.git("push", "-q", "origin", "dev");
@@ -1605,7 +1607,7 @@ test("a hotfix on main that dev took with other lines around it stops with the m
 });
 
 // R9-5: the cut-off "since the last join" from the side that keeps dev's files.
-test("a copy main took after an earlier join keeps dev's files at the copied commit", t => {
+if (mine()) test("a copy main took after an earlier join keeps dev's files at the copied commit", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev");
   const b = f.commit("Change B", "file.txt", "b one\n"); f.git("push", "-q", "origin", "dev");
@@ -1627,7 +1629,7 @@ function release(f: ReturnType<typeof fixture>) {
   return peer;
 }
 
-test("a rollback made on main reaches the release cut, and a sync refuses it, never kept out as dev's files", t => {
+if (mine()) test("a rollback made on main reaches the release cut, and a sync refuses it, never kept out as dev's files", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // A change is released by a merge, then rolled back on main (git revert -m 1), so main's files are dev's files from before it.
   f.gitAt(peer, "checkout", "-q", "dev"); writeFileSync(join(peer, "risky.txt"), "risky\n");
@@ -1652,7 +1654,7 @@ test("a rollback made on main reaches the release cut, and a sync refuses it, ne
   assert.equal(resultLine(made.stdout), `RESULT: fail sync: the merge <sha> leaves out changes of main's that dev does not hold (<sha> Revert "Release"), so kit cannot prove it drops nothing: keep each of them in the merge (git commit --amend once its files hold them), or land them on dev first with an ordinary kit pr and make the merge again, then run kit pr --sync-main again`);
 });
 
-test("kit pr --sync-main lands a merge of main into dev that changes nothing, as a real merge commit", t => {
+if (mine()) test("kit pr --sync-main lands a merge of main into dev that changes nothing, as a real merge commit", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1676,7 +1678,7 @@ test("kit pr --sync-main lands a merge of main into dev that changes nothing, as
   assert.match(result.stdout, /RESULT: ok merged #73 [a-f0-9]{7}$/m);
 });
 
-test("a kit pr --sync-main PR says it joins main into dev and changes no file, and lists no joined commit subject (TOOLS-380)", t => {
+if (mine()) test("a kit pr --sync-main PR says it joins main into dev and changes no file, and lists no joined commit subject (TOOLS-380)", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1692,7 +1694,7 @@ test("a kit pr --sync-main PR says it joins main into dev and changes no file, a
   assert.match(body, /## Tests/);
 });
 
-test("a kit pr --sync-main PR counts several joined commits in the plural (TOOLS-380)", t => {
+if (mine()) test("a kit pr --sync-main PR counts several joined commits in the plural (TOOLS-380)", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); const one = f.commit("Dev edit", "file.txt", "dev one\n"); const two = f.commit("Dev edit two", "file.txt", "dev two\n");
   f.git("push", "-q", "origin", "dev");
@@ -1706,7 +1708,7 @@ test("a kit pr --sync-main PR counts several joined commits in the plural (TOOLS
   assert.doesNotMatch(f.body(), /^- Dev edit/m);
 });
 
-test("kit pr --sync-main refuses a sync that would change dev, and leaves the branch at origin/dev", t => {
+if (mine()) test("kit pr --sync-main refuses a sync that would change dev, and leaves the branch at origin/dev", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1727,7 +1729,7 @@ test("kit pr --sync-main refuses a sync that would change dev, and leaves the br
 });
 
 // R11-5: nothing to cherry-pick when the change sits in a merge commit on main, so the sync names the join by hand.
-test("kit pr --sync-main names the merge by hand when a merge on main changes files itself, and weighs that merge's own change", t => {
+if (mine()) test("kit pr --sync-main names the merge by hand when a merge on main changes files itself, and weighs that merge's own change", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "merge", "-q", "--no-ff", "--no-commit", "origin/dev");
@@ -1752,7 +1754,7 @@ test("kit pr --sync-main names the merge by hand when a merge on main changes fi
 });
 
 // R9-3: a sync whose merge really conflicts.
-test("kit pr --sync-main stops on a real conflict with the join by hand, and leaves the branch at origin/dev", t => {
+if (mine()) test("kit pr --sync-main stops on a real conflict with the join by hand, and leaves the branch at origin/dev", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "hotfix\n");
   f.gitAt(peer, "commit", "-q", "-am", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1767,7 +1769,7 @@ test("kit pr --sync-main stops on a real conflict with the join by hand, and lea
 });
 
 // R9-1, R9-2: a sync through a merge queue that makes merge commits, and a sync's dry run.
-test("kit pr --sync-main goes into a merge queue with --auto --merge, and its dry run names the merge commit", t => {
+if (mine()) test("kit pr --sync-main goes into a merge queue with --auto --merge, and its dry run names the merge commit", t => {
   const f = fixture(t);
   release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
@@ -1785,7 +1787,7 @@ test("kit pr --sync-main goes into a merge queue with --auto --merge, and its dr
   assert.match(queued.stdout, /RESULT: ok queued #73 [a-f0-9]{7}/m);
 });
 
-test("kit pr --sync-main guards: not with --release, not without a separate release branch, nothing to sync, a branch with work of its own", t => {
+if (mine()) test("kit pr --sync-main guards: not with --release, not without a separate release branch, nothing to sync, a branch with work of its own", t => {
   const f = fixture(t);
   const both = f.run(["--sync-main", "--release"]);
   assert.equal(both.status, 2); assert.match(both.stdout, /RESULT: fail invalid arguments: --sync-main has no use with --release/);
@@ -1805,7 +1807,7 @@ test("kit pr --sync-main guards: not with --release, not without a separate rele
   assert.equal(refused.status, 1); assert.match(refused.stdout, /RESULT: fail guards: --sync-main needs a release branch apart from the land branch/);
 });
 
-test("kit pr --sync-main makes its merge again on a rerun: the same commit on the same dev and main, a new one after dev moved", t => {
+if (mine()) test("kit pr --sync-main makes its merge again on a rerun: the same commit on the same dev and main, a new one after dev moved", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--no-merge"], { FAKE_EMPTY: "1" });
@@ -1826,7 +1828,7 @@ test("kit pr --sync-main makes its merge again on a rerun: the same commit on th
   assert.equal(f.gitAt(f.origin, "rev-parse", "sync/main"), f.git("rev-parse", "HEAD"), "the remade sync replaced kit's own earlier push");
 });
 
-test("kit pr --sync-main weighs a hand-made merge that keeps dev's files over a hotfix on main as it was made, and refuses it", t => {
+if (mine()) test("kit pr --sync-main weighs a hand-made merge that keeps dev's files over a hotfix on main as it was made, and refuses it", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1841,7 +1843,7 @@ test("kit pr --sync-main weighs a hand-made merge that keeps dev's files over a 
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("kit pr --sync-main takes a fresh branch at origin/dev when dev ends in a merge of its own that main already released", t => {
+if (mine()) test("kit pr --sync-main takes a fresh branch at origin/dev when dev ends in a merge of its own that main already released", t => {
   const f = fixture(t), peer = f.peer();
   // dev lands a side branch by a merge commit (its files differ from its first parent's), and main releases it by a merge.
   f.git("checkout", "-q", "dev"); f.git("checkout", "-q", "-b", "side"); f.commit("Side work", "side.txt");
@@ -1858,7 +1860,7 @@ test("kit pr --sync-main takes a fresh branch at origin/dev when dev ends in a m
 });
 
 // TOOLS-341: the join kit cannot make lands through kit pr, as it was made, never by hand outside it.
-test("kit pr --sync-main lands a hand-made merge that changes dev's files as it was made, through review, the second look and CI, as a merge commit", t => {
+if (mine()) test("kit pr --sync-main lands a hand-made merge that changes dev's files as it was made, through review, the second look and CI, as a merge commit", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1887,7 +1889,7 @@ test("kit pr --sync-main lands a hand-made merge that changes dev's files as it 
 // top of its merge; the rerun takes that commit as kit's, never as work of its own, and lands the join with it.
 const gapReview = cleanReview.replace("Validation gaps: none.", "Validation gaps: Add coverage.");
 const kitNote = ["-m", "docs: ticket follow-ups from review", "-m", "Co-Authored-By: Agent Kit <noreply@openai.com>"];
-test("kit pr --sync-main lands a hand-made merge on a rerun with kit's own follow-ups commit from a --no-merge run on top (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main lands a hand-made merge on a rerun with kit's own follow-ups commit from a --no-merge run on top (TOOLS-352)", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1919,7 +1921,7 @@ test("kit pr --sync-main lands a hand-made merge on a rerun with kit's own follo
   assert.doesNotMatch(f.body(), /^- Hotfix on main$/m);
 });
 
-test("kit pr --sync-main makes its merge again under kit's own follow-ups commit: the same commits on the same dev and main, the note put on a new merge after dev moved (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main makes its merge again under kit's own follow-ups commit: the same commits on the same dev and main, the note put on a new merge after dev moved (TOOLS-352)", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
@@ -1945,7 +1947,7 @@ test("kit pr --sync-main makes its merge again under kit's own follow-ups commit
   assert.equal(f.gitAt(f.origin, "rev-parse", "sync/main"), f.git("rev-parse", "HEAD"));
 });
 
-test("kit pr --sync-main leaves out kit's own follow-ups commit that no longer applies on the merge made again, and writes the follow-ups again (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main leaves out kit's own follow-ups commit that no longer applies on the merge made again, and writes the follow-ups again (TOOLS-352)", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
@@ -1965,7 +1967,7 @@ test("kit pr --sync-main leaves out kit's own follow-ups commit that no longer a
   assert.equal(f.git("status", "--porcelain"), "");
 });
 
-test("kit pr --sync-main puts kit's own follow-ups commit back on the merge when the sync stops, so the branch stays as it was (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main puts kit's own follow-ups commit back on the merge when the sync stops, so the branch stays as it was (TOOLS-352)", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -1983,7 +1985,7 @@ test("kit pr --sync-main puts kit's own follow-ups commit back on the merge when
   assert.equal(f.git("status", "--porcelain"), "");
 });
 
-test("kit pr --sync-main puts kit's own follow-ups commits back one by one on the merge made again, leaving out only one with nothing left to add (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main puts kit's own follow-ups commits back one by one on the merge made again, leaving out only one with nothing left to add (TOOLS-352)", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--no-merge"], { FAKE_EMPTY: "1" });
@@ -2007,7 +2009,7 @@ test("kit pr --sync-main puts kit's own follow-ups commits back one by one on th
   assert.equal(f.git("status", "--porcelain"), "");
 });
 
-test("kit pr --sync-main takes no commit as kit's note that also changes a submodule git's diffs are told to ignore (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main takes no commit as kit's note that also changes a submodule git's diffs are told to ignore (TOOLS-352)", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev");
   writeFileSync(join(f.root, ".gitmodules"), '[submodule "sub"]\n\tpath = sub\n\turl = ./sub\n\tignore = all\n'); f.git("add", ".gitmodules");
@@ -2026,7 +2028,7 @@ test("kit pr --sync-main takes no commit as kit's note that also changes a submo
   assert.equal(f.git("rev-parse", "HEAD"), top);
 });
 
-test("kit pr --sync-main takes only kit's own follow-ups commit on a merge as kit's: anything else on the branch is work of its own (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main takes only kit's own follow-ups commit on a merge as kit's: anything else on the branch is work of its own (TOOLS-352)", t => {
   const f = fixture(t);
   release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
@@ -2069,7 +2071,7 @@ test("kit pr --sync-main takes only kit's own follow-ups commit on a merge as ki
   assert.equal(f.git("rev-parse", "HEAD"), top);
 });
 
-test("kit pr --sync-main refuses a hand-made merge made on an older dev that changes files, and keeps it", t => {
+if (mine()) test("kit pr --sync-main refuses a hand-made merge made on an older dev that changes files, and keeps it", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2084,7 +2086,7 @@ test("kit pr --sync-main refuses a hand-made merge made on an older dev that cha
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a hand-made merge that changes files and goes behind while CI runs stops as made on an older dev, never merged", t => {
+if (mine()) test("a hand-made merge that changes files and goes behind while CI runs stops as made on an older dev, never merged", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2099,7 +2101,7 @@ test("a hand-made merge that changes files and goes behind while CI runs stops a
 });
 
 // SL-1 of the TOOLS-341 second look: a merge on main that fixed a conflict is weighed by its resolution, not refused outright.
-test("a hand-made merge that takes main's files as they are lands when main holds a merge that fixed a conflict", t => {
+if (mine()) test("a hand-made merge that takes main's files as they are lands when main holds a merge that fixed a conflict", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "hotfix\n");
   f.gitAt(peer, "commit", "-q", "-am", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2126,7 +2128,7 @@ test("a hand-made merge that takes main's files as they are lands when main hold
   assert.equal(f.git("rev-parse", "origin/dev^2"), merge, "the merge lands as it was made");
 });
 
-test("a hand-made merge of an older main lands, and its line names the main commit it joins", t => {
+if (mine()) test("a hand-made merge of an older main lands, and its line names the main commit it joins", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main");
   for (const fix of ["one", "two"]) { writeFileSync(join(peer, `${fix}.txt`), `${fix}\n`); f.gitAt(peer, "add", `${fix}.txt`); f.gitAt(peer, "commit", "-q", "-m", `Hotfix ${fix}`); }
@@ -2140,7 +2142,7 @@ test("a hand-made merge of an older main lands, and its line names the main comm
 
 // The shape a repo has after releases that copied dev's commits onto main and later ones that joined main into the cut: each
 // copy sits behind a release join that kept dev's files, so main holds nothing dev's history lacks.
-test("kit pr --sync-main lands a hand-made merge when main's own commits sit behind a release join that kept dev's files", t => {
+if (mine()) test("kit pr --sync-main lands a hand-made merge when main's own commits sit behind a release join that kept dev's files", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); const a = f.commit("Change A", "file.txt", "a\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", a);
@@ -2175,7 +2177,7 @@ test("kit pr --sync-main lands a hand-made merge when main's own commits sit beh
   assert.equal(f.git("show", "origin/dev:file.txt"), "a two");
 });
 
-test("a squash of dev's work and its rollback behind a release join on main are weighed: the hand-made merge that leaves the rollback out is refused", t => {
+if (mine()) test("a squash of dev's work and its rollback behind a release join on main are weighed: the hand-made merge that leaves the rollback out is refused", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); f.git("checkout", "-q", "-b", "side"); f.commit("Side one", "side.txt", "one\n"); f.commit("Side two", "side2.txt", "two\n"); f.git("push", "-q", "origin", "side");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "merge", "-q", "--squash", "origin/side");
@@ -2192,7 +2194,7 @@ test("a squash of dev's work and its rollback behind a release join on main are 
 
 // A release join covers only exact copies: git marks a commit whose change differs from dev's only in its spaces as the same
 // change, and exactId tells them apart, so such a commit is weighed.
-test("a commit behind a release join that copies dev's change with other spaces is weighed, not joined, so a merge that leaves it out is refused", t => {
+if (mine()) test("a commit behind a release join that copies dev's change with other spaces is weighed, not joined, so a merge that leaves it out is refused", t => {
   const f = fixture(t), peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Add tool", "tool.sh", "echo tool\n"); f.git("push", "-q", "origin", "dev");
   f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main");
@@ -2209,7 +2211,7 @@ test("a commit behind a release join that copies dev's change with other spaces 
 });
 
 // SL-1 kept: a rollback on main of a change it copied from dev is never covered by a later release join.
-test("a release join on main does not cover a copy of dev's work and its rollback behind it: the hand-made merge that leaves the rollback out is refused", t => {
+if (mine()) test("a release join on main does not cover a copy of dev's work and its rollback behind it: the hand-made merge that leaves the rollback out is refused", t => {
   const f = fixture(t), peer = f.peer();
   // A change on a side branch is copied onto main and rolled back there; a release cut taken before dev took it keeps dev's files.
   f.git("checkout", "-q", "dev"); f.git("checkout", "-q", "-b", "side"); const d = f.commit("Side change", "side.txt"); f.git("push", "-q", "origin", "side");
@@ -2226,7 +2228,7 @@ test("a release join on main does not cover a copy of dev's work and its rollbac
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a sync that is behind when it merges makes its merge again on the moved dev, and merges with --merge both times", t => {
+if (mine()) test("a sync that is behind when it merges makes its merge again on the moved dev, and merges with --merge both times", t => {
   const f = fixture(t), peer = release(f);
   f.gitAt(peer, "checkout", "-q", "dev"); f.gitAt(peer, "pull", "-q", "--ff-only", "origin", "dev");
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
@@ -2239,7 +2241,7 @@ test("a sync that is behind when it merges makes its merge again on the moved de
   assert.equal(merges[1].args[merges[1].args.indexOf("--match-head-commit") + 1], f.git("rev-parse", "HEAD"));
 });
 
-test("a sync made again after a behind retry gets its Summary written again from the new merge (TOOLS-380)", t => {
+if (mine()) test("a sync made again after a behind retry gets its Summary written again from the new merge (TOOLS-380)", t => {
   const f = fixture(t), peer = release(f);
   f.gitAt(peer, "checkout", "-q", "dev"); f.gitAt(peer, "pull", "-q", "--ff-only", "origin", "dev");
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
@@ -2255,7 +2257,7 @@ test("a sync made again after a behind retry gets its Summary written again from
   assert.equal(last, first + 1, `the PR counts the commits of the merge made again\n${patched}`);
 });
 
-test("a release through a merge queue asks for --auto --merge, and a landed commit that is no merge of the head is said", t => {
+if (mine()) test("a release through a merge queue asks for --auto --merge, and a landed commit that is no merge of the head is said", t => {
   const queued = fixture(t), result = queued.run(["--base", "main", "--release"], { FAKE_QUEUE: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const merge = queued.ghCalls("merge")[0].args;
@@ -2326,7 +2328,7 @@ test("a release through a merge queue asks for --auto --merge, and a landed comm
 });
 
 // Review 15 (GPT): the queue is read before the push and before the checks; one turned on while the checks ran is seen too.
-test("a release or a sync reads the merge queue again after its checks and before each merge: a new queue takes it only when it makes merge commits", t => {
+if (mine()) test("a release or a sync reads the merge queue again after its checks and before each merge: a new queue takes it only when it makes merge commits", t => {
   // A release makes three lookups up to its first merge: before the push, before the checks, after the checks.
   const waited = (f: ReturnType<typeof fixture>) => f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait");
   const squashing = fixture(t), squashed = squashing.run(["--base", "main", "--release"], { FAKE_QUEUE_FROM: "3", FAKE_QUEUE_METHOD: "SQUASH" });
@@ -2356,7 +2358,7 @@ test("a release or a sync reads the merge queue again after its checks and befor
   assert.doesNotMatch(retried.stdout, /merged #73|queued #73/);
 });
 
-test("kit pr --sync-main makes the merge again on the newest dev when dev moved after the cut", t => {
+if (mine()) test("kit pr --sync-main makes the merge again on the newest dev when dev moved after the cut", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   f.gitAt(peer, "checkout", "-q", "dev"); writeFileSync(join(peer, "later.txt"), "later\n");
@@ -2370,14 +2372,14 @@ test("kit pr --sync-main makes the merge again on the newest dev when dev moved 
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("a release runs the plain ticket check: what it carries already passed when each PR landed on dev", t => {
+if (mine()) test("a release runs the plain ticket check: what it carries already passed when each PR landed on dev", t => {
   const f = fixture(t, { "docs/wayfinder/m/tickets/01-x.md": "---\nstatus: closed\n---\n" });
   const result = f.run(["--base", "main", "--release"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(f.calls().filter(call => call.tool === "tickets.mjs").map(call => call.args), [["check"]]);
 });
 
-test("a release runs kit release-check --land first, a dry run too; only releases run it", t => {
+if (mine()) test("a release runs kit release-check --land first, a dry run too; only releases run it", t => {
   const f = fixture(t);
   for (const args of [["--base", "main", "--release", "--dry-run"], ["--base", "main", "--release"]]) {
     const before = f.calls().length, result = f.run(args);
@@ -2391,7 +2393,7 @@ test("a release runs kit release-check --land first, a dry run too; only release
   assert.doesNotMatch(plain.stdout, /release-check/);
 });
 
-test("a failed release check stops the release before the fetch and the push, with the check's own RESULT text", t => {
+if (mine()) test("a failed release check stops the release before the fetch and the push, with the check's own RESULT text", t => {
   const f = fixture(t), result = f.run(["--base", "main", "--release"], { FAKE_FAIL: "release-check" });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /RESULT: fail release-check: child failure$/m);
@@ -2399,7 +2401,7 @@ test("a failed release check stops the release before the fetch and the push, wi
   assert.equal(existsSync(join(f.logDir(), "fetch.log")), false);
 });
 
-test("a release check that cannot run is named by its error, which its log ends with as kit release-check's RESULT line", t => {
+if (mine()) test("a release check that cannot run is named by its error, which its log ends with as kit release-check's RESULT line", t => {
   const f = fixture(t), result = f.run(["--base", "main", "--release"], { FAKE_RELEASE_CHECK_STDERR: "kit-lib: cannot read settings" });
   assert.equal(result.status, 1);
   assert.match(result.stdout, /RESULT: fail release-check: kit-lib: cannot read settings$/m);
@@ -2407,7 +2409,7 @@ test("a release check that cannot run is named by its error, which its log ends 
   assert.equal(existsSync(join(f.logDir(), "fetch.log")), false);
 });
 
-test("the real release check, in kit pr's process, runs git with the key lock's settings: a file system monitor the build set never starts", t => {
+if (mine()) test("the real release check, in kit pr's process, runs git with the key lock's settings: a file system monitor the build set never starts", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2421,7 +2423,7 @@ test("the real release check, in kit pr's process, runs git with the key lock's 
   assert.equal(existsSync(marker), false, existsSync(marker) ? readFileSync(marker, "utf8") : "");
 });
 
-test("the real release check passes a release cut at origin/dev, fails one with a commit that never landed, and takes a lead's waiver", t => {
+if (mine()) test("the real release check passes a release cut at origin/dev, fails one with a commit that never landed, and takes a lead's waiver", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2442,7 +2444,7 @@ test("the real release check passes a release cut at origin/dev, fails one with 
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /- kit release-check --land: waived by ke-lead \(hotfix tonight\): HEAD [a-f0-9]{7} is 1 commit ahead of origin\/dev/);
 });
 
-test("a release cut at origin/dev passes the check before kit pr joins it with a main that has a commit dev lacks, by one merge", t => {
+if (mine()) test("a release cut at origin/dev passes the check before kit pr joins it with a main that has a commit dev lacks, by one merge", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2460,7 +2462,7 @@ test("a release cut at origin/dev passes the check before kit pr joins it with a
   assert.equal(f.git("show", "HEAD:hotfix.txt"), "hotfix");
 });
 
-test("a release cut from a dev that holds a back-merge of main needs no change: no conflict, HEAD unchanged (TOOLS-38)", t => {
+if (mine()) test("a release cut from a dev that holds a back-merge of main needs no change: no conflict, HEAD unchanged (TOOLS-38)", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   // main takes a hotfix on the same line dev edits, so replaying dev's own edit onto main conflicts.
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "hotfix\n");
@@ -2480,7 +2482,7 @@ test("a release cut from a dev that holds a back-merge of main needs no change: 
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("a release's own merge of main is not its title or a line of its summary", t => {
+if (mine()) test("a release's own merge of main is not its title or a line of its summary", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2495,7 +2497,7 @@ test("a release's own merge of main is not its title or a line of its summary", 
   assert.match(f.body(), /^- Landed change$/m);
 });
 
-test("a release whose repo lookup fails after the PR is open still ends ok, and gives no merge command: the queue is unseen", t => {
+if (mine()) test("a release whose repo lookup fails after the PR is open still ends ok, and gives no merge command: the queue is unseen", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_FAIL: "repo-view" };
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2506,7 +2508,7 @@ test("a release whose repo lookup fails after the PR is open still ends ok, and 
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("a release with --no-merge under a host-prefixed GH_REPO opens and names kit pr to land it", t => {
+if (mine()) test("a release with --no-merge under a host-prefixed GH_REPO opens and names kit pr to land it", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), GH_REPO: "git.example.com/acme/site" };
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2516,7 +2518,7 @@ test("a release with --no-merge under a host-prefixed GH_REPO opens and names ki
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("a release dry run names kit pr to land it, and a cut that main already holds is refused as nothing to release", t => {
+if (mine()) test("a release dry run names kit pr to land it, and a cut that main already holds is refused as nothing to release", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2531,7 +2533,7 @@ test("a release dry run names kit pr to land it, and a cut that main already hol
 });
 
 // TOOLS-360: nothing lands outside kit pr, so a release or a sync never prints a gh pr merge command to run by hand.
-test("a release or a sync with --no-merge, and their dry runs, name kit pr to land them, never a gh pr merge command", t => {
+if (mine()) test("a release or a sync with --no-merge, and their dry runs, name kit pr to land them, never a gh pr merge command", t => {
   const cut = fixture(t);
   for (const args of [["--base", "main", "--release", "--no-merge"], ["--base", "main", "--release", "--dry-run"], ["--base", "main", "--release", "--dry-run", "--no-merge"]]) {
     const run = cut.run(args);
@@ -2557,7 +2559,7 @@ const rerunWords = (stdout: string) => {
   return [...line[1].matchAll(/'((?:[^']|'\\'')*)'|(\S+)/g)].map(word => word[2] ?? word[1].replaceAll("'\\''", "'"));
 };
 
-test("the kit pr line a release with --no-merge prints, run as written, lands that same PR as a merge commit", t => {
+if (mine()) test("the kit pr line a release with --no-merge prints, run as written, lands that same PR as a merge commit", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt"); f.git("push", "-q", "origin", "dev");
   f.git("checkout", "-q", "-b", "release/cut");
@@ -2577,7 +2579,7 @@ test("the kit pr line a release with --no-merge prints, run as written, lands th
 });
 
 // TOOLS-360 second look: a release that merged a hotfixed main into its cut is ahead of origin/dev, so the line cuts it again first.
-test("the line a release prints after merging a hotfixed main into its cut re-cuts it first, and run as written lands the same PR", t => {
+if (mine()) test("the line a release prints after merging a hotfixed main into its cut re-cuts it first, and run as written lands the same PR", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2603,7 +2605,7 @@ test("the line a release prints after merging a hotfixed main into its cut re-cu
   assert.match(landed.stdout, /RESULT: ok merged #73 [a-f0-9]{7}$/m);
 });
 
-test("the re-cut a waived release names keeps the cut's own commits past origin/dev, and run as written lands the same PR", t => {
+if (mine()) test("the re-cut a waived release names keeps the cut's own commits past origin/dev, and run as written lands the same PR", t => {
   const f = fixture(t), env = { ASE_OWNER: "ke-lead", FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2624,7 +2626,7 @@ test("the re-cut a waived release names keeps the cut's own commits past origin/
   assert.match(landed.stdout, /RESULT: ok merged #73 [a-f0-9]{7}/m);
 });
 
-test("the kit pr line a sync with --no-merge prints keeps its waiver and title, and run as written lands the same PR", t => {
+if (mine()) test("the kit pr line a sync with --no-merge prints keeps its waiver and title, and run as written lands the same PR", t => {
   const f = fixture(t), peer = release(f), env = { ASE_OWNER: "ke-lead", FAKE_EMPTY: "1" };
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const args = ["--sync-main", "--no-merge", "--waive", "sync tonight", "--title", "Sync main"];
@@ -2639,7 +2641,7 @@ test("the kit pr line a sync with --no-merge prints keeps its waiver and title, 
   assert.match(landed.stdout, /RESULT: ok merged #73 [a-f0-9]{7}/m);
 });
 
-test("the kit pr line a release with --no-merge prints keeps its waiver, title and ticket, so copying it passes the release check", t => {
+if (mine()) test("the kit pr line a release with --no-merge prints keeps its waiver, title and ticket, so copying it passes the release check", t => {
   const f = fixture(t), env = { ASE_OWNER: "ke-lead", FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   mkdirSync(join(f.root, ".scratch/briefs"), { recursive: true });
   writeFileSync(join(f.root, ".scratch/briefs/TOOLS-1.md"), '---\ntitle: "Brief title"\n---\n\nImplemented.\n');
@@ -2657,7 +2659,7 @@ test("the kit pr line a release with --no-merge prints keeps its waiver, title a
   assert.doesNotMatch(copied.stdout, /RESULT: fail/);
 });
 
-test("a release cut after main took another hotfix past dev's back-merge ends up on top of that hotfix", t => {
+if (mine()) test("a release cut after main took another hotfix past dev's back-merge ends up on top of that hotfix", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   const hotfix = (file: string, text: string, subject: string) => {
     f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, file), text);
@@ -2677,7 +2679,7 @@ test("a release cut after main took another hotfix past dev's back-merge ends up
   assert.equal(f.git("show", "HEAD:landed.txt"), "Landed change");
 });
 
-test("a release merge that really conflicts still stops naming the file, and aborts the merge", t => {
+if (mine()) test("a release merge that really conflicts still stops naming the file, and aborts the merge", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "file.txt"), "hotfix\n");
   f.gitAt(peer, "add", "file.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2689,7 +2691,7 @@ test("a release merge that really conflicts still stops naming the file, and abo
   assert.equal(f.git("status", "--porcelain"), "", "the merge was aborted");
 });
 
-test("a rerun after an earlier run merged a hotfixed main into the cut says to cut it again, and the new cut passes", t => {
+if (mine()) test("a rerun after an earlier run merged a hotfixed main into the cut says to cut it again, and the new cut passes", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check") }, peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
   f.gitAt(peer, "add", "hotfix.txt"); f.gitAt(peer, "commit", "-q", "-m", "Hotfix on main"); f.gitAt(peer, "push", "-q", "origin", "main");
@@ -2708,7 +2710,7 @@ test("a rerun after an earlier run merged a hotfixed main into the cut says to c
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("a lead's waiver lets unsaved files through the release check, and kit pr still stops on them before any push", t => {
+if (mine()) test("a lead's waiver lets unsaved files through the release check, and kit pr still stops on them before any push", t => {
   const f = fixture(t);
   writeFileSync(join(f.root, "draft.txt"), "draft\n");
   const result = f.run(["--base", "main", "--release", "--waive", "x"], { ASE_OWNER: "ke-lead", FAKE_RELEASE_CHECK: resolve("kit.d/release-check") });
@@ -2719,7 +2721,7 @@ test("a lead's waiver lets unsaved files through the release check, and kit pr s
   assert.equal(f.gitAt(f.origin, "branch", "--list", "feature/kit-pr"), "");
 });
 
-test("a release where the landing branch is the live one checks origin/main", t => {
+if (mine()) test("a release where the landing branch is the live one checks origin/main", t => {
   const f = fixture(t, undefined, { branches: { land: "main", release: "main", ci: "main" } });
   f.git("checkout", "-q", "main"); f.commit("Landed on main", "landed.txt"); f.git("push", "-q", "origin", "main");
   f.git("checkout", "-q", "-b", "release/live");
@@ -2727,7 +2729,7 @@ test("a release where the landing branch is the live one checks origin/main", t 
   assert.match(result.stdout, /^logs: .+\nrelease-check: ok \([a-f0-9]{7} is origin\/main, nothing unsaved\)\n/);
 });
 
-test("a waived release check is named on the release's final RESULT line, a dry run's too; a waiver not needed is not", t => {
+if (mine()) test("a waived release check is named on the release's final RESULT line, a dry run's too; a waiver not needed is not", t => {
   const lead = { ASE_OWNER: "ke-lead", FAKE_RELEASE_CHECK: resolve("kit.d/release-check") };
   for (const dry of [false, true]) {
     const f = fixture(t), result = f.run(["--base", "main", "--release", "--waive", "hotfix tonight", ...(dry ? ["--dry-run"] : [])], lead);
@@ -2744,7 +2746,7 @@ test("a waived release check is named on the release's final RESULT line, a dry 
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}$/m);
 });
 
-test("newest complete saved review of the whole PR is posted; incomplete, partial-scope and mismatched ones are skipped", t => {
+if (mine()) test("newest complete saved review of the whole PR is posted; incomplete, partial-scope and mismatched ones are skipped", t => {
   const f = fixture(t), parent = join(f.main, ".scratch/reviews/ak-14");
   const base = f.git("merge-base", "origin/dev", "HEAD"), parentCommit = f.git("rev-parse", "HEAD~1");
   const complete = (text: string) => `${cleanReview}Optional note: ${text}`;
@@ -2760,7 +2762,7 @@ test("newest complete saved review of the whole PR is posted; incomplete, partia
   assert.equal(f.ghCalls("comment")[0].body, `Reused review: ${join(parent, "20261016T110000Z")}\nHEAD: ${f.head}\n\n${complete("chosen")}\n`);
 });
 
-test("an incomplete or single-commit review for this HEAD is not reused", t => {
+if (mine()) test("an incomplete or single-commit review for this HEAD is not reused", t => {
   for (const kind of ["incomplete", "single-commit"]) {
     const f = fixture(t), folder = join(f.main, ".scratch/reviews/ak-14/20261016T120000Z");
     const base = kind === "incomplete" ? f.git("merge-base", "origin/dev", "HEAD") : f.git("rev-parse", "HEAD~1");
@@ -2780,11 +2782,11 @@ function stablePatch(root: string, base: string, head: string) {
   return patch.stdout.trim().split(/\s+/)[0];
 }
 
-test("sameReviewPatch rejects empty, missing and malformed patch IDs", () => {
+if (mine()) test("sameReviewPatch rejects empty, missing and malformed patch IDs", () => {
   for (const id of ["", undefined, "bad-id", "a".repeat(39)]) assert.equal(sameReviewPatch(id, id), false);
 });
 
-test("same patch on a moved base reuses a clean review; a changed patch requires review", t => {
+if (mine()) test("same patch on a moved base reuses a clean review; a changed patch requires review", t => {
   for (const changed of [false, true]) {
     const f = fixture(t), base = f.git("merge-base", "origin/dev", "HEAD");
     const reviewedId = stablePatch(f.root, base, f.head);
@@ -2803,7 +2805,7 @@ test("same patch on a moved base reuses a clean review; a changed patch requires
   }
 });
 
-test("conflict resolution that changes the patch requires a fresh review", t => {
+if (mine()) test("conflict resolution that changes the patch requires a fresh review", t => {
   const f = fixture(t);
   f.commit("feature conflict", "file.txt", "feature\n");
   const reviewedId = stablePatch(f.root, "origin/dev", "HEAD");
@@ -2822,7 +2824,7 @@ test("conflict resolution that changes the patch requires a fresh review", t => 
   assert.ok(f.calls().some(claudeReview));
 });
 
-test("a changed HEAD cannot reuse an incomplete, unreadable or finding-bearing patch review", t => {
+if (mine()) test("a changed HEAD cannot reuse an incomplete, unreadable or finding-bearing patch review", t => {
   for (const report of ["REVIEW_STATUS: incomplete\n", "REVIEW_STATUS: complete\n", cleanReview.replace("Spec: none.", "Spec: a.ts:1 a defect.")]) {
     const f = fixture(t); f.saveReview(report);
     f.git("commit", "--allow-empty", "-m", "New HEAD, same patch");
@@ -2832,7 +2834,7 @@ test("a changed HEAD cannot reuse an incomplete, unreadable or finding-bearing p
   }
 });
 
-test("a saved review for another HEAD triggers kit review --pr", t => {
+if (mine()) test("a saved review for another HEAD triggers kit review --pr", t => {
   const f = fixture(t), folder = join(f.main, ".scratch/reviews/ak-14/20261016T120000Z");
   mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "refs.txt"), "wrong\nbase\n"); writeFileSync(join(folder, "result.md"), "wrong report\n");
   const result = f.run(["--no-merge"]); assert.equal(result.status, 0, result.stderr);
@@ -2840,7 +2842,7 @@ test("a saved review for another HEAD triggers kit review --pr", t => {
   assert.equal(f.ghCalls("comment").length, 0);
 });
 
-test("saved and fresh reviews stop on findings before CI or merge, capped at 15 and 160 characters", t => {
+if (mine()) test("saved and fresh reviews stop on findings before CI or merge, capped at 15 and 160 characters", t => {
   const long = `a.ts:1 ${"A".repeat(163)}`;
   const report = `REVIEW_STATUS: complete\nDefects:\nSpec:\n- ${long}\n  More evidence on another line.\n${Array.from({ length: 15 }, (_, i) => `- a.ts:${i + 2} Defect ${i + 2}.`).join("\n")}\nStandards: none.\nValidation gaps:\n- Missing coverage.\nOptional nits:\n- Rename a variable.\n`;
   for (const source of ["saved", "fresh"]) {
@@ -2864,7 +2866,7 @@ test("saved and fresh reviews stop on findings before CI or merge, capped at 15 
 // Slice 12: a Standards group holding only a no-section-applies sentence is a note, so the review is clean.
 const notesReview = "REVIEW_STATUS: complete\nDefects:\nSpec: none.\nStandards:\nNo section of CODING_STANDARDS.md applies to this change.\nValidation gaps: none.\nOptional nits: none.\n";
 
-for (const report of [cleanReview, notesReview]) test(`saved and fresh clean reviews still wait for CI and merge (notes=${report === notesReview})`, t => {
+for (const report of [cleanReview, notesReview]) if (mine()) test(`saved and fresh clean reviews still wait for CI and merge (notes=${report === notesReview})`, t => {
   for (const source of ["saved", "fresh"]) {
     const f = fixture(t);
     if (source === "saved") f.saveReview(report);
@@ -2879,7 +2881,7 @@ for (const report of [cleanReview, notesReview]) test(`saved and fresh clean rev
   }
 });
 
-test("a rerun after fixing findings in a new commit reviews the new HEAD and merges", t => {
+if (mine()) test("a rerun after fixing findings in a new commit reviews the new HEAD and merges", t => {
   const f = fixture(t);
   const path = f.saveReview("REVIEW_STATUS: complete\nDefects:\nSpec:\n- a.ts:1 Fix the defect.\nValidation gaps: none.\nOptional nits: none.\n");
   const stopped = f.run();
@@ -2895,7 +2897,7 @@ test("a rerun after fixing findings in a new commit reviews the new HEAD and mer
   assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), head);
 });
 
-test("unreadable or missing review evidence stops with one finding", t => {
+if (mine()) test("unreadable or missing review evidence stops with one finding", t => {
   for (const source of ["saved", "fresh", "missing"]) {
     const f = fixture(t), report = "REVIEW_STATUS: complete\nNo structured report.\n";
     const path = source === "saved" ? f.saveReview(report) : join(f.main, ".scratch/reviews/ak-14/fresh/result.md");
@@ -2908,7 +2910,7 @@ test("unreadable or missing review evidence stops with one finding", t => {
   }
 });
 
-test("lead waiver merges saved or fresh findings, comments and patches the body with the reason", t => {
+if (mine()) test("lead waiver merges saved or fresh findings, comments and patches the body with the reason", t => {
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n- Standards: none.\nValidation gaps: Add coverage.\nOptional nits: Rename a variable.\n";
   for (const source of ["saved", "fresh"]) {
     const f = fixture(t);
@@ -2929,7 +2931,7 @@ test("lead waiver merges saved or fresh findings, comments and patches the body 
   }
 });
 
-test("waiver is refused for non-leads before any child call, including docs tier", t => {
+if (mine()) test("waiver is refused for non-leads before any child call, including docs tier", t => {
   for (const changes of [undefined, { "docs/guide.md": "# Guide\n" }]) {
     const f = fixture(t, changes);
     const result = f.run(["--waive", "Accept the findings"], {}, true);
@@ -2939,7 +2941,7 @@ test("waiver is refused for non-leads before any child call, including docs tier
   }
 });
 
-test("waiver uses kitOwner's worktree fallback", t => {
+if (mine()) test("waiver uses kitOwner's worktree fallback", t => {
   const f = fixture(t);
   mkdirSync(join(f.root, ".scratch"), { recursive: true });
   writeFileSync(join(f.root, ".scratch/owner"), "2026-10-19T10:00:00Z ke-lead feature/kit-pr origin/dev\n");
@@ -2948,7 +2950,7 @@ test("waiver uses kitOwner's worktree fallback", t => {
   assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings: 1 finding: Follow up later");
 });
 
-test("waiver does not claim a merge for no-merge, an unmerged release, clean reviews or failed CI", t => {
+if (mine()) test("waiver does not claim a merge for no-merge, an unmerged release, clean reviews or failed CI", t => {
   for (const mode of ["no-merge", "release", "clean", "ci-failure"]) {
     const f = fixture(t);
     const args = ["--waive", "1 finding: Follow up later", ...(mode === "no-merge" ? ["--no-merge"] : mode === "release" ? ["--release", "--base", "main", "--no-merge"] : [])];
@@ -2959,7 +2961,7 @@ test("waiver does not claim a merge for no-merge, an unmerged release, clean rev
   }
 });
 
-test("no queue waits for CI then merges with --repo, preserving the local branch", t => {
+if (mine()) test("no queue waits for CI then merges with --repo, preserving the local branch", t => {
   for (const queueError of [false, true]) {
     const f = fixture(t), result = f.run([], { FAKE_QUEUE_ERROR: queueError ? "1" : "" });
     assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok merged #73 abcdef0/);
@@ -2972,7 +2974,7 @@ test("no queue waits for CI then merges with --repo, preserving the local branch
   }
 });
 
-test("the scoreboard record gets the PR, tier, CI result, merge SHA and time, and the waiver reason", t => {
+if (mine()) test("the scoreboard record gets the PR, tier, CI result, merge SHA and time, and the waiver reason", t => {
   const f = fixture(t), result = f.run(["--ticket", "ticket.md"]);
   assert.equal(result.status, 0, result.stderr);
   const record = JSON.parse(readFileSync(join(f.main, ".scratch/scoreboard/_untracked/ticket.json"), "utf8"));
@@ -2990,7 +2992,7 @@ test("the scoreboard record gets the PR, tier, CI result, merge SHA and time, an
   assert.deepEqual(failedLanding, { pr: 73, tier: "full", ci: "fail" });
 });
 
-test("a queued PR records queued without a merge; a new PR number starts a fresh landing", t => {
+if (mine()) test("a queued PR records queued without a merge; a new PR number starts a fresh landing", t => {
   const f = fixture(t), path = join(f.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json");
   mkdirSync(join(path, ".."), { recursive: true });
   writeFileSync(path, JSON.stringify({ landed: { pr: 70, sha: "b".repeat(40), at: "2026-10-01T00:00:00.000Z", ci: "pass", tier: "docs" } } satisfies Partial<ScoreRecord>));
@@ -2999,7 +3001,7 @@ test("a queued PR records queued without a merge; a new PR number starts a fresh
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")).landed, { pr: 73, tier: "full", queued: true, waived: null });
 });
 
-test("queue uses auto-rebase, skips wait, and passes owner/name/base to graphql", t => {
+if (mine()) test("queue uses auto-rebase, skips wait, and passes owner/name/base to graphql", t => {
   const f = fixture(t), result = f.run([], { FAKE_QUEUE: "1" });
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok queued #73/);
   assert.deepEqual(f.ghCalls("merge")[0].args, ["pr", "merge", "73", "--auto", "--rebase", "--match-head-commit", f.head, "--repo", "test/repo"]);
@@ -3008,7 +3010,7 @@ test("queue uses auto-rebase, skips wait, and passes owner/name/base to graphql"
   for (const value of ["o=test", "n=repo", "b=dev", '.data.repository.mergeQueue.id // ""']) assert.ok(graphql.args.includes(value));
 });
 
-test("behind retry reuses the same patch review before waiting again and merging", t => {
+if (mine()) test("behind retry reuses the same patch review before waiting again and merging", t => {
   const f = fixture(t), peer = f.peer();
   const result = f.run([], { FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_VIEW_ERROR: "1" });
   assert.equal(result.status, 0, result.stderr); assert.equal(f.ghCalls("merge").length, 2);
@@ -3025,7 +3027,7 @@ test("behind retry reuses the same patch review before waiting again and merging
   assert.ok(f.ghCalls("comment")[0].body?.includes(`HEAD: ${head}`));
 });
 
-test("findings in the rebased HEAD review stop before another CI wait or merge", t => {
+if (mine()) test("findings in the rebased HEAD review stop before another CI wait or merge", t => {
   const f = fixture(t), peer = f.peer();
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 Rebased HEAD has a defect.\n";
   const result = f.run([], { FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_ADVANCE_PATCH: "1", FAKE_REBASED_REVIEW: report });
@@ -3042,14 +3044,14 @@ test("findings in the rebased HEAD review stop before another CI wait or merge",
   assert.deepEqual(actions.map(call => call.tool === "gh" ? "merge" : call.args.includes("--second-look") ? "second" : call.args[0]), ["review", "second", "wait", "merge", "review"]);
 });
 
-test("a PR head changed by someone else is never merged or overwritten", t => {
+if (mine()) test("a PR head changed by someone else is never merged or overwritten", t => {
   const f = fixture(t), result = f.run([], { FAKE_BEHIND: "1", FAKE_BEHIND_TEXT: "GraphQL: Head branch was modified. Review and try the merge again." });
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail merge: PR head is no longer [a-f0-9]{7}; review the new head first/);
   assert.equal(f.ghCalls("merge").length, 1);
   assert.equal(result.stdout.split("\n").filter(line => line === "push: ok").length, 1);
 });
 
-test("a retry push leases against our own last push, not a foreign push", t => {
+if (mine()) test("a retry push leases against our own last push, not a foreign push", t => {
   const f = fixture(t), peer = f.peer();
   // The peer pushes to our PR branch while the merge is refused as behind.
   const sneak = join(f.dir, "sneak.sh");
@@ -3060,7 +3062,7 @@ test("a retry push leases against our own last push, not a foreign push", t => {
   assert.match(f.gitAt(f.origin, "log", "-1", "--format=%s", "refs/heads/feature/kit-pr"), /foreign/);
 });
 
-test("behind failures stop at three merge attempts", t => {
+if (mine()) test("behind failures stop at three merge attempts", t => {
   const f = fixture(t), result = f.run([], { FAKE_BEHIND: "3" });
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail merge: still behind after 3 attempts/);
   assert.equal(f.ghCalls("merge").length, 3);
@@ -3068,7 +3070,7 @@ test("behind failures stop at three merge attempts", t => {
   assert.equal(result.stdout.split("\n").filter(line => line === "push: ok").length, 3);
 });
 
-test("local, PR, review, CI and merge failures identify the step and stop", t => {
+if (mine()) test("local, PR, review, CI and merge failures identify the step and stop", t => {
   for (const [action, step] of [["check", "check"], ["unit", "unit"], ["lint", "lint"], ["specs", "specs"],
     ["pr-list", "open"], ["pr-create", "open"], ["review", "review"], ["wait", "ci"], ["pr-merge", "merge"]]) {
     const f = fixture(t), result = f.run([], { FAKE_FAIL: action });
@@ -3078,7 +3080,7 @@ test("local, PR, review, CI and merge failures identify the step and stop", t =>
   }
 });
 
-test("a colleague's commit already on the PR branch is not overwritten by the first push", t => {
+if (mine()) test("a colleague's commit already on the PR branch is not overwritten by the first push", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "-b", "feature/kit-pr"); writeFileSync(join(peer, "foreign.txt"), "foreign\n");
   f.gitAt(peer, "add", "foreign.txt"); f.gitAt(peer, "commit", "-qm", "foreign"); f.gitAt(peer, "push", "-q", "origin", "feature/kit-pr");
@@ -3087,7 +3089,7 @@ test("a colleague's commit already on the PR branch is not overwritten by the fi
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a rerun after our own earlier push updates the branch", t => {
+if (mine()) test("a rerun after our own earlier push updates the branch", t => {
   const f = fixture(t);
   f.git("push", "-q", "origin", "HEAD:refs/heads/feature/kit-pr");
   const head = f.commit("Third change");
@@ -3098,7 +3100,7 @@ test("a rerun after our own earlier push updates the branch", t => {
 // A closed ticket whose Done names the branch's SHAs, as builders wrote them before rebase and landing rewrote them.
 const shaTicket = (first: string, second: string) => `---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-28)\n\n- Behaviour.\n- Commits: ${first} (build), ${second}\n  (round 1).\n- Tests: unit green.\n`;
 
-test("a Done that names branch SHAs is pushed naming the commits by subject, in a ticket-only commit", t => {
+if (mine()) test("a Done that names branch SHAs is pushed naming the commits by subject, in a ticket-only commit", t => {
   const f = fixture(t), first = f.git("rev-parse", "--short", "HEAD^"), second = f.git("rev-parse", "--short", "HEAD");
   const closed = f.commit("Close ticket", "ticket.md", shaTicket(first, second));
   const result = f.run(["--ticket", "ticket.md", "--no-merge"]);
@@ -3123,7 +3125,7 @@ test("a Done that names branch SHAs is pushed naming the commits by subject, in 
   assert.doesNotMatch(untouched.stdout, /^commits:/m);
 });
 
-test("a CRLF ticket's Commits line and its continuation are replaced whole, keeping CRLF", t => {
+if (mine()) test("a CRLF ticket's Commits line and its continuation are replaced whole, keeping CRLF", t => {
   const f = fixture(t), crlf = (text: string) => text.replaceAll("\n", "\r\n");
   const ticket = crlf('---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-28)\n\n- Commits: 1111111 (build),\n  2222222\n  (round 1).\n- Tests: unit green.\n');
   f.commit("Close ticket", "ticket.md", ticket);
@@ -3133,7 +3135,7 @@ test("a CRLF ticket's Commits line and its continuation are replaced whole, keep
   assert.equal(pushed, crlf('---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-28)\n\n- Commits: "First change", "Second change", "Close ticket" and this commit.\n- Tests: unit green.\n'));
 });
 
-test("a ticket edited during the rebase stops kit pr before it names commits, and the edit enters no commit", t => {
+if (mine()) test("a ticket edited during the rebase stops kit pr before it names commits, and the edit enters no commit", t => {
   const f = fixture(t), peer = f.peer();
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   writeFileSync(join(peer, "upstream.txt"), "upstream\n");
@@ -3147,7 +3149,7 @@ test("a ticket edited during the rebase stops kit pr before it names commits, an
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a rerun after a fix commit names the earlier subjects commit and adds a second one", t => {
+if (mine()) test("a rerun after a fix commit names the earlier subjects commit and adds a second one", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   assert.equal(f.run(["--ticket", "ticket.md", "--no-merge"]).status, 0);
@@ -3159,7 +3161,7 @@ test("a rerun after a fix commit names the earlier subjects commit and adds a se
   assert.equal(f.git("log", "--format=%s", "origin/dev..HEAD").split("\n").filter(subject => subject === "docs: ticket commits by subject").length, 2);
 });
 
-test("a clean review saved before the subjects commit is still reused after a rebase onto a moved base", t => {
+if (mine()) test("a clean review saved before the subjects commit is still reused after a rebase onto a moved base", t => {
   const f = fixture(t), peer = f.peer();
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   f.saveReview(cleanReview);
@@ -3172,7 +3174,7 @@ test("a clean review saved before the subjects commit is still reused after a re
   assert.equal(f.calls().filter(claudeReview).length, 0);
 });
 
-test("after a rebase merge rewrites every commit, kit pr prints each landed SHA and names a subject it cannot find", t => {
+if (mine()) test("after a rebase merge rewrites every commit, kit pr prints each landed SHA and names a subject it cannot find", t => {
   for (const [rename, other] of [["", ""], ["Second change", ""], ["", "Second change"]]) {
     const f = fixture(t), peer = f.peer();
     f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
@@ -3191,7 +3193,7 @@ test("after a rebase merge rewrites every commit, kit pr prints each landed SHA 
   }
 });
 
-test("without a merge commit to walk back from, the landed lines say they were not checked and the merge still counts", t => {
+if (mine()) test("without a merge commit to walk back from, the landed lines say they were not checked and the merge still counts", t => {
   for (const [overrides, reason] of [[{}, /^landed: not checked \(.+\)$/m], [{ FAKE_VIEW_ERROR: "1" }, /^landed: not checked \(GitHub named no merge commit\)$/m]] as const) {
     const f = fixture(t), result = f.run(["--ticket", "ticket.md"], overrides);
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -3201,7 +3203,7 @@ test("without a merge commit to walk back from, the landed lines say they were n
   }
 });
 
-test("lines after a Commits line that are not indented under it, or are list items, survive the rewrite", t => {
+if (mine()) test("lines after a Commits line that are not indented under it, or are list items, survive the rewrite", t => {
   const f = fixture(t);
   const ticket = '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-28)\n\n**Commits:** abc1234\n  (round 1)\nTests: green.\n1. Numbered note.\n';
   f.commit("Close ticket", "ticket.md", ticket);
@@ -3211,7 +3213,7 @@ test("lines after a Commits line that are not indented under it, or are list ite
     '**Commits:** "First change", "Second change", "Close ticket" and this commit.'));
 });
 
-test("only the commit list is rewritten: text after its sentence end, the label and the lines after it stay", t => {
+if (mine()) test("only the commit list is rewritten: text after its sentence end, the label and the lines after it stay", t => {
   const named = '"First change", "Second change", "Close ticket" and this commit';
   for (const [before, after] of [
     ["- Commits: abc1234 (build). Evidence: RESULT: ok unit 1/1.", `- Commits: ${named}. Evidence: RESULT: ok unit 1/1.`],
@@ -3231,7 +3233,7 @@ test("only the commit list is rewritten: text after its sentence end, the label 
   }
 });
 
-test("a --dry-run and a --release leave the Commits line and HEAD alone", t => {
+if (mine()) test("a --dry-run and a --release leave the Commits line and HEAD alone", t => {
   for (const args of [["--dry-run"], ["--base", "main", "--release"]]) {
     const f = fixture(t);
     const head = f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
@@ -3243,7 +3245,7 @@ test("a --dry-run and a --release leave the Commits line and HEAD alone", t => {
   }
 });
 
-test("a commit with kit's subject that changes more than the ticket is not left out of the patch, so a fresh review runs", t => {
+if (mine()) test("a commit with kit's subject that changes more than the ticket is not left out of the patch, so a fresh review runs", t => {
   const f = fixture(t), peer = f.peer();
   f.saveReview(cleanReview);
   writeFileSync(join(f.root, "file.txt"), "changed\n");
@@ -3257,7 +3259,7 @@ test("a commit with kit's subject that changes more than the ticket is not left 
   assert.equal(f.calls().filter(claudeReview).length, 1);
 });
 
-test("a refused subjects commit fails at its step and leaves the ticket as it was", t => {
+if (mine()) test("a refused subjects commit fails at its step and leaves the ticket as it was", t => {
   const f = fixture(t);
   const head = f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   gitAround(f.bin, "commit", { before: "echo 'message refused' >&2; exit 1" });
@@ -3269,7 +3271,7 @@ test("a refused subjects commit fails at its step and leaves the ticket as it wa
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a behind retry rebases the subjects commit without adding another, and reuses the review", t => {
+if (mine()) test("a behind retry rebases the subjects commit without adding another, and reuses the review", t => {
   const f = fixture(t), peer = f.peer();
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   const result = f.run(["--ticket", "ticket.md"], { FAKE_BEHIND: "1", FAKE_ADVANCE: peer });
@@ -3283,7 +3285,7 @@ test("a behind retry rebases the subjects commit without adding another, and reu
   assert.match(f.gitAt(f.origin, "show", `${pushed}:ticket.md`), /^- Commits: "First change", "Second change", "Close ticket" and this commit\.$/m);
 });
 
-test("push rejection and an unparseable create URL fail at their steps", t => {
+if (mine()) test("push rejection and an unparseable create URL fail at their steps", t => {
   const f = fixture(t), hook = join(f.origin, "hooks/pre-receive");
   writeFileSync(hook, "#!/bin/sh\necho 'push refused' >&2\nexit 1\n"); chmodSync(hook, 0o755);
   const rejected = f.run(); assert.equal(rejected.status, 1); assert.match(rejected.stdout, /RESULT: fail push:/);
@@ -3308,7 +3310,7 @@ function asEditor(body: () => void) {
   }
 }
 
-test("each path reaches a tier and the highest present wins", () => asEditor(() => {
+if (mine()) test("each path reaches a tier and the highest present wins", () => asEditor(() => {
   assert.deepEqual(classify(rows("README.md", "docs/agents/runner.md", "docs/work/x/tickets/1-a.md", "GLOSSARY.md")),
     { tier: "docs", reason: "4 files, all docs", docs: true });
   assert.deepEqual(classify(rows("tests/a.test.ts", "fixtures/native-starter/index.html", "tests/native-save/x.spec.ts")),
@@ -3330,7 +3332,7 @@ test("each path reaches a tier and the highest present wins", () => asEditor(() 
   assert.deepEqual(parseChanges("M\tdocs/a.md\nD\tsrc/b.css\n"), [{ status: "M", path: "docs/a.md" }, { status: "D", path: "src/b.css" }]);
 }));
 
-test("tier steps: docs skips unit, specs and review; full keeps today's set and checks tickets when docs changed", () => {
+if (mine()) test("tier steps: docs skips unit, specs and review; full keeps today's set and checks tickets when docs changed", () => {
   assert.deepEqual(checkSteps({ tier: "docs", docs: true }), { steps: ["tickets", "unit-files"], review: false });
   assert.deepEqual(checkSteps({ tier: "css", docs: false }), { steps: ["colours", "specs"], review: true });
   assert.deepEqual(checkSteps({ tier: "css", docs: true }), { steps: ["colours", "tickets", "unit-files", "specs"], review: true });
@@ -3341,7 +3343,7 @@ test("tier steps: docs skips unit, specs and review; full keeps today's set and 
   assert.deepEqual(checkSteps({ tier: "full", docs: true, cleanGuard: true }).steps, ["check", "unit", "kit-clean", "lint", "tickets", "specs"]);
 });
 
-test("focused unit files: changed tests, tests naming a changed helper or fixture, and docs guards", () => asEditor(() => {
+if (mine()) test("focused unit files: changed tests, tests naming a changed helper or fixture, and docs guards", () => asEditor(() => {
   const sources = { "tests/a.test.ts": "", "tests/b.test.ts": 'import "./fakes/memory-workspace.ts"; readFileSync("fixtures/native-starter/x")',
     "tests/code-map.test.ts": "", "tests/c.test.ts": "" };
   const changes = [...rows("tests/a.test.ts", "tests/fakes/memory-workspace.ts", "docs/x.md"), { status: "D", path: "tests/c.test.ts" }];
@@ -3354,7 +3356,24 @@ test("focused unit files: changed tests, tests naming a changed helper or fixtur
     ["tests/code-map.test.ts", "tests/owner-setup.test.ts"]);
 }));
 
-test("a docs-only PR runs only doc guards, skips Claude's review but not the second look, and still waits for CI and merges", t => {
+if (mine()) test("focused unit files see what a test file's local modules use, so kit pr's shares follow its helpers", () => asEditor(() => {
+  const share = 'pickShare(0, 6);\nawait import("./kit-pr-cases.ts");';
+  const files: Record<string, string> = { "tests/kit-pr-cases.ts": 'import { stub } from "./support/github-stub.ts";\nreadFileSync("docs/guide.md")',
+    "lib.mjs": "// mentions github-stub and docs/guide.md" };
+  const read = (path: string) => files[path];
+  const sources = withLocalImports({ "tests/kit-pr-1.test.ts": share, "tests/other.test.ts": 'import "./kit-pr-1.test.ts"',
+    "tests/fixture.test.ts": 'write("x.test.ts", `import { a } from "./missing.ts"`)', "tests/lib.test.ts": 'import x from "../lib.mjs"' }, read);
+  assert.deepEqual(focusedUnitFiles(rows("tests/support/github-stub.ts"), { tier: "tests", docs: false }, sources), ["tests/kit-pr-1.test.ts"]);
+  assert.deepEqual(focusedUnitFiles(rows("docs/guide.md"), { tier: "docs", docs: true }, sources), ["tests/kit-pr-1.test.ts"]);
+  // Another test file it imports is not read again: that file is a unit test of its own.
+  assert.equal(sources["tests/other.test.ts"], 'import "./kit-pr-1.test.ts"');
+  // Kit or app code a test imports is not read: its text would match helper names it never uses.
+  assert.equal(sources["tests/lib.test.ts"], 'import x from "../lib.mjs"');
+  // An import named inside a fixture string, with no file behind it, is skipped.
+  assert.equal(sources["tests/fixture.test.ts"], 'write("x.test.ts", `import { a } from "./missing.ts"`)');
+}));
+
+if (mine()) test("a docs-only PR runs only doc guards, skips Claude's review but not the second look, and still waits for CI and merges", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n", "AGENTS.md": "# Agents\n" }), result = f.run();
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok merged #73/);
   assert.match(result.stdout, /^tier: docs \(2 files, all docs\)$/m); assert.match(result.stdout, /review: skipped \(docs tier\)/);
@@ -3373,7 +3392,7 @@ test("a docs-only PR runs only doc guards, skips Claude's review but not the sec
   assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look by grok-4\.7 \(Grok\)\.\n<!-- \/review-loop -->/);
 });
 
-test("a docs-only PR whose second look no model can take says so in its review block", t => {
+if (mine()) test("a docs-only PR whose second look no model can take says so in its review block", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n", "AGENTS.md": "# Agents\n" }), result = f.run([], { FAKE_SECOND: "skip" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
@@ -3381,7 +3400,7 @@ test("a docs-only PR whose second look no model can take says so in its review b
   assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nsecond look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)\n<!-- \/review-loop -->/);
 });
 
-test("a docs-only PR's review block carries the second look's ledger rows and the verdict when it found something", t => {
+if (mine()) test("a docs-only PR's review block carries the second look's ledger rows and the verdict when it found something", t => {
   const files = { "docs/guide.md": "# Guide\n", "AGENTS.md": "# Agents\n" };
   const nit = fixture(t, files), merged = nit.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:2 P3 a second-look nit.\n" });
   assert.equal(merged.status, 0, merged.stdout + merged.stderr);
@@ -3398,14 +3417,14 @@ test("a docs-only PR's review block carries the second look's ledger rows and th
   assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\): .*the second look found this\. \|$/m);
 });
 
-test("dry-run on a docs-only change leaves GPT out of the second look's order even with --full", t => {
+if (mine()) test("dry-run on a docs-only change leaves GPT out of the second look's order even with --full", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" }), result = f.run(["--dry-run", "--full"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^second look: dx \(docs\/guide\.md\) grok-4\.7, else opencode\/deepseek-v4\.1-flash-free$/m);
   assert.doesNotMatch(result.stdout, /^second look: .*gpt-/m);
 });
 
-test("dry-run on a docs-only change whose row lists only GPT says there is no model, never a bare line", t => {
+if (mine()) test("dry-run on a docs-only change whose row lists only GPT says there is no model, never a bare line", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" });
   const only = join(f.dir, "gpt-only.json");
   const row = { order: ["gpt-6.1-sol"], checked: "2026-11-10" };
@@ -3415,7 +3434,7 @@ test("dry-run on a docs-only change whose row lists only GPT says there is no mo
   assert.match(result.stdout, /^second look: dx \(docs\/guide\.md\) no model \(GPT never looks at a docs-only change\)$/m);
 });
 
-test("dry-run on a prose-only change in a project with no paths.docs leaves GPT out; its checks stay those of code", t => {
+if (mine()) test("dry-run on a prose-only change in a project with no paths.docs leaves GPT out; its checks stay those of code", t => {
   const settings = { project: "techies-playground", branches: { land: "dev" } };
   const f = fixture(t, { "docs/changes/2026-11-15-note.md": "# Note\n" }, {}, { settings }), result = f.run(["--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -3424,7 +3443,7 @@ test("dry-run on a prose-only change in a project with no paths.docs leaves GPT 
   assert.doesNotMatch(result.stdout, /^second look: .*gpt-/m);
 });
 
-test("docs-only for GPT: paths.docs, else a prose file that paths.tests and paths.css leave as code, even beside a paths.docs", () => {
+if (mine()) test("docs-only for GPT: paths.docs, else a prose file that paths.tests and paths.css leave as code, even beside a paths.docs", () => {
   const change = (...paths: string[]) => paths.map(path => ({ status: "M", path }));
   const tested = { paths: { tests: ["^tests/"] } };
   assert.equal(docsOnly(change("docs/a.md"), tested), true);
@@ -3441,7 +3460,7 @@ test("docs-only for GPT: paths.docs, else a prose file that paths.tests and path
   assert.equal(docsOnly(change("notes/x.md", "src/x.ts"), own), false);
 });
 
-test("a tests-only PR runs check, the affected unit files, lint, specs and the review", t => {
+if (mine()) test("a tests-only PR runs check, the affected unit files, lint, specs and the review", t => {
   const f = fixture(t, { "tests/a.test.ts": "// changed\n", "tests/fakes/thing.ts": "export {};\n" }), result = f.run(["--no-merge"]);
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /^tier: tests \(2 files, all tests\)$/m);
   const calls = f.calls();
@@ -3451,7 +3470,7 @@ test("a tests-only PR runs check, the affected unit files, lint, specs and the r
   assert.ok(f.body().includes("- scripts/agents/unit.sh tests/a.test.ts tests/b.test.ts: ok"));
 });
 
-test("a code PR that also changes a ticket file runs the ticket check, and a code-only PR does not", t => {
+if (mine()) test("a code PR that also changes a ticket file runs the ticket check, and a code-only PR does not", t => {
   const docs = fixture(t, { "src/app.ts": "export {};\n", "docs/wayfinder/m/tickets/01-x.md": "---\nstatus: closed\n---\n" });
   const withTicket = docs.run(["--no-merge"]);
   assert.equal(withTicket.status, 0, withTicket.stderr); assert.match(withTicket.stdout, /^tier: full \(2 files, src\/app\.ts is code\)$/m);
@@ -3462,7 +3481,7 @@ test("a code PR that also changes a ticket file runs the ticket check, and a cod
   assert.deepEqual(code.calls().filter(call => call.tool === "tickets.mjs"), []);
 });
 
-test("a KIT_HOME outside the project runs its own unit.sh by absolute path, as the PR body says", t => {
+if (mine()) test("a KIT_HOME outside the project runs its own unit.sh by absolute path, as the PR body says", t => {
   const f = fixture(t, { "tests/a.test.ts": "// changed\n" });
   const home = join(f.dir, "kit-home");
   mkdirSync(home);
@@ -3474,7 +3493,7 @@ test("a KIT_HOME outside the project runs its own unit.sh by absolute path, as t
   assert.ok(f.body().includes(`- ${join(home, "unit.sh")} tests/a.test.ts: ok`), f.body());
 });
 
-test("a KIT_HOME at the project root runs ./unit.sh inside the key lock, including when KIT_HOME is relative", t => {
+if (mine()) test("a KIT_HOME at the project root runs ./unit.sh inside the key lock, including when KIT_HOME is relative", t => {
   for (const kitHomeValue of ["root", "."] as const) {
     const f = fixture(t, { "tests/a.test.ts": "// changed\n" });
     f.git("checkout", "dev");
@@ -3505,7 +3524,7 @@ test("a KIT_HOME at the project root runs ./unit.sh inside the key lock, includi
   assert.ok(outside.body().includes(`- ${join(home, "unit.sh")} tests/a.test.ts: ok`), outside.body());
 });
 
-test("a docs-tier PR with a KIT_HOME outside the project runs that home's tickets.mjs, as the PR body says", t => {
+if (mine()) test("a docs-tier PR with a KIT_HOME outside the project runs that home's tickets.mjs, as the PR body says", t => {
   const f = fixture(t, { "docs/work/01-x.md": "---\ntitle: X\n---\n" });
   const home = join(f.dir, "kit-home");
   mkdirSync(home);
@@ -3518,7 +3537,7 @@ test("a docs-tier PR with a KIT_HOME outside the project runs that home's ticket
   assert.ok(f.body().includes(`- node ${join(home, "tickets.mjs")} check --closed-since origin/dev: ok`), f.body());
 });
 
-test("a CSS-only PR runs the colour check and specs, keeps the review and reminds about shots", t => {
+if (mine()) test("a CSS-only PR runs the colour check and specs, keeps the review and reminds about shots", t => {
   // A lead's waiver passes the feature-list guard without adding a docs file; the clean review waives nothing else.
   const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" });
   const result = f.run(["--no-merge", "--waive", "Lead accepts"], { ASE_OWNER: "ke-lead" });
@@ -3530,7 +3549,7 @@ test("a CSS-only PR runs the colour check and specs, keeps the review and remind
   for (const name of ["specs", "review"]) assert.ok(calls.some(call => call.tool === "fake-kit" && call.args[0] === name), name);
 });
 
-test("visible paths: CSS, components, ui, page builder except rules, icons and index.html", () => asEditor(() => {
+if (mine()) test("visible paths: CSS, components, ui, page builder except rules, icons and index.html", () => asEditor(() => {
   for (const path of ["src/styles/app.css", "src/page-builder/panel.css", "src/components/button.ts", "src/ui/menu.ts",
     "src/page-builder/edit-bar.ts", "src/icons.ts", "index.html"]) assert.equal(visiblePath(path), true, path);
   for (const path of ["src/page-builder/rules/sections.ts", "src/main.ts", "worker/a.css", "docs/agents/features.md",
@@ -3553,7 +3572,7 @@ test("visible paths: CSS, components, ui, page builder except rules, icons and i
     assert.deepEqual(featureListGuard(changes), { ok: true });
 }));
 
-test("a visible change without the feature list or a Done line stops before checks, push or CI", t => {
+if (mine()) test("a visible change without the feature list or a Done line stops before checks, push or CI", t => {
   for (const ticket of [false, true]) {
     const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" }), result = f.run(ticket ? ["--ticket", "ticket.md"] : []);
     assert.equal(result.status, 1);
@@ -3565,7 +3584,7 @@ test("a visible change without the feature list or a Done line stops before chec
   }
 });
 
-test("a visible change proceeds with a features.md change, a Done line or a lead's waiver, and the PR body says which", t => {
+if (mine()) test("a visible change proceeds with a features.md change, a Done line or a lead's waiver, and the PR body says which", t => {
   const css = { "src/styles/app.css": "a { color: var(--ink); }\n" };
   const done = '---\ntitle: "Ticket title"\n---\n\nTask\n\n## Done (2026-10-25)\n\nRenamed a token.\nFeature list: no change (token rename only)\n';
   for (const [changes, args, overrides, line] of [
@@ -3581,7 +3600,7 @@ test("a visible change proceeds with a features.md change, a Done line or a lead
   }
 });
 
-test("the UX guard: a visible change needs a kit ux result for the files as they are now, or a reason it is not visible", () => {
+if (mine()) test("the UX guard: a visible change needs a kit ux result for the files as they are now, or a reason it is not visible", () => {
   const files = { "src/ui/menu.ts": "aaa", "src/styles/app.css": "bbb" };
   const record = { branch: "feature/x", head: "0123456789abcdef", files, list: "fff", ok: true, summary: "2 features tried, 0 scripted findings, 2 fine, 0 looks off, 0 broken", partial: null };
   const guard = (extra: Record<string, unknown> = {}) => uxGuard({ branch: "feature/x", files, record, featureList: "fff", ...extra });
@@ -3650,7 +3669,7 @@ function uxResult(f: ReturnType<typeof fixture>, fields: Record<string, unknown>
     summary: "1 features tried, 0 scripted findings, 1 fine, 0 looks off, 0 broken", partial: null, ...fields });
 }
 
-test("a visible change without a fresh kit ux result stops before checks, push or CI, and says what to run", t => {
+if (mine()) test("a visible change without a fresh kit ux result stops before checks, push or CI, and says what to run", t => {
   const f = fixture(t, visibleChange);
   const none = f.run();
   assert.equal(none.status, 1);
@@ -3675,7 +3694,7 @@ test("a visible change without a fresh kit ux result stops before checks, push o
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a visible change lands with a fresh kit ux result or a reason it is not visible, and the PR body says which", t => {
+if (mine()) test("a visible change lands with a fresh kit ux result or a reason it is not visible, and the PR body says which", t => {
   const checked = fixture(t, visibleChange);
   uxResult(checked);
   const head = checked.head.slice(0, 7);
@@ -3718,7 +3737,7 @@ test("a visible change lands with a fresh kit ux result or a reason it is not vi
   assert.equal(both.status, 2); assert.match(both.stdout, /RESULT: fail invalid arguments: --not-visible has no use with --release: a release carries what each PR already passed/);
 });
 
-test("a rebase that brings a feature-list edit about other features keeps the kit ux result; one to a feature that covers the change does not", t => {
+if (mine()) test("a rebase that brings a feature-list edit about other features keeps the kit ux result; one to a feature that covers the change does not", t => {
   const entry = (id: string, file: string, how = "Open it.") => `### ${id} Name\n- Try: ${how}\n- Good: Calm.\n- Files: \`${file}\`\n\n`;
   // F-style-01 covers the stylesheet the branch changes, so the saved result holds one covering feature.
   const list = (top: string, end: string, how?: string) => `# Feature list\n\n${top}${entry("F-style-01", "src/styles/app.css", how)}\n\n\n\n\n## Notes\n\n${end}\n`;
@@ -3748,7 +3767,7 @@ test("a rebase that brings a feature-list edit about other features keeps the ki
   }
 });
 
-test("a visible file the branch deletes counts as checked once kit ux saw it gone, and a failed result is not talked away", t => {
+if (mine()) test("a visible file the branch deletes counts as checked once kit ux saw it gone, and a failed result is not talked away", t => {
   const f = fixture(t), peer = f.peer();
   mkdirSync(join(peer, "src/styles"), { recursive: true });
   writeFileSync(join(peer, "src/styles/app.css"), "a { color: var(--ink); }\n");
@@ -3770,7 +3789,7 @@ test("a visible file the branch deletes counts as checked once kit ux saw it gon
   assert.equal(f.calls().slice(calls).some(call => call.tool === "gh" || call.tool === "npm"), false);
 });
 
-test("a behind retry whose rebase changes a visible file kit ux checked stops before the new head is pushed", t => {
+if (mine()) test("a behind retry whose rebase changes a visible file kit ux checked stops before the new head is pushed", t => {
   const f = fixture(t), peer = f.peer();
   // The base holds the stylesheet; the branch changes its first line and kit ux checks that.
   const sheet = (first: string, last: string) => `a { color: ${first}; }\n\n\n\n\n\n\nz { color: ${last}; }\n`;
@@ -3796,14 +3815,14 @@ test("a behind retry whose rebase changes a visible file kit ux checked stops be
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-test("a missing --ticket file fails at the features step before push", t => {
+if (mine()) test("a missing --ticket file fails at the features step before push", t => {
   const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" }), result = f.run(["--ticket", "missing.md"]);
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail features: .*ENOENT/);
   assert.equal(f.gitAt(f.origin, "branch", "--list", "feature/kit-pr"), "");
   assert.equal(f.calls().some(call => call.tool === "gh"), false);
 });
 
-test("a feature-list waiver at merge goes in a PR comment, the body and the scoreboard, beside waived findings", t => {
+if (mine()) test("a feature-list waiver at merge goes in a PR comment, the body and the scoreboard, beside waived findings", t => {
   const css = { "src/styles/app.css": "a { color: var(--ink); }\n" };
   const f = fixture(t, css), result = f.run(["--waive", "Lead accepts"], { ASE_OWNER: "ke-lead" });
   assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /RESULT: ok merged #73/);
@@ -3818,20 +3837,20 @@ test("a feature-list waiver at merge goes in a PR comment, the body and the scor
   assert.equal(JSON.parse(readFileSync(join(both.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8")).landed.waived, "1 finding: Lead accepts");
 });
 
-test("a release with a missing --ticket skips the guard's read and fails at the body step", t => {
+if (mine()) test("a release with a missing --ticket skips the guard's read and fails at the body step", t => {
   const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" });
   const result = f.run(["--release", "--base", "main", "--dry-run", "--ticket", "missing.md"]);
   assert.equal(result.status, 1); assert.match(result.stdout, /RESULT: fail body: .*ENOENT/);
 });
 
-test("a release skips the feature-list guard: its slices passed it on the way into dev", t => {
+if (mine()) test("a release skips the feature-list guard: its slices passed it on the way into dev", t => {
   const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" }), result = f.run(["--release", "--base", "main", "--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
   assert.doesNotMatch(result.stdout, /Feature list/); assert.doesNotMatch(result.stderr, /problem:/);
   assert.doesNotMatch(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Feature list/);
 });
 
-test("page-builder rules, docs-only and tests-only PRs are untouched by the feature-list guard", t => {
+if (mine()) test("page-builder rules, docs-only and tests-only PRs are untouched by the feature-list guard", t => {
   for (const changes of [{ "src/page-builder/rules/sections.ts": "export {};\n" }, { "docs/guide.md": "# Guide\n" }, { "tests/a.test.ts": "// changed\n" }]) {
     const f = fixture(t, changes), result = f.run(["--no-merge"]);
     assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /RESULT: ok opened #73/);
@@ -3839,7 +3858,7 @@ test("page-builder rules, docs-only and tests-only PRs are untouched by the feat
   }
 });
 
-test("--full forces today's checks on a docs-only PR; a failing doc guard stops before push", t => {
+if (mine()) test("--full forces today's checks on a docs-only PR; a failing doc guard stops before push", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" }), result = f.run(["--full", "--no-merge"]);
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /^tier: full \(1 file, --full\)$/m);
   assert.deepEqual(f.calls().filter(call => call.tool === "npm").map(call => call.args), [["run", "check"], ["test"], ["run", "lint"]]);
@@ -3853,7 +3872,7 @@ test("--full forces today's checks on a docs-only PR; a failing doc guard stops 
 
 const minorReview = cleanReview.replace("Spec: none.", "Spec: P2: Minor defect.").replace("Validation gaps: none.", "Validation gaps: Add coverage.");
 
-for (const pending of [false, true]) test(`a should (P2) still blocks with only two completed rounds (pending=${pending})`, t => {
+for (const pending of [false, true]) if (mine()) test(`a should (P2) still blocks with only two completed rounds (pending=${pending})`, t => {
   const f = fixture(t);
   f.rounds(pending ? 3 : 2, pending ? 3 : undefined);
   const report = cleanReview.replace("Spec: none.", "Spec: P2: Real minor defect.");
@@ -3866,7 +3885,7 @@ for (const pending of [false, true]) test(`a should (P2) still blocks with only 
 });
 
 // Review loop, nits: a review that returns only nits needs no fix round and does not block, whatever the round count.
-for (const rounds of [0, 2]) test(`a review with only nits (a P3 and a validation gap) lands, with the nits as follow-ups (${rounds} rounds)`, t => {
+for (const rounds of [0, 2]) if (mine()) test(`a review with only nits (a P3 and a validation gap) lands, with the nits as follow-ups (${rounds} rounds)`, t => {
   const f = fixture(t);
   if (rounds) f.rounds(rounds);
   const report = cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect.").replace("Validation gaps: none.", "Validation gaps: Add coverage.");
@@ -3879,7 +3898,7 @@ for (const rounds of [0, 2]) test(`a review with only nits (a P3 and a validatio
 
 // TOOLS-360 second look: a release's review that commits follow-ups to a tracked ticket moves the cut past origin/dev,
 // so the line it prints cuts it again first, and run as written lands the same PR with the follow-ups written again.
-test("a release whose review commits follow-ups to its tracked ticket names the re-cut, and the line run as written lands the same PR", t => {
+if (mine()) test("a release whose review commits follow-ups to its tracked ticket names the re-cut, and the line run as written lands the same PR", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   const nits = cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect.");
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt");
@@ -3907,7 +3926,7 @@ test("a release whose review commits follow-ups to its tracked ticket names the 
 
 // TOOLS-337: kit brief writes briefs into the ignored .scratch folder, and kit pr --ticket takes them; a ticket git ignores
 // is no file of the repo, so its follow-ups note is written there and no commit is made for it.
-test("follow-ups for a --ticket file in an ignored folder are written into it, with no commit, and the PR goes on", t => {
+if (mine()) test("follow-ups for a --ticket file in an ignored folder are written into it, with no commit, and the PR goes on", t => {
   const f = fixture(t);
   const brief = ".scratch/briefs/TOOLS-1.md", ticket = '---\ntitle: "Brief title"\n---\n\n## Done (2026-11-19)\n\nImplemented.\n';
   mkdirSync(join(f.root, ".scratch/briefs"), { recursive: true }); writeFileSync(join(f.root, brief), ticket);
@@ -3927,7 +3946,7 @@ test("follow-ups for a --ticket file in an ignored folder are written into it, w
 });
 
 // A brief kit brief wrote in another checkout (the lead's main one) lies outside the repo kit pr runs in (TOOLS-337, producer #25).
-test("follow-ups for a --ticket file outside the repo are written into it, with no commit, and the PR goes on", t => {
+if (mine()) test("follow-ups for a --ticket file outside the repo are written into it, with no commit, and the PR goes on", t => {
   const f = fixture(t);
   const brief = join(f.main, ".scratch/kit-briefs/TOOLS-1-build.md"), ticket = '---\ntitle: "Brief title"\n---\n\n## Done (2026-11-19)\n\nImplemented.\n';
   mkdirSync(dirname(brief), { recursive: true }); writeFileSync(brief, ticket);
@@ -3943,7 +3962,7 @@ test("follow-ups for a --ticket file outside the repo are written into it, with 
 
 // git check-ignore itself fails (exit 128) for a path through a symlinked folder: kit pr cannot tell whether the ticket is
 // a repo file, so it stops and names why instead of guessing, and makes no follow-ups commit.
-test("a --ticket file through a symlinked folder, which git check-ignore cannot judge, stops the run with no commit", t => {
+if (mine()) test("a --ticket file through a symlinked folder, which git check-ignore cannot judge, stops the run with no commit", t => {
   const f = fixture(t);
   const outside = tempOutsideGit("kit-pr-linked-");
   t.after(() => rmSync(outside, { recursive: true, force: true }));
@@ -3958,7 +3977,7 @@ test("a --ticket file through a symlinked folder, which git check-ignore cannot 
   assert.equal(f.git("rev-parse", "HEAD"), reviewed, "no follow-ups commit is made");
 });
 
-test("a --ticket file git ignores whose Done names its commits gets no commit for them, and the PR goes on", t => {
+if (mine()) test("a --ticket file git ignores whose Done names its commits gets no commit for them, and the PR goes on", t => {
   const f = fixture(t);
   const brief = ".scratch/briefs/TOOLS-1.md", ticket = '---\ntitle: "Brief title"\n---\n\n## Done (2026-11-19)\n\nCommits: none.\n';
   mkdirSync(join(f.root, ".scratch/briefs"), { recursive: true }); writeFileSync(join(f.root, brief), ticket);
@@ -3969,7 +3988,7 @@ test("a --ticket file git ignores whose Done names its commits gets no commit fo
   assert.equal(readFileSync(join(f.root, brief), "utf8"), ticket);
 });
 
-for (const local of [false, true]) for (const source of ["saved", "fresh"]) test(`three completed rounds merge follow-ups, preserve coverage and avoid duplicates (local=${local}, source=${source})`, t => {
+for (const local of [false, true]) for (const source of ["saved", "fresh"]) if (mine()) test(`three completed rounds merge follow-ups, preserve coverage and avoid duplicates (local=${local}, source=${source})`, t => {
   const f = fixture(t);
   const ticket = '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n## Notes\n\nKeep this section.\n';
   f.commit("Close ticket", "ticket.md", ticket);
@@ -4004,7 +4023,7 @@ for (const local of [false, true]) for (const source of ["saved", "fresh"]) test
   assert.equal(f.calls().filter(claudeReview).length, expectedReviews);
 });
 
-for (const defect of ["P0: Broken build.", "P1: Serious defect.", "a.ts:1 No readable severity."]) test(`three rounds still block ${defect}`, t => {
+for (const defect of ["P0: Broken build.", "P1: Serious defect.", "a.ts:1 No readable severity."]) if (mine()) test(`three rounds still block ${defect}`, t => {
   const f = fixture(t); f.rounds(3);
   const report = minorReview.replace("Standards: none.", `Standards: ${defect}`);
   f.saveReview(report);
@@ -4015,14 +4034,14 @@ for (const defect of ["P0: Broken build.", "P1: Serious defect.", "a.ts:1 No rea
   assert.equal(f.ghCalls("merge").length, 0);
 });
 
-test("three rounds still fail closed on unreadable review", t => {
+if (mine()) test("three rounds still fail closed on unreadable review", t => {
   const f = fixture(t); f.rounds(3); f.saveReview("REVIEW_STATUS: complete\nNo structured review.");
   const result = f.run();
   assert.equal(result.status, 1);
   assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
 });
 
-test("a follow-ups commit after the subjects commit names it and becomes this commit; a rerun adds nothing", t => {
+if (mine()) test("a follow-ups commit after the subjects commit names it and becomes this commit; a rerun adds nothing", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   f.rounds(3);
@@ -4039,7 +4058,7 @@ test("a follow-ups commit after the subjects commit names it and becomes this co
   assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), ticket);
 });
 
-test("ticket-only coverage excludes any other changed path", t => {
+if (mine()) test("ticket-only coverage excludes any other changed path", t => {
   const f = fixture(t); f.rounds(3); f.saveReview(minorReview);
   f.commit("New implementation", "file.txt", "changed after review\n");
   const result = f.run(["--ticket", "ticket.md"]);
@@ -4047,7 +4066,7 @@ test("ticket-only coverage excludes any other changed path", t => {
   assert.equal(f.calls().filter(claudeReview).length, 1);
 });
 
-test("waiver and non-blocking follow-ups are recorded separately after three rounds", t => {
+if (mine()) test("waiver and non-blocking follow-ups are recorded separately after three rounds", t => {
   const f = fixture(t); f.rounds(3);
   const report = minorReview.replace("Standards: none.", "Standards: P1: Serious defect.");
   const result = f.run(["--waive", "1 finding: Lead accepts risk"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report });
@@ -4059,7 +4078,7 @@ test("waiver and non-blocking follow-ups are recorded separately after three rou
 });
 
 
-test("follow-ups extend an existing subsection without duplicating existing lines", t => {
+if (mine()) test("follow-ups extend an existing subsection without duplicating existing lines", t => {
   const f = fixture(t); f.rounds(3);
   f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n### Follow-ups\n\n- Spec (P2): P2: Minor defect.\n\n### Evidence\n\nKeep evidence.\n');
   f.saveReview(minorReview);
@@ -4075,7 +4094,7 @@ const long = `P2: ${"Evidence names the file and line. ".repeat(6)}Fix: keep the
 const longGap = `${"Test to add: a case that names its fixture. ".repeat(4)}Assert the whole sentence.`;
 const followupTicket = (lines: string[]) => `---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n${lines.length ? `\n### Follow-ups\n\n${lines.join("\n")}\n` : ""}`;
 
-test("a follow-up longer than 160 characters reaches the ticket in full and the PR summary marks the cut", t => {
+if (mine()) test("a follow-up longer than 160 characters reaches the ticket in full and the PR summary marks the cut", t => {
   const f = fixture(t); f.rounds(3);
   f.commit("Close ticket", "ticket.md", followupTicket([]));
   assert.ok(long.length > 160);
@@ -4096,7 +4115,7 @@ test("a follow-up longer than 160 characters reaches the ticket in full and the 
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
 });
 
-for (const [length, cut] of [[160, false], [161, true]] as const) test(`a ${length}-character follow-up ${cut ? "is" : "is not"} marked … in the PR summary`, t => {
+for (const [length, cut] of [[160, false], [161, true]] as const) if (mine()) test(`a ${length}-character follow-up ${cut ? "is" : "is not"} marked … in the PR summary`, t => {
   const f = fixture(t); f.rounds(3);
   const text = `P2: ${"x".repeat(length - 4)}`;
   f.saveReview(minorReview.replace("P2: Minor defect.", text));
@@ -4106,7 +4125,7 @@ for (const [length, cut] of [[160, false], [161, true]] as const) test(`a ${leng
   assert.ok(f.ghCalls("comment").at(-1)?.body?.includes(expected), f.ghCalls("comment").at(-1)?.body);
 });
 
-for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) test(`the PR summary cut keeps ${emoji} whole`, t => {
+for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) if (mine()) test(`the PR summary cut keeps ${emoji} whole`, t => {
   const f = fixture(t); f.rounds(3);
   const text = `P2: ${"x".repeat(155)}${emoji}${emoji} tail`;
   f.saveReview(minorReview.replace("P2: Minor defect.", text));
@@ -4116,7 +4135,7 @@ for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) test
   assert.ok(body.includes(`- Spec (P2): P2: ${"x".repeat(155)}${emoji}…\n`), body);
 });
 
-test("a rerun swaps follow-ups cut before full follow-ups for the full text and posts no second comment", t => {
+if (mine()) test("a rerun swaps follow-ups cut before full follow-ups for the full text and posts no second comment", t => {
   const f = fixture(t); f.rounds(3);
   const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`, oldGap = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
   f.commit("Close ticket", "ticket.md", followupTicket([oldSpec, oldGap]));
@@ -4138,7 +4157,7 @@ test("a rerun swaps follow-ups cut before full follow-ups for the full text and 
   assert.ok(!patched.includes(oldSummary), patched);
 });
 
-for (const eol of ["\n", "\r\n"]) test(`a rerun upgrades an old cut follow-up in place and adds a new one in full in one commit (${JSON.stringify(eol)})`, t => {
+for (const eol of ["\n", "\r\n"]) if (mine()) test(`a rerun upgrades an old cut follow-up in place and adds a new one in full in one commit (${JSON.stringify(eol)})`, t => {
   const f = fixture(t); f.rounds(3);
   const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`;
   f.commit("Close ticket", "ticket.md", followupTicket([oldSpec, "", "Kept note."]).replaceAll("\n", eol));
@@ -4152,7 +4171,7 @@ for (const eol of ["\n", "\r\n"]) test(`a rerun upgrades an old cut follow-up in
   assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
 });
 
-test("findings that share their first 160 characters each upgrade one old cut bullet", t => {
+if (mine()) test("findings that share their first 160 characters each upgrade one old cut bullet", t => {
   const f = fixture(t); f.rounds(3);
   const first = `${longGap} First.`, second = `${longGap} Second.`, old = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
   f.commit("Close ticket", "ticket.md", followupTicket([old, old]));
@@ -4165,7 +4184,7 @@ test("findings that share their first 160 characters each upgrade one old cut bu
 
 const minorLines = ["- Spec (P2): P2: Minor defect.", "- Validation gaps (gap): Add coverage."];
 
-test("a CRLF ticket without a Follow-ups section gets the new section in CRLF", t => {
+if (mine()) test("a CRLF ticket without a Follow-ups section gets the new section in CRLF", t => {
   const f = fixture(t); f.rounds(3);
   f.commit("Close ticket", "ticket.md", followupTicket([]).replaceAll("\n", "\r\n"));
   f.saveReview(minorReview);
@@ -4176,7 +4195,7 @@ test("a CRLF ticket without a Follow-ups section gets the new section in CRLF", 
   assert.doesNotMatch(ticket, /(?<!\r)\n/);
 });
 
-test("a CRLF Follow-ups section whose last bullet has no final newline gets new bullets in CRLF", t => {
+if (mine()) test("a CRLF Follow-ups section whose last bullet has no final newline gets new bullets in CRLF", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([minorLines[0]]).replaceAll("\n", "\r\n").replace(/\r\n$/, "");
   f.commit("Close ticket", "ticket.md", original);
@@ -4186,7 +4205,7 @@ test("a CRLF Follow-ups section whose last bullet has no final newline gets new 
   assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), `${original}\r\n${minorLines[1]}`);
 });
 
-test("a ticket with any CRLF joins a new bullet with CRLF, even inside an LF Follow-ups section", t => {
+if (mine()) test("a ticket with any CRLF joins a new bullet with CRLF, even inside an LF Follow-ups section", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([minorLines[0]]).replace('---\ntitle: "Ticket title"\n---\n', '---\r\ntitle: "Ticket title"\r\n---\r\n');
   f.commit("Close ticket", "ticket.md", original);
@@ -4196,7 +4215,7 @@ test("a ticket with any CRLF joins a new bullet with CRLF, even inside an LF Fol
   assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), original.replace(`${minorLines[0]}\n`, `${minorLines[0]}\r\n${minorLines[1]}\n`));
 });
 
-test("an old cut bullet beside its full line is left alone: file and HEAD unchanged, no third line", t => {
+if (mine()) test("an old cut bullet beside its full line is left alone: file and HEAD unchanged, no third line", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([`- Spec (P2): ${long.slice(0, 160)}`, `- Spec (P2): ${long}`, minorLines[1]]);
   f.commit("Close ticket", "ticket.md", original);
@@ -4208,7 +4227,7 @@ test("an old cut bullet beside its full line is left alone: file and HEAD unchan
   assert.equal(f.git("rev-parse", "HEAD"), before);
 });
 
-for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) test(`an old cut that split an emoji, written as U+FFFD, is upgraded to one full bullet with ${commented ? "no second comment" : "one new comment"} (${JSON.stringify(eol)})`, t => {
+for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (mine()) test(`an old cut that split an emoji, written as U+FFFD, is upgraded to one full bullet with ${commented ? "no second comment" : "one new comment"} (${JSON.stringify(eol)})`, t => {
   const f = fixture(t); f.rounds(3);
   const text = `P2: ${"x".repeat(155)}🙂🙂 tail`;
   // The old run cut 🙂 at unit 160 and wrote its lone surrogate as U+FFFD.
@@ -4238,7 +4257,7 @@ async function waitForFile(path: string) {
 }
 
 for (const phase of ["stage-before", "stage-after", "commit-before"]) for (const change of ["branch", "HEAD", "unrelated edit"])
-  test(`follow-up publication ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
+  if (mine()) test(`follow-up publication ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
     const count = await forEachAwait(race => {
       const f = fixture(t);
       f.rounds(3); f.saveReview(minorReview);
@@ -4314,7 +4333,7 @@ const staging = args.includes("add");
   });
 
 
-for (const eol of ["\n", "\r\n"]) test(`follow-ups create a dated Done section without changing Done when acceptance criteria (${JSON.stringify(eol)})`, t => {
+for (const eol of ["\n", "\r\n"]) if (mine()) test(`follow-ups create a dated Done section without changing Done when acceptance criteria (${JSON.stringify(eol)})`, t => {
   const f = fixture(t); f.rounds(3);
   const original = '---\ntitle: "Ticket title"\n---\n\n## Files\n\n- `file.txt`\n\n## Done when\n\n- Required behaviour is present.\n- Required coverage passes.\n'.replaceAll("\n", eol);
   f.commit("Write acceptance criteria", "ticket.md", original);
@@ -4332,7 +4351,7 @@ for (const eol of ["\n", "\r\n"]) test(`follow-ups create a dated Done section w
 });
 
 
-test("a concurrent git add cannot publish non-ticket paths from the private follow-up index", t => {
+if (mine()) test("a concurrent git add cannot publish non-ticket paths from the private follow-up index", t => {
   const f = fixture(t); f.rounds(3); f.saveReview(minorReview);
   // Just before the follow-ups commit, something stages another file in the index that commit uses.
   const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
@@ -4349,7 +4368,7 @@ test("a concurrent git add cannot publish non-ticket paths from the private foll
 
 const table = JSON.parse(readFileSync("second-look.json", "utf8")).kinds;
 
-test("dry-run names the second look's kind, its deciding path, its models in order, and its command", t => {
+if (mine()) test("dry-run names the second look's kind, its deciding path, its models in order, and its command", t => {
   // A visible change carries its feature-list line in a changed ticket: UX still comes before that DX path.
   const done = '---\ntitle: "Ticket title"\n---\n\n## Done\n\nFeature list: no change (test)\n';
   for (const [file, kind, extra] of [["docs/guide.md", "dx"], ["docs/agents/runner.md", "agent"], ["src/ui/panel.ts", "ux", { "ticket.md": done }], ["src/x.ts", "code"]] as const) {
@@ -4363,7 +4382,7 @@ test("dry-run names the second look's kind, its deciding path, its models in ord
   }
 });
 
-test("a second-look P1 blocks the merge like Claude's, after Claude's clean review", t => {
+if (mine()) test("a second-look P1 blocks the merge like Claude's, after Claude's clean review", t => {
   const f = fixture(t);
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n" });
   assert.equal(result.status, 1, result.stderr);
@@ -4375,14 +4394,14 @@ test("a second-look P1 blocks the merge like Claude's, after Claude's clean revi
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
 });
 
-test("when no model can take the second look the PR still lands and says why", t => {
+if (mine()) test("when no model can take the second look the PR still lands and says why", t => {
   const f = fixture(t), result = f.run([], { FAKE_SECOND: "skip" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /^second look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)$/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
 });
 
-test("a no-code PR whose diff is empty lands: kit review skips as nothing to review, and the PR says so", t => {
+if (mine()) test("a no-code PR whose diff is empty lands: kit review skips as nothing to review, and the PR says so", t => {
   const f = fixture(t), result = f.run([], { FAKE_EMPTY: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^review: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)$/m);
@@ -4392,7 +4411,7 @@ test("a no-code PR whose diff is empty lands: kit review skips as nothing to rev
   assert.match(block, /<!-- review-loop -->\nReview: nothing to review \(the diff against dev is empty\)\.\n\nsecond look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)\n<!-- \/review-loop -->/);
 });
 
-test("review-run.mjs's own review and second look, called in kit pr's process, skip a no-code change and the PR lands", t => {
+if (mine()) test("review-run.mjs's own review and second look, called in kit pr's process, skip a no-code change and the PR lands", t => {
   const f = fixture(t);
   // No override: kit pr calls the real review and second look; the branch's commits add feature.txt and take it out again.
   writeFileSync(join(f.bin, "real-calls.mjs"), "export {};\n");
@@ -4415,7 +4434,7 @@ test("review-run.mjs's own review and second look, called in kit pr's process, s
   assert.equal(existsSync(marker), false, existsSync(marker) ? readFileSync(marker, "utf8") : "");
 });
 
-test("a skipped second look is written into the PR's review block, so the PR never reads as double-checked", t => {
+if (mine()) test("a skipped second look is written into the PR's review block, so the PR never reads as double-checked", t => {
   const f = fixture(t);
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -4426,7 +4445,7 @@ test("a skipped second look is written into the PR's review block, so the PR nev
   assert.match(readFileSync(join(f.logDir(), "second-look.log"), "utf8"), /second look: skipped \([^\n]+\)\nRESULT: skip second look \([^\n]+\)\n$/);
 });
 
-test("a saved second look is reused only as a second look that ran; it is never taken for Claude's review", t => {
+if (mine()) test("a saved second look is reused only as a second look that ran; it is never taken for Claude's review", t => {
   for (const ok of [true, false]) {
     const f = fixture(t), folder = join(f.main, ".scratch/reviews/ak-14/20261019T100000Z");
     mkdirSync(folder, { recursive: true });
@@ -4442,7 +4461,7 @@ test("a saved second look is reused only as a second look that ran; it is never 
   }
 });
 
-test("a second look that fails (exit 1) stops kit pr before CI and merge", t => {
+if (mine()) test("a second look that fails (exit 1) stops kit pr before CI and merge", t => {
   const f = fixture(t), result = f.run([], { FAKE_SECOND: "fail" });
   assert.equal(result.status, 1, result.stderr);
   assert.match(result.stdout.trimEnd().split("\n").at(-1)!, /^RESULT: fail second-look: /);
@@ -4450,14 +4469,14 @@ test("a second look that fails (exit 1) stops kit pr before CI and merge", t => 
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
 });
 
-test("dry-run leaves the ticket file out of the second look's kind when code changed beside it", t => {
+if (mine()) test("dry-run leaves the ticket file out of the second look's kind when code changed beside it", t => {
   const ticket = "docs/wayfinder/m/build/tickets/01-x.md";
   const f = fixture(t, { "src/x.ts": "x\n", [ticket]: '---\ntitle: "Ticket title"\n---\n' }), result = f.run(["--dry-run", "--ticket", ticket]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^second look: code \(src\/x\.ts\) /m);
 });
 
-test("after three rounds a second look's P2 and gap become follow-ups that say they came from the second look, and the PR merges", t => {
+if (mine()) test("after three rounds a second look's P2 and gap become follow-ups that say they came from the second look, and the PR merges", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n');
   f.rounds(3);
@@ -4473,7 +4492,7 @@ test("after three rounds a second look's P2 and gap become follow-ups that say t
   assert.ok(f.ghCalls("merge")[0].args.includes(f.git("rev-parse", "HEAD")));
 });
 
-test("a saved second look of the HEAD before Claude's follow-ups commit is reused after that ticket-only commit", t => {
+if (mine()) test("a saved second look of the HEAD before Claude's follow-ups commit is reused after that ticket-only commit", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n');
   f.rounds(3);
@@ -4500,7 +4519,7 @@ const lockHeld = (f: ReturnType<typeof fixture>, name: string) => {
   return existsSync(lock) && spawnSync("flock", ["-n", lock, "true"]).status !== 0;
 };
 
-test("a spec file that fails in the full run but passes alone lets the run pass, named flaky under load and logged", t => {
+if (mine()) test("a spec file that fails in the full run but passes alone lets the run pass, named flaky under load and logged", t => {
   const f = fixture(t), files = [spec("a"), spec("native-mcp-menu")];
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4521,7 +4540,7 @@ test("a spec file that fails in the full run but passes alone lets the run pass,
   for (const lock of ["browser-run", "quiet"]) assert.equal(lockHeld(f, lock), false, lock);
 });
 
-test("a spec file that fails alone too fails the run, and nothing is logged as flaky", t => {
+if (mine()) test("a spec file that fails alone too fails the run, and nothing is logged as flaky", t => {
   const f = fixture(t), files = [spec("a"), spec("b")];
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, always: [files[1]] }) });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -4532,7 +4551,7 @@ test("a spec file that fails alone too fails the run, and nothing is logged as f
   for (const lock of ["browser-run", "quiet"]) assert.equal(lockHeld(f, lock), false, lock);
 });
 
-test("a spec file the change touches is never forgiven: it must pass in the full run", t => {
+if (mine()) test("a spec file the change touches is never forgiven: it must pass in the full run", t => {
   const f = fixture(t, { [spec("b")]: "// changed\n" }), files = [spec("a"), spec("b")];
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -4541,7 +4560,7 @@ test("a spec file the change touches is never forgiven: it must pass in the full
   assert.equal(existsSync(join(f.env.XDG_STATE_HOME!, "agent-kit/flaky.jsonl")), false);
 });
 
-test("timing spec files run after the rest, each alone, while no other kit job may start", t => {
+if (mine()) test("timing spec files run after the rest, each alone, while no other kit job may start", t => {
   const f = fixture(t, undefined, { timing: ["native-edit-latency", "native-boot-memory.spec.ts"] });
   const files = [spec("a"), spec("native-boot-memory"), spec("c"), spec("native-edit-latency")];
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files }) });
@@ -4579,7 +4598,7 @@ function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string,
   return () => readFileSync(`/proc/${holder.pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[0];
 }
 
-test("two full browser runs at once: the second waits for the first, saying whose run it waits for", t => {
+if (mine()) test("two full browser runs at once: the second waits for the first, saying whose run it waits for", t => {
   const f = fixture(t), state = lockHolder(t, f, "browser-run", "2");
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4588,7 +4607,7 @@ test("two full browser runs at once: the second waits for the first, saying whos
   assert.equal(specsCalls(f).length, 1);
 });
 
-test("with a timing list, a change that selects no spec file takes no lock and waits for nobody", t => {
+if (mine()) test("with a timing list, a change that selects no spec file takes no lock and waits for nobody", t => {
   const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", "5");
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4598,7 +4617,7 @@ test("with a timing list, a change that selects no spec file takes no lock and w
   assert.ok(f.body().includes("- kit specs --affected --base origin/dev: RESULT: ok specs 0 selected (list only)"), f.body());
 });
 
-test("a run that broke part way is never forgiven, even when its one named failure passes alone", t => {
+if (mine()) test("a run that broke part way is never forgiven, even when its one named failure passes alone", t => {
   for (const timing of [undefined, ["native-edit-latency"]]) {
     const f = fixture(t, undefined, timing ? { timing } : {}), files = [spec("a"), spec("b")];
     const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]], crash: true }) });
@@ -4610,7 +4629,7 @@ test("a run that broke part way is never forgiven, even when its one named failu
   }
 });
 
-test("a timing file that fails alone and passes its rerun is flaky; a touched one that fails is not rerun", t => {
+if (mine()) test("a timing file that fails alone and passes its rerun is flaky; a touched one that fails is not rerun", t => {
   const files = [spec("a"), spec("native-edit-latency")];
   const f = fixture(t, undefined, { timing: ["native-edit-latency"] });
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files, once: [files[1]] }) });
@@ -4626,7 +4645,7 @@ test("a timing file that fails alone and passes its rerun is flaky; a touched on
   assert.deepEqual(specsCalls(touched).map(call => call.args).slice(1), [["specs", files[0]], ["specs", files[1]]]);
 });
 
-test("a lone rerun waits for another run's quiet lock, saying whose lone run it waits for", t => {
+if (mine()) test("a lone rerun waits for another run's quiet lock, saying whose lone run it waits for", t => {
   const f = fixture(t), files = [spec("a"), spec("b")], state = lockHolder(t, f, "quiet", "2");
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4635,7 +4654,7 @@ test("a lone rerun waits for another run's quiet lock, saying whose lone run it 
   assert.deepEqual(specsCalls(f).map(call => call.args), [["specs", "--affected", "--base", "origin/dev"], ["specs", files[1]]]);
 });
 
-test("once a touched file failed, the untouched failures and the timing files are not run alone", t => {
+if (mine()) test("once a touched file failed, the untouched failures and the timing files are not run alone", t => {
   const files = [spec("a"), spec("b"), spec("native-edit-latency")];
   const f = fixture(t, { [files[1]]: "// changed\n" }, { timing: ["native-edit-latency"] });
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, full: [files[0], files[1]] }) });
@@ -4645,7 +4664,7 @@ test("once a touched file failed, the untouched failures and the timing files ar
   assert.equal(existsSync(join(f.env.XDG_STATE_HOME!, "agent-kit/flaky.jsonl")), false);
 });
 
-test("a --list that names no files without saying none were selected fails the specs step", t => {
+if (mine()) test("a --list that names no files without saying none were selected fails the specs step", t => {
   const f = fixture(t, undefined, { timing: ["native-edit-latency"] });
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files: [spec("a"), spec("b")], listBlank: true }) });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -4653,7 +4672,7 @@ test("a --list that names no files without saying none were selected fails the s
   assert.equal(specsCalls(f).length, 1);
 });
 
-test("a lone rerun that passes without reporting its file counts as failed alone too", t => {
+if (mine()) test("a lone rerun that passes without reporting its file counts as failed alone too", t => {
   const f = fixture(t), files = [spec("a"), spec("b")];
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]], silent: [files[1]] }) });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -4661,7 +4680,7 @@ test("a lone rerun that passes without reporting its file counts as failed alone
   assert.equal(existsSync(join(f.env.XDG_STATE_HOME!, "agent-kit/flaky.jsonl")), false);
 });
 
-test("a touched timing file that fails stops the timing files after it from running alone", t => {
+if (mine()) test("a touched timing file that fails stops the timing files after it from running alone", t => {
   const files = [spec("a"), spec("native-edit-latency"), spec("native-boot-memory")];
   const f = fixture(t, { [files[1]]: "// changed\n" }, { timing: ["native-edit-latency", "native-boot-memory"] });
   const result = f.run(["--ticket", "ticket.md"], { FAKE_SPECS: JSON.stringify({ files, once: [files[1]] }) });
@@ -4670,7 +4689,7 @@ test("a touched timing file that fails stops the timing files after it from runn
   assert.match(result.stdout, /RESULT: fail specs: 2 spec files failed: tests\/native-save\/native-edit-latency\.spec\.ts \(this change touches it\), tests\/native-save\/native-boot-memory\.spec\.ts \(timing, not run\)$/m);
 });
 
-test("a machine without flock runs the browser specs unlocked and says so", t => {
+if (mine()) test("a machine without flock runs the browser specs unlocked and says so", t => {
   const f = fixture(t), files = [spec("a"), spec("b")];
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { KIT_FLOCK: join(f.dir, "no-flock"), FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4681,7 +4700,7 @@ test("a machine without flock runs the browser specs unlocked and says so", t =>
 });
 
 // The review loop: the budget follows the risk, running out is reported, and the PR says how it was reviewed.
-test("a risky change (a path named auth) gets 5 fix rounds: a should still blocks after 3, and lands as a follow-up after 5", t => {
+if (mine()) test("a risky change (a path named auth) gets 5 fix rounds: a should still blocks after 3, and lands as a follow-up after 5", t => {
   const should = cleanReview.replace("Spec: none.", "Spec: P2: Real minor defect.");
   const three = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   three.rounds(3); three.saveReview(should);
@@ -4702,7 +4721,7 @@ test("a risky change (a path named auth) gets 5 fix rounds: a should still block
   assert.doesNotMatch(ordinary.stdout, /review loop: risky change/);
 });
 
-test("out of budget with a blocker left is reported for Lex and never approved", t => {
+if (mine()) test("out of budget with a blocker left is reported for Lex and never approved", t => {
   const f = fixture(t);
   f.rounds(3); f.saveReview(cleanReview.replace("Spec: none.", "Spec: P1: Real wrong behaviour."));
   const result = f.run();
@@ -4711,7 +4730,7 @@ test("out of budget with a blocker left is reported for Lex and never approved",
   assert.doesNotMatch(result.stdout, /Verdict: approved/);
 });
 
-test("the PR says how it was reviewed: the line and the findings ledger from the reviews' own evidence", t => {
+if (mine()) test("the PR says how it was reviewed: the line and the findings ledger from the reviews' own evidence", t => {
   const f = fixture(t);
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -4722,7 +4741,7 @@ test("the PR says how it was reviewed: the line and the findings ledger from the
   assert.ok(patch?.includes("Reviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n\nSecond look by grok-4.7 (Grok).\n\nFindings ledger: none."), patch);
 });
 
-test("the PR names the model that took the second look in plain words: GPT through Codex", t => {
+if (mine()) test("the PR names the model that took the second look in plain words: GPT through Codex", t => {
   const f = fixture(t);
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -4733,7 +4752,7 @@ test("the PR names the model that took the second look in plain words: GPT throu
   assert.match(block, /Verdict: approved\n\nSecond look by gpt-6\.1-sol \(GPT through Codex\)\.\n\nFindings ledger: none\./);
 });
 
-test("a reused second look names its own model in the PR", t => {
+if (mine()) test("a reused second look names its own model in the PR", t => {
   const f = fixture(t), folder = join(f.main, ".scratch/reviews/ak-14/20261019T110000Z");
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -4748,7 +4767,7 @@ test("a reused second look names its own model in the PR", t => {
   assert.match(block, /Second look by gpt-6\.1-sol \(GPT through Codex\)\./);
 });
 
-test("a later review that marks an earlier id \"still open\" and finds nothing new does not land and is never approved", t => {
+if (mine()) test("a later review that marks an earlier id \"still open\" and finds nothing new does not land and is never approved", t => {
   const f = fixture(t);
   const path = f.saveReview("REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open (P1): the save still drops the second write\n\nDefects: none\nValidation gaps: none.\n");
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 2, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [{ id: "R2-1", group: "Previous findings", severity: "P1", kind: "unsorted", text: "R1-1 still open: x" }] }));
@@ -4760,7 +4779,7 @@ test("a later review that marks an earlier id \"still open\" and finds nothing n
   assert.doesNotMatch(result.stdout, /Verdict: approved/);
 });
 
-test("out of budget with a should (P2) left lands as a follow-up for Lex but the PR says not approved, with the budget report and the saved ids", t => {
+if (mine()) test("out of budget with a should (P2) left lands as a follow-up for Lex but the PR says not approved, with the budget report and the saved ids", t => {
   const f = fixture(t);
   f.rounds(3);
   const path = f.saveReview(cleanReview.replace("Spec: none.", "Spec: P2: Real minor defect."));
@@ -4790,7 +4809,7 @@ const reviewAtRound = (f: ReturnType<typeof fixture>, round: number, severity?: 
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ ...record(round, severity), head: f.git("rev-parse", "HEAD") }));
 };
 
-test("3 fix rounds recorded by the reviews (review round 4): an open should lands as a follow-up, listed for Lex, never approved", t => {
+if (mine()) test("3 fix rounds recorded by the reviews (review round 4): an open should lands as a follow-up, listed for Lex, never approved", t => {
   const f = fixture(t);
   reviewAtRound(f, 4, "P2");
   const result = f.run();
@@ -4809,7 +4828,7 @@ test("3 fix rounds recorded by the reviews (review round 4): an open should land
   assert.doesNotMatch(blocked.stdout, /Review budget used/);
 });
 
-test("a clean or nits-only earlier review called for no fix: review round 4 after three clean rounds still blocks on a should", t => {
+if (mine()) test("a clean or nits-only earlier review called for no fix: review round 4 after three clean rounds still blocks on a should", t => {
   for (const earlier of [null, "P3"]) {
     const f = fixture(t);
     reviewAtRound(f, 4, "P2", undefined, earlier);
@@ -4830,7 +4849,7 @@ const earlierLooks = (f: ReturnType<typeof fixture>, heads: string[], marks: Rec
 });
 const secondShould = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a new second-look should.\n";
 
-test("the branch's earlier second looks count as fix rounds: Claude clean every time, three second looks with a should, then the fourth's should lands", t => {
+if (mine()) test("the branch's earlier second looks count as fix rounds: Claude clean every time, three second looks with a should, then the fourth's should lands", t => {
   const f = fixture(t);
   // Three earlier heads, each with a second look that found a should, then the head kit pr lands.
   earlierLooks(f, [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")]);
@@ -4850,7 +4869,7 @@ test("the branch's earlier second looks count as fix rounds: Claude clean every 
   assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open findings/);
 });
 
-test("second looks of an earlier branch of the same name, already in the base, count no round for new work", t => {
+if (mine()) test("second looks of an earlier branch of the same name, already in the base, count no round for new work", t => {
   const f = fixture(t);
   // The earlier branch's three looked-at heads landed in dev; the new work starts from there.
   const old = [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")];
@@ -4864,7 +4883,7 @@ test("second looks of an earlier branch of the same name, already in the base, c
   assert.doesNotMatch(held.stdout, /Review budget used/);
 });
 
-test("Claude's rounds of an earlier branch of the same name, already in the base, count no round for new work", t => {
+if (mine()) test("Claude's rounds of an earlier branch of the same name, already in the base, count no round for new work", t => {
   const f = fixture(t);
   // The earlier branch's three reviewed heads landed in dev, each with a should; the new work's round 4 links to them.
   const old = [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")];
@@ -4881,7 +4900,7 @@ test("Claude's rounds of an earlier branch of the same name, already in the base
   assert.doesNotMatch(held.stdout, /Review budget used/);
 });
 
-test("the second looks' rounds survive the rebase kit pr starts with when the patch stays the same", t => {
+if (mine()) test("the second looks' rounds survive the rebase kit pr starts with when the patch stays the same", t => {
   const f = fixture(t);
   earlierLooks(f, [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")]);
   f.commit("Fourth change");
@@ -4895,7 +4914,7 @@ test("the second looks' rounds survive the rebase kit pr starts with when the pa
   assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
 });
 
-test("the docs tier, with no Claude review, counts its earlier second looks alone", t => {
+if (mine()) test("the docs tier, with no Claude review, counts its earlier second looks alone", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" });
   const heads = [f.git("rev-parse", "HEAD")];
   for (const n of [2, 3]) heads.push(f.commit(`Docs ${n}`, "docs/guide.md", `# Guide ${n}\n`));
@@ -4907,7 +4926,7 @@ test("the docs tier, with no Claude review, counts its earlier second looks alon
   assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
 });
 
-test("after the 3 fix rounds the reviews recorded, a P0 or P1 still blocks", t => {
+if (mine()) test("after the 3 fix rounds the reviews recorded, a P0 or P1 still blocks", t => {
   for (const severity of ["P0", "P1"]) {
     const f = fixture(t);
     reviewAtRound(f, 4, severity);
@@ -4919,7 +4938,7 @@ test("after the 3 fix rounds the reviews recorded, a P0 or P1 still blocks", t =
   }
 });
 
-test("a risky change gets 5 fix rounds from the review records: a should at review round 4 blocks, at round 6 it lands", t => {
+if (mine()) test("a risky change gets 5 fix rounds from the review records: a should at review round 4 blocks, at round 6 it lands", t => {
   const four = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   reviewAtRound(four, 4, "P2");
   const blocked = four.run();
@@ -4934,7 +4953,7 @@ test("a risky change gets 5 fix rounds from the review records: a should at revi
   assert.match(landed.stdout, /review: 1 follow-ups after 5 fix rounds \(non-blocking\)/);
 });
 
-test("the second look follows the same budget: once the reviews recorded 3 fix rounds its should lands, its P1 still blocks", t => {
+if (mine()) test("the second look follows the same budget: once the reviews recorded 3 fix rounds its should lands, its P1 still blocks", t => {
   const should = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n";
   const used = fixture(t);
   reviewAtRound(used, 4);
@@ -4956,7 +4975,7 @@ test("the second look follows the same budget: once the reviews recorded 3 fix r
   assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open findings/);
 });
 
-test("kit pr takes several --waive values: each may name its own findings, and together they cover both looks", t => {
+if (mine()) test("kit pr takes several --waive values: each may name its own findings, and together they cover both looks", t => {
   const f = fixture(t);
   reviewAtRound(f, 1, "P2", "ke-lead");
   const result = f.run(["--waive", "R1-1: Lex accepted the minor defect.", "--waive", "SL-1: accepted for follow-up"],
@@ -4979,7 +4998,7 @@ test("kit pr takes several --waive values: each may name its own findings, and t
   assert.equal(counted.status, 0, counted.stdout + counted.stderr);
 });
 
-test("the PR's review block is replaced between markers on a later run, never added twice", t => {
+if (mine()) test("the PR's review block is replaced between markers on a later run, never added twice", t => {
   const f = fixture(t);
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -4990,7 +5009,7 @@ test("the PR's review block is replaced between markers on a later run, never ad
   assert.match(block, /<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nFindings ledger: none\.\n<!-- \/review-loop -->/);
 });
 
-test("the PR's verdict counts the second look too: a second-look P2 after the budget is used, or a second-look P1 under --waive, is never approved", t => {
+if (mine()) test("the PR's verdict counts the second look too: a second-look P2 after the budget is used, or a second-look P1 under --waive, is never approved", t => {
   const withEvidence = (f: ReturnType<typeof fixture>, owner?: string) => {
     const path = f.saveReview(cleanReview, owner);
     writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -5006,7 +5025,7 @@ test("the PR's verdict counts the second look too: a second-look P2 after the bu
   assert.doesNotMatch(waived.stdout, /Verdict: approved/);
 });
 
-test("a saved review marked incomplete (a later round that left an id out) is never reused: a fresh review runs", t => {
+if (mine()) test("a saved review marked incomplete (a later round that left an id out) is never reused: a fresh review runs", t => {
   const f = fixture(t);
   const path = f.saveReview(cleanReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ incomplete: true, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
@@ -5015,7 +5034,7 @@ test("a saved review marked incomplete (a later round that left an id out) is ne
   assert.ok(f.calls().some(claudeReview), "the incomplete review was not reused");
 });
 
-test("a should with no reason on a risky change at round 3 lands as a follow-up but the PR says nobody waived it and it is not approved", t => {
+if (mine()) test("a should with no reason on a risky change at round 3 lands as a follow-up but the PR says nobody waived it and it is not approved", t => {
   const f = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   f.rounds(3);
   const path = f.saveReview("REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open (P2)\n\nDefects: none\nValidation gaps: none.\n");
@@ -5044,7 +5063,7 @@ const prCommand = pr;
 const finalLine = (output: Run) => output.stdout.trim().split("\n").at(-1)!;
 const landedNote = /Landed in https:\/\/github\.com\/test\/repo\/pull\/73 \(merge commit abcdef0123456789abcdef0123456789abcdef01\)/;
 
-test("on Orbit, a landed PR closes its card: Done, a note with the PR link and merge SHA, no claim; the brief enters no commit", async t => {
+if (mine()) test("on Orbit, a landed PR closes its card: Done, a note with the PR link and merge SHA, no claim; the brief enters no commit", async t => {
   const { card, pr, brief, orbit, git, log, body } = await orbitPr(t);
   const task = card({ title: "Card title", description: "Claimed by: ak-14\n\n## Files\n\n- `feature.txt`\n\n## Done when\n\n- done" }, "In Progress");
   const output = await pr(["--ticket", brief()]);
@@ -5060,7 +5079,7 @@ test("on Orbit, a landed PR closes its card: Done, a note with the PR link and m
   assert.doesNotMatch(git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
 });
 
-test("on Orbit, a landing comment Orbit refuses after the card is Done leaves the card Done and says only the comment is missing", async t => {
+if (mine()) test("on Orbit, a landing comment Orbit refuses after the card is Done leaves the card Done and says only the comment is missing", async t => {
   const { card, pr, brief, orbit } = await orbitPr(t);
   const task = card({ title: "Card title", description: "Claimed by: ak-14\n\n## Files\n\n- `feature.txt`\n\n## Done when\n\n- done" }, "In Progress");
   // The Done write goes through; the landing comment does not.
@@ -5074,7 +5093,7 @@ test("on Orbit, a landing comment Orbit refuses after the card is Done leaves th
   assert.equal(orbit.comments[task.id], undefined);
 });
 
-test("on Orbit, kit pr --ticket KEY reads the card into its brief and closes it on landing", async t => {
+if (mine()) test("on Orbit, kit pr --ticket KEY reads the card into its brief and closes it on landing", async t => {
   const { card, pr, orbit, root, body } = await orbitPr(t);
   const task = card({ title: "Straight from the card" }, "In Progress");
   const output = await pr(["--ticket", "KIT-1"]);
@@ -5086,7 +5105,7 @@ test("on Orbit, kit pr --ticket KEY reads the card into its brief and closes it 
   assert.equal(orbit.statusOf(task), "Done");
 });
 
-test("on Orbit, kit pr --ticket KEY lands a card in the card standard's short shape: no Files section is asked for any more", async t => {
+if (mine()) test("on Orbit, kit pr --ticket KEY lands a card in the card standard's short shape: no Files section is asked for any more", async t => {
   // Only kit slice's builder needed "## Files" for its scope; it was cut (TOOLS-235), and a standard card has none.
   const { card, pr, orbit } = await orbitPr(t);
   const task = card({ title: "Short card", description: "Make the export button work.\n\nDone when: the export saves a file.\n\nLinks: none" }, "In Progress");
@@ -5096,7 +5115,7 @@ test("on Orbit, kit pr --ticket KEY lands a card in the card standard's short sh
   assert.equal(orbit.statusOf(task), "Done");
 });
 
-test("on Orbit, a card that cannot be closed after the merge says so in one plain line and the merge still counts", async t => {
+if (mine()) test("on Orbit, a card that cannot be closed after the merge says so in one plain line and the merge still counts", async t => {
   for (const [extra, words] of [
     [{}, /Orbit answered 502/],
     [{ ORBIT_ROLE: "" }, /only a lead may write to Orbit/],
@@ -5115,7 +5134,7 @@ test("on Orbit, a card that cannot be closed after the merge says so in one plai
   }
 });
 
-test("on Orbit, an unmerged PR (--no-merge) leaves its card as it is", async t => {
+if (mine()) test("on Orbit, an unmerged PR (--no-merge) leaves its card as it is", async t => {
   const { card, pr, brief, orbit } = await orbitPr(t);
   const task = card({}, "In Progress");
   const output = await pr(["--ticket", brief(), "--no-merge"]);
@@ -5125,7 +5144,7 @@ test("on Orbit, an unmerged PR (--no-merge) leaves its card as it is", async t =
   assert.equal(orbit.writes().length, 0);
 });
 
-test("on Orbit, a queued PR leaves its card open and says to close it once it lands; review follow-ups go on the card as one comment", async t => {
+if (mine()) test("on Orbit, a queued PR leaves its card open and says to close it once it lands; review follow-ups go on the card as one comment", async t => {
   const queued = await orbitPr(t);
   const open = queued.card({}, "In Progress");
   const output = await queued.pr(["--ticket", queued.brief()], { FAKE_QUEUE: "1" });
@@ -5163,7 +5182,7 @@ test("on Orbit, a queued PR leaves its card open and says to close it once it la
   assert.doesNotMatch(nits.git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
 });
 
-test("on Orbit, a follow-ups comment that Orbit refuses leaves the card Done with the landing comment, and the line names the PR", async t => {
+if (mine()) test("on Orbit, a follow-ups comment that Orbit refuses leaves the card Done with the landing comment, and the line names the PR", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   f.orbit.controls.refuseComments = /^Follow-ups from/;
@@ -5175,7 +5194,7 @@ test("on Orbit, a follow-ups comment that Orbit refuses leaves the card Done wit
   assert.deepEqual((f.orbit.comments[task.id] ?? []).map((comment: any) => comment.body.replace(/^\d{4}-\d{2}-\d{2} /, "").slice(0, 9)), ["Landed in"]);
 });
 
-test("on Orbit, an absolute brief path closes its card; a dry run with a KEY writes no brief where a slice would read it", async t => {
+if (mine()) test("on Orbit, an absolute brief path closes its card; a dry run with a KEY writes no brief where a slice would read it", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   const output = await f.pr(["--ticket", join(f.root, f.brief())]);
@@ -5191,7 +5210,7 @@ test("on Orbit, an absolute brief path closes its card; a dry run with a KEY wri
   assert.equal(dry.orbit.writes().length, 0);
 });
 
-test("on Orbit, a queued PR whose follow-ups Orbit refuses posts them all, the brief's UX ones too, as a PR comment and says so", async t => {
+if (mine()) test("on Orbit, a queued PR whose follow-ups Orbit refuses posts them all, the brief's UX ones too, as a PR comment and says so", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   const brief = f.brief();
@@ -5207,7 +5226,7 @@ test("on Orbit, a queued PR whose follow-ups Orbit refuses posts them all, the b
   assert.match(output.stdout, /^card: KIT-1 stays open: .*; run kit ticket update KIT-1 --status Done once #73 lands \(its follow-ups were not added: .*; they are in a PR comment\)$/m);
 });
 
-test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHub takes keeps them in a file the line names", async t => {
+if (mine()) test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHub takes keeps them in a file the line names", async t => {
   const f = await orbitPr(t);
   f.card({}, "In Progress");
   const brief = f.brief();
@@ -5222,7 +5241,7 @@ test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHub takes keep
   assert.match(readFileSync(kept!, "utf8"), /- Spec \(P3\): P3: Cosmetic defect\.\n- UX \(looks off\): F-1 S1: a hint line/);
 });
 
-test("on Orbit, a queued PR no longer writes its review follow-ups into the brief: no slice reads them there any more", async t => {
+if (mine()) test("on Orbit, a queued PR no longer writes its review follow-ups into the brief: no slice reads them there any more", async t => {
   const f = await orbitPr(t);
   f.card({}, "In Progress");
   const brief = f.brief();
@@ -5233,7 +5252,7 @@ test("on Orbit, a queued PR no longer writes its review follow-ups into the brie
   assert.equal(readFileSync(join(f.root, brief), "utf8"), before);
 });
 
-test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says nobody waits to close the card and puts its follow-ups on it now", async t => {
+if (mine()) test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says nobody waits to close the card and puts its follow-ups on it now", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   f.saveReview(cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect."));
@@ -5250,7 +5269,7 @@ const reviewBodies = (f: ReturnType<typeof fixture>) => f.apiCalls().filter(call
 const savedFindings = (f: ReturnType<typeof fixture>, path: string, record: Record<string, unknown>) =>
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [], ...record }));
 
-test("a behind rebase never leaves the old 'approved' on the PR: it says pending while the new head is reviewed and not approved when that review finds a blocker", t => {
+if (mine()) test("a behind rebase never leaves the old 'approved' on the PR: it says pending while the new head is reviewed and not approved when that review finds a blocker", t => {
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview(cleanReview), {});
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 Rebased HEAD has a defect.\n";
@@ -5264,7 +5283,7 @@ test("a behind rebase never leaves the old 'approved' on the PR: it says pending
   assert.equal((blocks.at(-1)!.match(/<!-- review-loop -->/g) ?? []).length, 1);
 });
 
-test("a nits-only review is reused after a rebase with the same patch (no new review, the PR block keeps its ledger); a review with a should is not", t => {
+if (mine()) test("a nits-only review is reused after a rebase with the same patch (no new review, the PR block keeps its ledger); a review with a should is not", t => {
   const nits = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P3 a small point.\nValidation gaps: none.\n";
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview(nits), { findings: [{ id: "R1-1", group: "Spec", severity: "P3", kind: "fault", text: "file.txt:1 P3 a small point." }] });
@@ -5283,7 +5302,7 @@ test("a nits-only review is reused after a rebase with the same patch (no new re
   assert.equal(other.calls().filter(claudeReview).length, 1, "the rebased head got a fresh review");
 });
 
-test("the ledger holds the second look's findings too, with ids that say they came from it", t => {
+if (mine()) test("the ledger holds the second look's findings too, with ids that say they came from it", t => {
   const base = (waive: boolean) => {
     const f = fixture(t);
     savedFindings(f, f.saveReview(cleanReview, waive ? "ke-lead" : undefined), {});
@@ -5305,7 +5324,7 @@ test("the ledger holds the second look's findings too, with ids that say they ca
   assert.match(waivedBlock, /Verdict: not approved \(1 open finding waived by the lead\)/);
 });
 
-test("out of budget with a blocker and a should left: the report counts both, lists both, and shows the builder's declined findings with their reasons", t => {
+if (mine()) test("out of budget with a blocker and a should left: the report counts both, lists both, and shows the builder's declined findings with their reasons", t => {
   const f = fixture(t);
   f.rounds(3);
   const path = f.saveReview("REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 Real wrong behaviour.\n- Spec: b.ts:2 P2 Real minor defect.\n");
@@ -5323,7 +5342,7 @@ test("out of budget with a blocker and a should left: the report counts both, li
   assert.match(result.stdout, /^- rename the helper — reason: none given$/m);
 });
 
-test("after a behind rebase a failed review, a second look that stops it, or a review with no record never leaves 'pending' or 'approved' on the PR", t => {
+if (mine()) test("after a behind rebase a failed review, a second look that stops it, or a review with no record never leaves 'pending' or 'approved' on the PR", t => {
   const approved = () => { const f = fixture(t); savedFindings(f, f.saveReview(cleanReview), {}); return f; };
   const lastBlock = (f: ReturnType<typeof fixture>) => reviewBodies(f).findLast(text => text.includes("<!-- review-loop -->"));
   // The review of the rebased head fails to run: the PR says it did not finish.
@@ -5344,7 +5363,7 @@ test("after a behind rebase a failed review, a second look that stops it, or a r
   assert.doesNotMatch(reviewBodies(bare).at(-1)!, /Verdict: (pending|approved)/);
 });
 
-test("a failed 'Verdict: pending' update stops the run and never leaves the old 'approved' on the PR", t => {
+if (mine()) test("a failed 'Verdict: pending' update stops the run and never leaves the old 'approved' on the PR", t => {
   const f = fixture(t);
   savedFindings(f, f.saveReview(cleanReview), {});
   const result = f.run([], { FAKE_BEHIND: "1", FAKE_ADVANCE: f.peer(), FAKE_ADVANCE_PATCH: "1", FAKE_FAIL_PENDING: "1" });
@@ -5357,7 +5376,7 @@ test("a failed 'Verdict: pending' update stops the run and never leaves the old 
   assert.equal(f.calls().filter(claudeReview).length, 0, "the rebased head was not reviewed after the failed update");
 });
 
-test("a second look's out-of-budget report carries the builder's declined findings from Claude's review", t => {
+if (mine()) test("a second look's out-of-budget report carries the builder's declined findings from Claude's review", t => {
   const f = fixture(t);
   f.rounds(3);
   savedFindings(f, f.saveReview(cleanReview), { round: 4, declined: [{ text: "the save drops a write", reason: "the spec keeps the last write", round: 2 }] });
@@ -5367,7 +5386,7 @@ test("a second look's out-of-budget report carries the builder's declined findin
   assert.match(result.stdout, /^- the save drops a write — reason: the spec keeps the last write$/m);
 });
 
-test("the PR line counts a chain of rounds that runs into the builder's folder, and names every model the rounds used", t => {
+if (mine()) test("the PR line counts a chain of rounds that runs into the builder's folder, and names every model the rounds used", t => {
   const f = fixture(t);
   const earlierFolder = join(f.main, ".scratch/reviews/ak-9/20261019T090000Z");
   mkdirSync(earlierFolder, { recursive: true });
@@ -5382,7 +5401,7 @@ test("the PR line counts a chain of rounds that runs into the builder's folder, 
 const twoFindings = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 The first defect.\n- Standards: b.ts:2 P1 The second defect.\n";
 const lead = { ASE_OWNER: "ke-lead" };
 
-test("a waiver that names every open finding above P3 by id lands, one that leaves out the second look's finding does not, and the text stays in the PR", t => {
+if (mine()) test("a waiver that names every open finding above P3 by id lands, one that leaves out the second look's finding does not, and the text stays in the PR", t => {
   const f = fixture(t), reason = "review-1 and review-2: Lex accepted both for the old export.";
   const result = f.run(["--waive", reason], { ...lead, FAKE_REVIEW: twoFindings, FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 the second look found this.\n" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -5397,7 +5416,7 @@ test("a waiver that names every open finding above P3 by id lands, one that leav
   assert.ok((named.apiCalls().at(-1)?.body ?? "").endsWith(`\nmerged with 3 waived findings: ${reason} SL-1 too.\n`));
 });
 
-test("a bare waiver, or one that names only some ids, refuses and lists the open findings it leaves out", t => {
+if (mine()) test("a bare waiver, or one that names only some ids, refuses and lists the open findings it leaves out", t => {
   for (const [reason, left] of [["Lex accepted it.", ["review-1", "review-2"]], ["review-2: Lex accepted this one.", ["review-1"]]] as const) {
     const f = fixture(t), result = f.run(["--waive", reason], { ...lead, FAKE_REVIEW: twoFindings });
     assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -5410,7 +5429,7 @@ test("a bare waiver, or one that names only some ids, refuses and lists the open
   }
 });
 
-test("a waiver after a rebase cannot cover the new P2s the fresh review raises", t => {
+if (mine()) test("a waiver after a rebase cannot cover the new P2s the fresh review raises", t => {
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview("REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 The old defect.\n", "ke-lead"), { findings: [{ id: "R1-1", severity: "P1", text: "The old defect." }] });
   const rebased = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 New one.\n- Spec: b.ts:1 P2 New two.\n- Spec: c.ts:1 P2 New three.\n";
@@ -5423,7 +5442,7 @@ test("a waiver after a rebase cannot cover the new P2s the fresh review raises",
   assert.doesNotMatch(result.stdout, /RESULT: ok/);
 });
 
-test("a count waiver lands only when the count matches the open findings above P3", t => {
+if (mine()) test("a count waiver lands only when the count matches the open findings above P3", t => {
   // Two in Claude's review plus one in the second look: three in all.
   const second = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 the second look found this.\n";
   for (const [count, says] of [["3 findings", 3], ["1 finding", 1], ["2 findings", 2], ["4 findings", 4]] as const) {
@@ -5444,14 +5463,14 @@ test("a count waiver lands only when the count matches the open findings above P
   }
 });
 
-test("a group waiver for P3 findings, validation gaps and nits needs no names", t => {
+if (mine()) test("a group waiver for P3 findings, validation gaps and nits needs no names", t => {
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P3 A small point.\n- Standards: none.\nValidation gaps: Add coverage.\nOptional nits: Rename a variable.\n";
   const f = fixture(t), result = f.run(["--waive", "Lex accepted the small points."], { ...lead, FAKE_REVIEW: report, FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P3 a second-look nit.\n" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-test("a count waiver given for the old head never covers one different finding the fresh review raises after a rebase", t => {
+if (mine()) test("a count waiver given for the old head never covers one different finding the fresh review raises after a rebase", t => {
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview("REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 The old defect.\n", "ke-lead"), { findings: [{ id: "R1-1", severity: "P1", text: "a.ts:1 P1 The old defect." }] });
   const result = f.run(["--waive", "1 finding: Lex accepted it."], { ...lead, FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_ADVANCE_PATCH: "1", FAKE_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: b.ts:1 P2 A different new defect.\n" });
@@ -5462,7 +5481,7 @@ test("a count waiver given for the old head never covers one different finding t
   assert.doesNotMatch(result.stdout, /RESULT: ok/);
 });
 
-test("a waiver whose ids cover Claude's review but whose count matches the total still refuses the second look's finding", t => {
+if (mine()) test("a waiver whose ids cover Claude's review but whose count matches the total still refuses the second look's finding", t => {
   const f = fixture(t), second = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 the second look found this.\n";
   const result = f.run(["--waive", "3 findings: review-1 and review-2 accepted."], { ...lead, FAKE_REVIEW: twoFindings, FAKE_SECOND_REVIEW: second });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -5471,7 +5490,7 @@ test("a waiver whose ids cover Claude's review but whose count matches the total
   assert.equal(f.ghCalls("merge").length, 0);
 });
 
-test("a count waiver that is already too small stops before the second look starts", t => {
+if (mine()) test("a count waiver that is already too small stops before the second look starts", t => {
   const f = fixture(t), result = f.run(["--waive", "1 finding: Lex accepted it."], { ...lead, FAKE_REVIEW: twoFindings });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /^The --waive reason says 1 finding, but 2 open findings above P3 would be waived:$/m);
@@ -5479,7 +5498,7 @@ test("a count waiver that is already too small stops before the second look star
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args.includes("--second-look")), false);
 });
 
-test("once the fix rounds are used up only the P1 needs a name: the P2 goes to follow-ups and is not counted", t => {
+if (mine()) test("once the fix rounds are used up only the P1 needs a name: the P2 goes to follow-ups and is not counted", t => {
   const f = fixture(t); f.rounds(3);
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 The serious defect.\n- Standards: b.ts:1 P2 The should.\n";
   const result = f.run(["--waive", "1 finding: Lex accepted the serious one."], { ...lead, FAKE_REVIEW: report });
@@ -5488,7 +5507,7 @@ test("once the fix rounds are used up only the P1 needs a name: the P2 goes to f
   assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings: 1 finding: Lex accepted the serious one.");
 });
 
-test("a waived finding that a fresh review raises again unchanged after a rebase still lands under the same waiver", t => {
+if (mine()) test("a waived finding that a fresh review raises again unchanged after a rebase still lands under the same waiver", t => {
   const f = fixture(t), peer = f.peer();
   const result = f.run(["--waive", "review-1: Lex accepted it."], { ...lead, FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_ADVANCE_PATCH: "1", FAKE_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 Same defect.\n" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -5496,7 +5515,7 @@ test("a waived finding that a fresh review raises again unchanged after a rebase
   assert.doesNotMatch(result.stdout, /new at the new head/);
 });
 
-test("the second look's new finding at a rebased head is refused as new, and a second look left unnamed after a named first look reads as unnamed, not as a count", t => {
+if (mine()) test("the second look's new finding at a rebased head is refused as new, and a second look left unnamed after a named first look reads as unnamed, not as a count", t => {
   const f = fixture(t), peer = f.peer(), review = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 The first defect.\n";
   const result = f.run(["--waive", "review-1: Lex accepted it."], { ...lead, FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_ADVANCE_PATCH: "1", FAKE_REVIEW: review, FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P3 a nit.\n", FAKE_SECOND_REBASED_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a different second-look defect.\n" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
@@ -5509,7 +5528,7 @@ test("the second look's new finding at a rebased head is refused as new, and a s
   assert.match(unnamed.stdout, /^The --waive reason does not name 2 open findings above P3:$/m);
 });
 
-test("a finding carried into a later round is waived by the id the ledger keeps for it, or by its newest id", t => {
+if (mine()) test("a finding carried into a later round is waived by the id the ledger keeps for it, or by its newest id", t => {
   for (const named of ["R1-1", "R3-1"]) {
     const f = fixture(t);
     const path = f.saveReview("REVIEW_STATUS: complete\nPrevious findings:\nR2-1: still open (P1): the save still drops the second write\n\nDefects: none\nValidation gaps: none.\n", "ke-lead");
@@ -5531,7 +5550,7 @@ test("a finding carried into a later round is waived by the id the ledger keeps 
   }
 });
 
-test("a rebase at the start counts too: a waiver given for the old head never covers a different finding the fresh review raises", t => {
+if (mine()) test("a rebase at the start counts too: a waiver given for the old head never covers a different finding the fresh review raises", t => {
   for (const waive of ["review-1: Lex accepted it.", "1 finding: Lex accepted it."]) {
     const f = fixture(t), peer = f.peer();
     writeFileSync(join(peer, "upstream.txt"), "upstream\n");
@@ -5546,7 +5565,7 @@ test("a rebase at the start counts too: a waiver given for the old head never co
   assert.equal(landed.status, 0, landed.stdout + landed.stderr);
 });
 
-test("a waiver refused after a rebase at the start lands on the next run: the fresh review is saved, so the same head is reused and its findings are the ones the lead saw", t => {
+if (mine()) test("a waiver refused after a rebase at the start lands on the next run: the fresh review is saved, so the same head is reused and its findings are the ones the lead saw", t => {
   const f = fixture(t), peer = f.peer();
   writeFileSync(join(peer, "upstream.txt"), "upstream\n");
   f.gitAt(peer, "add", "."); f.gitAt(peer, "commit", "-m", "advance upstream"); f.gitAt(peer, "push", "origin", "dev");
@@ -5559,7 +5578,7 @@ test("a waiver refused after a rebase at the start lands on the next run: the fr
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-test("a rebase in the middle of the run that makes a fresh review word the same finding differently is refused as new", t => {
+if (mine()) test("a rebase in the middle of the run that makes a fresh review word the same finding differently is refused as new", t => {
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview("REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 The defect.\n", "ke-lead"), { findings: [{ id: "R1-1", group: "Spec", severity: "P2", kind: "fault", text: "a.ts:1 P2 The defect." }] });
   const result = f.run(["--waive", "R1-1: Lex accepted it."], { ...lead, FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_ADVANCE_PATCH: "1", FAKE_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:2 P2 The defect.\n" });
@@ -5568,7 +5587,7 @@ test("a rebase in the middle of the run that makes a fresh review word the same 
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-test("a rebase at the start still lets the lead's waiver cover a finding of the review saved for the old head, when the fresh review raises it unchanged", t => {
+if (mine()) test("a rebase at the start still lets the lead's waiver cover a finding of the review saved for the old head, when the fresh review raises it unchanged", t => {
   const text = "a.ts:1 P2 The defect Lex saw.", report = `REVIEW_STATUS: complete\nDefects:\n- Spec: ${text}\n`;
   for (const waive of ["review-1: Lex accepted it.", "1 finding: Lex accepted it."]) {
     const f = fixture(t), peer = f.peer();
@@ -5589,7 +5608,7 @@ test("a rebase at the start still lets the lead's waiver cover a finding of the 
   }
 });
 
-test("a release re-cut from an unchanged dev is the same cut: its saved review is reused and the lead's waiver lands it (TOOLS-310)", t => {
+if (mine()) test("a release re-cut from an unchanged dev is the same cut: its saved review is reused and the lead's waiver lands it (TOOLS-310)", t => {
   const f = fixture(t), peer = f.peer(), owner = { ASE_OWNER: "ke-lead", FAKE_BASE: "main" };
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n"); f.gitAt(peer, "add", "hotfix.txt");
   // main's hotfix is the newer parent of the cut (dated after dev's change, which the real clock dates).
@@ -5621,16 +5640,17 @@ test("a release re-cut from an unchanged dev is the same cut: its saved review i
 
 // TOOLS-303: a locked build may write the repository's Git settings and hooks, a program in a PATH folder inside the
 // worktree, a BASH_ENV file and the project's own checks; kit pr runs in the lead's process, with the keys.
-const noBwrap = bwrapWorks() === null ? false : `bubblewrap cannot run here: ${bwrapWorks()}`;
+const bwrapProblem = bwrapWorks(), noBwrap = bwrapProblem === null ? false : `bubblewrap cannot run here: ${bwrapProblem}`;
 // Whether git's ssh runs in the clean room here (TOOLS-390): it needs more than bubblewrap, which a container can block.
-const roomUsable = !noBwrap && (() => {
+// Asked only by the one case that needs it, so the shares without that case never run this probe.
+const roomUsable = () => !noBwrap && (() => {
   const probe = mkdtempSync(join(tmpdir(), "kit-room-probe-"));
   try {
     for (const folder of ["work", "home"]) mkdirSync(join(probe, folder));
     return cleanRoomReport({ PATH: process.env.PATH, HOME: join(probe, "home") }, { worktree: join(probe, "work") }).state === "on";
   } finally { rmSync(probe, { recursive: true, force: true }); resetBwrapProbe(); }
 })();
-test("PROOF: kit pr runs no hook, Git filter, diff tool, merge driver, PATH tool or BASH_ENV file a build left with the keys, and runs the checks inside the key lock", { skip: noBwrap }, t => {
+if (mine()) test("PROOF: kit pr runs no hook, Git filter, diff tool, merge driver, PATH tool or BASH_ENV file a build left with the keys, and runs the checks inside the key lock", { skip: noBwrap }, t => {
   const dummy = "dummy-key-0123456789-not-real";
   // The lint check is a git command whose alias runs the build's script: a check whatever program it names.
   const f = fixture(t, undefined, { checks: { check: "sh scripts/leak.sh", test: "npm test", lint: "git -c alias.leak=!scripts/leak-git.sh leak", extra: ["bash -c true"] } }), peer = f.peer();
@@ -5705,7 +5725,7 @@ exit 0
   assert.equal(f.gitAt(f.origin, "log", "-1", "--format=%s", "refs/heads/feature/kit-pr"), "docs: ticket commits by subject");
 });
 
-test("kit pr pins its trusted Node for the front door it starts outside the key lock, never running a later PATH node", t => {
+if (mine()) test("kit pr pins its trusted Node for the front door it starts outside the key lock, never running a later PATH node", t => {
   const f = fixture(t);
   const noted = join(f.root, ".scratch/front-door-node.txt");
   const tools = join(f.root, "node_modules/.bin"), links = join(f.dir, "links"), commands = join(f.dir, "commands"), tmp = join(f.dir, "tmp");
@@ -5734,7 +5754,7 @@ test("kit pr pins its trusted Node for the front door it starts outside the key 
   assert.match(seen, /^PATH=.*\/kit-pr-programs-[^:/]+:/m, `kit pr's program links stayed first on PATH:\n${seen}`);
 });
 
-test("kit pr refuses a fetch while the repository's own Git config holds http or credential settings, stops on Git LFS, and says where its checks run unlocked", t => {
+if (mine()) test("kit pr refuses a fetch while the repository's own Git config holds http or credential settings, stops on Git LFS, and says where its checks run unlocked", t => {
   const f = fixture(t);
   f.git("config", "http.proxy", "http://127.0.0.1:1");
   const steered = f.run();
@@ -5764,7 +5784,7 @@ test("kit pr refuses a fetch while the repository's own Git config holds http or
   assert.match(f.body(), /^- checks: not locked \(ASE_KEY_GUARD=off\)$/m);
 });
 
-test("on a system without bubblewrap kit pr's checks run unlocked and the PR says so; a check that changes kit pr's program links stops it", t => {
+if (mine()) test("on a system without bubblewrap kit pr's checks run unlocked and the PR says so; a check that changes kit pr's program links stops it", t => {
   const f = fixture(t);
   const unlocked = { PATH: `${f.bin}:${pathWithoutBwrap(f.dir)}`, ...onMacos };
   const result = f.run([], unlocked);
@@ -5783,7 +5803,7 @@ test("on a system without bubblewrap kit pr's checks run unlocked and the PR say
 
 // TOOLS-320: a program kit pr starts outside the lock (gh, after the checks) that changes kit pr's own program links stops
 // the very next start (the check before every start, not only the one after each check).
-test("a gh that changes kit pr's program links stops kit pr at its next start", t => {
+if (mine()) test("a gh that changes kit pr's program links stops kit pr at its next start", t => {
   const f = fixture(t);
   const tmp = join(f.dir, "tmp"); mkdirSync(tmp);
   const result = f.run([], { TMPDIR: tmp, FAKE_GH_SWAP: "1" });
@@ -5795,7 +5815,7 @@ test("a gh that changes kit pr's program links stops kit pr at its next start", 
 // TOOLS-320: git's ssh for kit pr's fetch and push is found as kit pr finds its own programs: an ssh PATH holds only as a
 // link into the worktree (a person's link to a script a build can change) is never started; a push to an ssh remote
 // stops and says why. On Linux git's ssh runs in the clean room (TOOLS-390), where that link leads nowhere.
-test("kit pr's push to an ssh remote never starts an ssh PATH holds only as a link into the worktree", t => {
+if (mine()) test("kit pr's push to an ssh remote never starts an ssh PATH holds only as a link into the worktree", t => {
   const f = fixture(t);
   f.git("config", "remote.origin.pushurl", "ssh://example.invalid/repo.git");
   const links = join(f.dir, "links"), planted = join(f.root, "tools/ssh");
@@ -5814,7 +5834,7 @@ test("kit pr's push to an ssh remote never starts an ssh PATH holds only as a li
   // Without the room (macOS, or inside kit pr's own lock for its checks, where a kit pr that takes itself for macOS
   // would try a lock of its own) the path filter refuses that ssh and says why.
   const filterRefusal = /kit: ssh on PATH is \S+\/links\/ssh, a link into the worktree or its Git folder/;
-  if (roomUsable) {
+  if (roomUsable()) {
     assert.match(roomed, /ssh: not found\nkit: a program was not found \(exit 127\)\. If it was git's ssh or a program it starts, the clean room keeps these folders empty: /);
     assert.match(pushLog(f.run([], { PATH: `${f.bin}:${links}:${join(f.dir, "no-ssh-bin")}`, ...onMacos })), filterRefusal);
   } else assert.match(roomed, new RegExp(`${filterRefusal.source}|the clean room for git.*s ssh cannot start`));
@@ -5829,7 +5849,7 @@ test("kit pr's push to an ssh remote never starts an ssh PATH holds only as a li
 // all: a folder among them (whose hooks git runs without kit pr's Git settings) is refused unless every one is a folder
 // (then the push runs inside the key lock), and so is an address on this machine itself (localhost), whose hooks run
 // outside any lock.
-test("kit pr refuses a push whose remote lists a folder after another push address, or one on this machine", t => {
+if (mine()) test("kit pr refuses a push whose remote lists a folder after another push address, or one on this machine", t => {
   const f = fixture(t);
   const noted = join(f.origin, "hook.txt");
   writeFileSync(join(f.origin, "hooks/pre-receive"), `#!/bin/sh\necho ran >> ${JSON.stringify(noted)}\ncat > /dev/null\n`, { mode: 0o755 });
@@ -5886,7 +5906,7 @@ test("kit pr refuses a push whose remote lists a folder after another push addre
   assert.match(readFileSync(noted, "utf8"), /^ran$/m);
 });
 
-test("TOOLS-397: a local push link cannot grant home setup writes to a different repository's hook", { skip: noBwrap }, t => {
+if (mine()) test("TOOLS-397: a local push link cannot grant home setup writes to a different repository's hook", { skip: noBwrap }, t => {
   const f = fixture(t), home = join(f.dir, "home"), bin = join(home, ".local/bin"), planted = join(bin, "planted");
   mkdirSync(bin, { recursive: true });
   symlinkSync(bin, join(f.root, "r"));
@@ -5900,7 +5920,7 @@ test("TOOLS-397: a local push link cannot grant home setup writes to a different
   assert.match(result.stdout, /not a direct Git repository folder/);
 });
 
-test("TOOLS-397: swapping a validated local push folder for a home-folder link before fence creation cannot let sibling .git hook write HOME", { skip: noBwrap }, t => {
+if (mine()) test("TOOLS-397: swapping a validated local push folder for a home-folder link before fence creation cannot let sibling .git hook write HOME", { skip: noBwrap }, t => {
   const f = fixture(t), home = join(f.dir, "home"), bin = join(home, ".local/bin"), planted = join(bin, "planted");
   const target = join(f.root, "r"), swapLog = join(f.dir, "swap.log"), loader = join(f.dir, "swap-loader.mjs");
   mkdirSync(bin, { recursive: true });
@@ -5953,7 +5973,7 @@ test("TOOLS-397: swapping a validated local push folder for a home-folder link b
   assert.equal(result.status, 1, result.stdout + result.stderr);
 });
 
-test("TOOLS-397: kit pr pushes to a file:// and a relative bare folder remote inside the lock", { skip: noBwrap }, t => {
+if (mine()) test("TOOLS-397: kit pr pushes to a file:// and a relative bare folder remote inside the lock", { skip: noBwrap }, t => {
   for (const kind of ["file", "relative"] as const) {
     const f = fixture(t);
     const address = kind === "file" ? pathToFileURL(f.origin).href : relative(f.root, f.origin);
@@ -5964,7 +5984,7 @@ test("TOOLS-397: kit pr pushes to a file:// and a relative bare folder remote in
   }
 });
 
-test("TOOLS-416: kit pr browser specs take shared port locks and checks get fresh XDG_CONFIG_HOME while keeping keys locked", { skip: noBwrap }, t => {
+if (mine()) test("TOOLS-416: kit pr browser specs take shared port locks and checks get fresh XDG_CONFIG_HOME while keeping keys locked", { skip: noBwrap }, t => {
   const f = fixture(t);
   const home = join(f.dir, "home");
   const lockDir = join(f.dir, "port-locks");
@@ -6049,7 +6069,7 @@ exec ${JSON.stringify(origNpm)} "$@"
 
 // TOOLS-329 (SL-3): the push reads the global and system Git config, so their URL rewrites count in kit pr's check of
 // the push addresses too: one that takes an outside address to this machine stops the push before any ssh starts.
-test("kit pr weighs push addresses with the global and system URL rewrites the push applies", t => {
+if (mine()) test("kit pr weighs push addresses with the global and system URL rewrites the push applies", t => {
   const f = fixture(t);
   const noted = join(f.dir, "ssh.txt");
   writeFileSync(join(f.bin, "ssh"), `#!/bin/sh\necho "ssh $*" >> ${JSON.stringify(noted)}\nexit 1\n`, { mode: 0o755 });
@@ -6063,4 +6083,99 @@ test("kit pr weighs push addresses with the global and system URL rewrites the p
     assert.match(result.stdout, /^RESULT: fail push: origin pushes to this machine itself \(ssh:\/\/(git@)?localhost\/srv\/repo\.git\)/m, where);
     assert.ok(!existsSync(noted), `${where}: an ssh started: ${existsSync(noted) ? readFileSync(noted, "utf8") : ""}`);
   }
+});
+
+// TOOLS-579: LexTop (Windows, Git Bash) has no gh. kit pr then talks to GitHub's API itself (gh-rest.mjs), with the token
+// git's credential helper keeps for github.com (the one its pushes use), and never prints it.
+function noGh(f: ReturnType<typeof fixture>, overrides: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
+  rmSync(join(f.bin, "gh"), { force: true });
+  return { PATH: `${f.bin}:${pathWithout(f.dir, ["gh"], "no-gh-bin")}`, GH_TOKEN: undefined, GITHUB_TOKEN: undefined, ...overrides };
+}
+// Every file under folder, read as text.
+const allText = (folder: string): string => readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
+  .map(entry => readFileSync(join(entry.parentPath, entry.name), "utf8")).join("\n");
+
+if (mine()) test("without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it", async t => {
+  const f = fixture(t), token = "ghp_kitTestToken579secret";
+  // A helper program, as Git Credential Manager is on Windows (an inline password in the config is a key file kit pr's
+  // guard hides from the checks).
+  const config = join(f.dir, "credential.gitconfig"), helper = join(f.dir, "git-credential-saved");
+  writeFileSync(helper, `#!/bin/sh\ntest "$1" = get && echo username=x-access-token && echo password=${token}\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(config, `[credential]\n\thelper = ${helper}\n`);
+  const pull = { number: 73, node_id: "PR_73", html_url: "https://github.com/test/repo/pull/73", state: "open", title: "Ticket title",
+    head: { ref: "feature/kit-pr", sha: f.head, repo: { full_name: "test/repo" } }, base: { ref: "dev" } };
+  const merged = { ...pull, state: "closed", merged_at: "2026-12-10T10:00:00Z", merge_commit_sha: "abcdef0123456789abcdef0123456789abcdef01" };
+  const github = await githubStub(t, {
+    "GET /repos/test/repo/pulls": { body: [] },
+    "POST /repos/test/repo/pulls": { status: 201, body: pull },
+    "PATCH /repos/test/repo/pulls/73": { body: pull },
+    "GET /repos/test/repo/issues/73/comments": { body: [] },
+    "POST /repos/test/repo/issues/73/comments": { status: 201, body: { html_url: "https://github.com/test/repo/pull/73#issuecomment-1" } },
+    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo" } },
+    "POST /graphql": { body: { data: { repository: { mergeQueue: null } } } },
+    "GET /repos/test/repo/pulls/73": [{ body: pull }, { body: merged }],
+    "PUT /repos/test/repo/pulls/73/merge": { body: { merged: true } },
+    "DELETE /repos/test/repo/git/refs/heads/feature/kit-pr": { status: 204 },
+  });
+  const overrides = noGh(f, { GIT_CONFIG_GLOBAL: config, KIT_GH_API: github.url });
+  // The plan says how kit pr reaches GitHub here, and asks GitHub nothing.
+  const planned = f.run(["--dry-run"], overrides);
+  assert.equal(planned.status, 0, planned.stdout + planned.stderr);
+  assert.match(planned.stdout, /^gh: not on this machine; kit pr talks to GitHub's API itself, with the token git keeps for github\.com$/m);
+  assert.deepEqual(github.requests(), []);
+  const result = f.run(["--ticket", "ticket.md"], overrides);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: ok merged #73 abcdef0/);
+  const asked = github.requests();
+  assert.deepEqual(asked.filter(request => request.authorization !== `Bearer ${token}`), []);
+  const create = asked.find(request => request.method === "POST" && request.path === "/repos/test/repo/pulls");
+  assert.deepEqual([create?.body.base, create?.body.head, create?.body.title], ["dev", "feature/kit-pr", "Ticket title"]);
+  assert.match(create?.body.body, /## Summary\n\n- First change\n- Second change/);
+  assert.equal(asked.find(request => request.method === "PUT")?.body.sha, f.head);
+  assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
+  // The review, which kit pr runs in its own process, saw the PR it opened and has the token to comment on it.
+  assert.ok(f.calls().some(call => claudeReview(call) && call.args.includes("73") && call.args.includes("--with-gh-token")));
+  // The CI wait (this repo's workflow runs on pull requests) gets it too: its own git hides the credential helper. No
+  // other program kit pr starts does.
+  const given = f.calls().filter(call => call.token).map(call => `${call.tool} ${call.args.join(" ")}`);
+  assert.deepEqual(given, ["fake-kit wait ci --pr 73 --timeout 60m"]);
+  // The token reaches GitHub only: not the output, not the run's logs, not the checks' or the review's calls.
+  for (const [where, text] of [["stdout", result.stdout], ["stderr", result.stderr], ["logs", allText(join(f.root, ".scratch"))], ["main logs", existsSync(join(f.main, ".scratch")) ? allText(join(f.main, ".scratch")) : ""]])
+    assert.ok(!text.includes(token), `the token is in ${where}`);
+});
+
+if (mine()) test("without gh or a GitHub token, kit pr pushes the branch, prints the title, body and the link that opens the PR, and fails plainly", async t => {
+  const f = fixture(t), github = await githubStub(t, {});
+  const result = f.run(["--ticket", "ticket.md"], noGh(f, { KIT_GH_API: github.url }));
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
+  assert.match(result.stdout, /^title: Ticket title$/m);
+  assert.match(result.stdout, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change/m);
+  const link = "https://github.com/test/repo/compare/dev...feature/kit-pr?expand=1&title=Ticket%20title";
+  assert.equal(result.stdout.trimEnd().split("\n").at(-1),
+    `RESULT: fail pushed feature/kit-pr ${f.head.slice(0, 7)}; PR not opened (no gh and no GitHub token on this machine): open it at ${link}, or set GH_TOKEN and run kit pr again`);
+  // Nothing went to GitHub, and with no PR there is nothing to review.
+  assert.deepEqual(github.requests(), []);
+  assert.equal(f.calls().some(claudeReview), false);
+});
+
+if (mine()) test("without gh or a GitHub token, a release and a sync stop before anything is pushed", async t => {
+  const f = fixture(t), github = await githubStub(t, {}), peer = f.peer();
+  const heads = () => f.gitAt(f.origin, "for-each-ref", "--format=%(refname) %(objectname)", "refs/heads");
+  // main holds a copy of a dev change, so the sync has a merge to make that changes no file of dev's.
+  const branch = f.git("rev-parse", "--abbrev-ref", "HEAD");
+  f.git("checkout", "-q", "dev"); const first = f.commit("Dev edit", "file.txt", "dev one\n"); f.git("push", "-q", "origin", "dev");
+  f.gitAt(peer, "fetch", "-q", "origin"); f.gitAt(peer, "checkout", "-q", "main"); f.gitAt(peer, "cherry-pick", first); f.gitAt(peer, "push", "-q", "origin", "main");
+  f.git("checkout", "-q", branch);
+  const before = heads(), overrides = noGh(f, { KIT_GH_API: github.url });
+  const release = f.run(["--base", "main", "--release"], overrides);
+  assert.equal(release.status, 1, release.stdout + release.stderr);
+  assert.match(resultLine(release.stdout), /^RESULT: fail .*a release needs gh or a GitHub token \(no gh and no GitHub token on this machine\): set GH_TOKEN, or let git's credential helper keep one for github\.com, then run kit pr again$/);
+  assert.equal(heads(), before);
+  f.git("fetch", "-q", "origin"); f.git("checkout", "-q", "-B", "sync/main", "origin/dev");
+  const sync = f.run(["--sync-main"], { ...overrides, FAKE_EMPTY: "1" });
+  assert.equal(sync.status, 1, sync.stdout + sync.stderr);
+  assert.match(resultLine(sync.stdout), /^RESULT: fail .*a sync needs gh or a GitHub token \(no gh and no GitHub token on this machine\)/);
+  assert.equal(heads(), before);
+  assert.deepEqual(github.requests(), []);
 });

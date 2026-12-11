@@ -319,11 +319,21 @@ function scan(s, timed, depth,    a,n,i,c,q,word,started,escaped,quoted,redirect
 { source = source $0 "\n" }
 END { scan(source, 0, 0); if (reason) print "reason\037" reason; for (i = 1; i <= pushCount; i++) print pushes[i] }
 ')
+# A lone push: one plain git push (an optional -C folder, plain or in quotes) and nothing else, so the push the
+# guard checks is the only thing the command does; a trailing 2>&1 is the one redirect allowed. Only a lone push
+# may carry notes.
+lone_push=''
+plain_dir='[A-Za-z0-9._/~@+:-]+'
+double_dir='"[^"$`\'$'\n'']*"'
+single_dir="'[^'"$'\n'"]*'"
+lone_shape='^[[:blank:]]*git([[:blank:]]+-C[[:blank:]]+('"$plain_dir|$double_dir|$single_dir"'))?[[:blank:]]+push([[:blank:]]+[A-Za-z0-9._/~@+:^-]+)*[[:space:]]*$'
+shape=${command%' 2>&1'}
+if [[ $shape =~ $lone_shape ]]; then lone_push=1; fi
 # A push to the project's release branch (branches.release in scripts/agents/kit.json) puts it live
 # without review. A landing branch that deploys on push is guarded by setting it as the release branch
 # too (land equal to release). Prints the guarded branch a push would reach, else nothing.
 guarded_target() {
-  local dir=$1 folder named=''
+  local dir=$1 folder named='' notes_here=''
   shift
   if [[ $dir == UNSURE:* ]]; then named=${dir#UNSURE:}; dir='$'; fi
   [[ $dir == '~' || $dir == '~/'* ]] && dir=$HOME${dir#'~'}
@@ -331,6 +341,8 @@ guarded_target() {
   # A folder named through a variable or $( … ), or one that is no repo (a failed cd leaves the shell
   # where it was), is checked as both the session's folder and its project folder.
   if [[ $dir != *'$'* && $dir != *EXPANSION* ]] && git -C "$dir" rev-parse --show-toplevel >/dev/null 2>&1; then
+    # Only here, where the push's folder is certain, may a notes-only push go through (notes_only).
+    notes_here=$lone_push
     guarded_in "$dir" "$@"
     return 0
   fi
@@ -347,7 +359,185 @@ guarded_target() {
     if [[ -n $folder ]]; then printf '%s' "$folder"; return 0; fi
   done
 }
+# The guarded branch a push reaches (see guarded_target), unless it carries only notes in a project that lists
+# them (notes_only); when that project's notes were not let through, \036 and the reason follow the branch.
 guarded_in() {
+  local reached why
+  reached=$(release_reached "$@") || reached=''
+  [[ -n $reached ]] || return 0
+  if why=$(notes_only "$1" "${reached%$'\035'}" "${@:2}"); then return 0; fi
+  printf '%s' "$reached"
+  if [[ -n $why ]]; then printf '\036%s' "$why"; fi
+}
+# The notes list (directPush.paths) of the kit.json on standard input, one glob per line; nothing when the
+# list is missing, empty or holds anything but plain paths (no pathspec magic, no leading /, no ..). jq on
+# Windows may end its lines with \r, hence the tr.
+note_globs() {
+  jq -r '.directPush.paths | if type == "array" and length > 0 and all(.[]; type == "string" and test("\\A[^/:!\\s][^\\r\\n]*\\z") and (contains("..") | not)) then .[] else empty end' 2>/dev/null | tr -d '\r'
+}
+# The first file the pushed range tip..head (notes_only's) changes within the pathspecs given: in the net change
+# and in each commit (a merge by what differs from all its parents), with renames as a delete and an add, so a
+# file counts by its old and its new path. Prints \001 when git cannot tell.
+changed_in() {
+  local out file
+  for out in "$("${g[@]}" diff --name-only --no-renames --no-ext-diff --no-color "$tip" "$head" -- "$@" 2>/dev/null || printf '\001')" \
+    "$("${g[@]}" log --name-only --format= --no-renames --full-history -c --no-color "$tip..$head" -- "$@" 2>/dev/null || printf '\001')"; do
+    if [[ $out == *$'\001' ]]; then printf '\001'; return 0; fi
+    while IFS= read -r file; do
+      if [[ -n $file ]]; then printf '%s' "$file"; return 0; fi
+    done <<<"$out"
+  done
+}
+# Whether a push to the release branch carries only notes, in a project that lists them (directPush.paths in
+# scripts/agents/kit.json, TOOLS-578). Succeeds only for a lone push of a commit on top of the remote's branch
+# whose whole range changes only listed, plain files, none of them code, a script or a build file. Otherwise
+# prints why the notes were not let through, or nothing in a project without a list. Every step that fails
+# refuses: the hook lets a call through on its own errors (the ERR trap at the top), never here.
+notes_only() {
+  local dir=$1 release=$2 root arg remote='' refspec='' src tip='' head listed glob meta file mode out flag pair summary
+  local grafts extras kit=scripts/agents/kit.json lines=0 same=''
+  local -a globs=() keep=(':(top)') fields=() g=() code=() wait=()
+  shift 2
+  local cut="Only notes may go straight to \`$release\` here;"
+  local lone="Notes go straight to \`$release\` only by a lone \`git push <remote> <branch>\`, without force, other options or other commands."
+  local unread="The guard could not read what this push changes, so notes were not let through."
+  local bad="The notes list (directPush.paths in $kit) is not a non-empty list of plain paths, so notes were not let through; \`scripts/agents/kit doctor\` names what is wrong."
+  local split="Notes go straight to \`$release\` only in a project that lands on it (branches.land equal to branches.release); here they go through \`kit pr\`."
+  # A project that lands on its release branch: elsewhere a note pushed to it would be a change the landing branch lacks.
+  # `direct` alone is not enough (a broken dev/main setting may say it); a valid one implies land equal to release.
+  local lands='(.branches // {}) as $b | $b.land != null and $b.land == $b.release'
+  root=$(git -C "$dir" rev-parse --show-toplevel 2>/dev/null) || return 1
+  # The checkout's list only opts in; the list that counts is the one on the remote's branch (below).
+  listed=$(note_globs <"$root/$kit" 2>/dev/null) || listed=''
+  if [[ -z $listed ]]; then
+    if jq -e 'has("directPush")' <"$root/$kit" >/dev/null 2>&1; then printf '%s' "$bad"; fi
+    return 1
+  fi
+  if ! jq -e "$lands" <"$root/$kit" >/dev/null 2>&1; then printf '%s' "$split"; return 1; fi
+  # notes_here: set by guarded_target for a lone push in a folder it is sure of.
+  if [[ -z ${notes_here-} ]]; then printf '%s' "$lone"; return 1; fi
+  for arg; do
+    case $arg in
+      -u|--set-upstream|-q|--quiet|-v|--verbose|--progress|--no-progress) ;;
+      -*) printf '%s' "$lone"; return 1 ;;
+      *)
+        if [[ -z $remote ]]; then remote=$arg
+        elif [[ -z $refspec ]]; then refspec=$arg
+        else printf '%s' "$lone"; return 1
+        fi ;;
+    esac
+  done
+  if [[ ! $remote =~ ^[A-Za-z0-9._][A-Za-z0-9._-]*$ || -z $refspec || $refspec == [+:]* || $refspec == *[*\$]* || $refspec == *EXPANSION* ]]; then
+    printf '%s' "$lone"; return 1
+  fi
+  src=${refspec%%:*}
+  local behind="Notes go straight to \`$release\` only on top of the remote's \`$release\`: run \`git fetch $remote\` and rebase first."
+  # Settings that change what diff and log print are pinned, so the lists read the same on every machine;
+  # replace refs are ignored, so every check reads the commits the push really sends.
+  g=(git --no-replace-objects -C "$root" -c core.quotePath=false -c log.showSignature=false -c diff.relative=false -c diff.ignoreSubmodules=none)
+  # Grafts (info/grafts) rewrite a commit's parents for every reader and could hide commits from the checks.
+  grafts=$("${g[@]}" rev-parse --git-path info/grafts 2>/dev/null) || grafts=''
+  [[ -z $grafts || $grafts == /* || $grafts == [A-Za-z]:* ]] || grafts=$root/$grafts
+  if [[ -z $grafts ]]; then printf 'The guard could not check this checkout for grafts, so notes were not let through.'; return 1; fi
+  if [[ -e $grafts ]]; then
+    printf 'This checkout has grafts (info/grafts) that can hide commits, so notes were not let through.'
+    return 1
+  fi
+  head=$("${g[@]}" rev-parse --verify --quiet "$src^{commit}" 2>/dev/null) || head=''
+  if [[ -z $head ]]; then printf '%s' "$lone"; return 1; fi
+  # The remote's branch as the remote has it now (tip), asked by a dry run of this very push: a tracking ref
+  # in this checkout could be set to anything. A ' ' line (a fast-forward) names the remote's commit, which
+  # git has then found here and below the pushed one. No prompts, hooks or signing; at most 30 seconds.
+  if command -v timeout >/dev/null 2>&1; then wait=(timeout 30); fi
+  out=$(GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never ${wait[@]+"${wait[@]}"} "${g[@]}" -c core.abbrev=no -c push.gpgSign=false \
+    -c push.recurseSubmodules=no push --dry-run --porcelain --no-verify "$remote" "$refspec" </dev/null 2>/dev/null) || true
+  while IFS=$'\t' read -r flag pair summary; do
+    [[ $pair == *":refs/heads/$release" ]] || continue
+    lines=$((lines + 1))
+    case $flag in
+      '=') same=1 ;;
+      ' ')
+        if [[ $summary =~ ^([0-9a-f]{40}|[0-9a-f]{64})\.\.([0-9a-f]{40}|[0-9a-f]{64})$ && ${BASH_REMATCH[2]} == "$head" ]]; then
+          tip=${BASH_REMATCH[1]}
+        fi ;;
+      '*') printf 'The remote `%s` has no `%s` yet, so notes were not let through.' "$remote" "$release"; return 1 ;;
+      *) printf '%s' "$behind"; return 1 ;;
+    esac
+  done <<<"$out"
+  # One answer only: a remote with several push addresses answers once per address, and an address already up
+  # to date says nothing about what the others would get.
+  if [[ $lines != 1 ]] || [[ -z $same && -z $tip ]]; then
+    printf 'The guard could not ask `%s` where its `%s` is, so notes were not let through.' "$remote" "$release"
+    return 1
+  fi
+  [[ -z $same ]] || return 0
+  if ! "${g[@]}" merge-base --is-ancestor "$tip" "$head" 2>/dev/null; then printf '%s' "$behind"; return 1; fi
+  listed=$("${g[@]}" show "$tip:$kit" 2>/dev/null | note_globs) || listed=''
+  if [[ -z $listed ]]; then
+    if "${g[@]}" show "$tip:$kit" 2>/dev/null | jq -e 'has("directPush")' >/dev/null 2>&1; then printf '%s' "$bad"
+    else printf 'The notes list (directPush.paths in %s) counts only once it is on `%s/%s`; land it with kit pr first.' "$kit" "$remote" "$release"
+    fi
+    return 1
+  fi
+  if ! "${g[@]}" show "$tip:$kit" 2>/dev/null | jq -e "$lands" >/dev/null 2>&1; then printf '%s' "$split"; return 1; fi
+  while IFS= read -r glob; do globs+=("$glob"); done <<<"$listed"
+  # The rulebook extras (rulebookExtras) pick the builder and reviewer models: never a note, whatever their name.
+  extras=$("${g[@]}" show "$tip:$kit" 2>/dev/null | jq -r '.rulebookExtras | strings' 2>/dev/null | tr -d '\r') || extras=''
+  # The rulebook takes the path from the top folder or absolute: an absolute one inside the checkout is made
+  # relative (Windows folders ignore case, so the checkout's folder is matched without it). A path the guard
+  # cannot place as a plain one inside the checkout keeps notes out rather than leave the extras unguarded.
+  local place="The rulebook extras path (rulebookExtras in $kit) is not a plain path inside this checkout, so notes were not let through."
+  extras=${extras//\\//}
+  if [[ $extras == /* || $extras == [A-Za-z]:/* ]]; then
+    if [[ $(printf '%s' "$extras" | tr 'A-Z' 'a-z') == "$(printf '%s/' "$root" | tr 'A-Z' 'a-z')"* ]]; then
+      extras=${extras:${#root}+1}
+    else
+      printf '%s' "$place"; return 1
+    fi
+  fi
+  extras=${extras#./}
+  if [[ $extras == ../* || $extras == .. || $extras == ./* || $extras == */../* || $extras == */.. || $extras == */./* || $extras == */. || $extras == *//* ]]; then
+    printf '%s' "$place"; return 1
+  fi
+  if [[ -n $extras ]]; then
+    file=$(changed_in ":(top,icase,literal)$extras")
+    if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
+    if [[ -n $file ]]; then
+      printf '%s `%s` is the rulebook extras (rulebookExtras), which pick the builder and reviewer models.' "$cut" "$file"
+      return 1
+    fi
+  fi
+  # A link, a submodule or an executable file is not a note, whatever its name: every mode in the range
+  # (old and new, each commit and the net change) is a plain file's or none.
+  for out in "$("${g[@]}" diff --raw --no-renames --no-ext-diff --no-abbrev --no-color "$tip" "$head" 2>/dev/null || printf '\001')" \
+    "$("${g[@]}" log --raw --format= --no-renames --full-history -c --no-abbrev --no-color "$tip..$head" 2>/dev/null || printf '\001')"; do
+    if [[ $out == *$'\001' ]]; then printf '%s' "$unread"; return 1; fi
+    while IFS=$'\t' read -r meta file; do
+      [[ $meta == :* ]] || continue
+      read -r -a fields <<<"${meta//:/}"
+      for mode in "${fields[@]}"; do
+        if [[ $mode =~ ^[0-7]{6}$ && $mode != 100644 && $mode != 000000 ]]; then
+          printf '%s `%s` is a link, a submodule or an executable file.' "$cut" "$file"
+          return 1
+        fi
+      done
+    done <<<"$out"
+  done
+  # Code, scripts and build files by name, whatever the list says (case ignored, as on Windows and macOS); then
+  # anything off the list. Other kinds of file are kept out only by a list that names what it means.
+  code=(":(glob,icase)**/*."{js,mjs,cjs,ts,mts,cts,tsx,jsx,py,sh,bash,zsh,ps1,psm1,bat,cmd,vbs,rb,go,rs,php,pl,lua,java,kt,swift,c,h,cc,cpp,cs,html,htm,vue,svelte}
+    ":(glob,icase)**/"{scripts,automations,hooks,tests}"/**" ':(glob,icase)**/'{kit.json,package.json,package-lock.json,npm-shrinkwrap.json,Makefile,Dockerfile}
+    ':(glob)**/.*' ':(glob)**/.*/**')
+  file=$(changed_in "${code[@]}")
+  if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
+  if [[ -n $file ]]; then printf '%s `%s` is code, a script or a build file.' "$cut" "$file"; return 1; fi
+  for glob in "${globs[@]}"; do keep+=(":(exclude,glob)$glob"); done
+  file=$(changed_in "${keep[@]}")
+  if [[ $file == $'\001' ]]; then printf '%s' "$unread"; return 1; fi
+  if [[ -n $file ]]; then printf '%s `%s` is not on the notes list (directPush.paths in %s).' "$cut" "$file" "$kit"; return 1; fi
+  return 0
+}
+release_reached() {
   local dir=$1 root release current arg mark='' remote='' all=0 skip=0 tag=0 tags=0 dst upstream
   local -a refs=() dsts=()
   shift
@@ -420,6 +610,9 @@ while IFS=$'\037' read -r -a fields; do
   fi
   branch=$(guarded_target "${fields[@]:1}") || branch=''
   if [[ -n $branch ]]; then
+    # Why a project's notes list did not let this push through (notes_only), after \036.
+    why=''
+    if [[ $branch == *$'\036'* ]]; then why=${branch#*$'\036'}; branch=${branch%%$'\036'*}; fi
     direct=''
     if [[ $branch == *$'\035' ]]; then branch=${branch%$'\035'}; direct=1; fi
     if [[ -n $direct ]]; then
@@ -427,6 +620,7 @@ while IFS=$'\037' read -r -a fields; do
     else
       refusal="Pushing straight to \`$branch\` puts it live without review. Land it with \`scripts/agents/kit pr --ticket <ticket>\` (or \`kit pr --release --base $branch\` for a release)."
     fi
+    refusal="$refusal${why:+ $why}"
     break
   fi
 done <<<"$reason"

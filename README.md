@@ -39,6 +39,31 @@ only a small launcher and its own settings; the kit itself lives here, once.
   without `branches.release`. The hook reads the settings only when a command pushes.
 - A landing branch that goes live on every push (a site that deploys from it) is guarded by naming it as the release
   branch too: `"branches": { "land": "main", "release": "main" }`.
+- A project that lands on its release branch (`land` equal to `release`, in its settings here and on the remote's branch)
+  may let notes go straight to it with a notes list, `"directPush": { "paths": [globs] }` (off unless set; see
+  [ADR 0009](docs/adr/0009-a-notes-list-lets-notes-skip-kit-pr.md)); in a dev/main project notes still go through `kit pr`,
+  so the landing branch never lacks them. A push then passes only when every file changed anywhere in the pushed range, by
+  its old and its new path (a rename counts as a delete and an add), matches a glob (git's `:(glob)` rules: `**/` is any
+  number of folders), and none is a named kind of code, script or build file, whatever the list says: `.js .mjs .cjs .ts
+  .mts .cts .tsx .jsx .py .sh .bash .zsh .ps1 .psm1 .bat .cmd .vbs .rb .go .rs .php .pl .lua .java .kt .swift .c .h .cc
+  .cpp .cs .html .htm .vue .svelte`, anything in a `scripts/`, `automations/`, `hooks/` or `tests/` folder, any
+  `kit.json`, `package.json`, `package-lock.json`, `npm-shrinkwrap.json`, `Makefile` or `Dockerfile`, any dotfile or
+  dot-folder (`.github/`, `.claude/`), the file `rulebookExtras` names (it picks the builder and reviewer models), a link,
+  a submodule or an executable file. Any other kind of file is kept out only by the list, so a list names the kinds it
+  means (`**/*.md`, never `**`). The push must also be a lone `git push <remote> <branch>` or `<commit>:<branch>`,
+  optionally after `git -C <folder>` (plain or in quotes), with only `-u`/`--set-upstream`, `-q`/`--quiet`,
+  `-v`/`--verbose`, `--progress` or `--no-progress` and a trailing `2>&1` (no force, nothing else in the command), of a
+  commit on top of the remote's branch. The guard asks the remote where that branch is with a dry run of the same push (no
+  prompts, at most 30 seconds), so a remote it cannot reach, or one without that branch yet, means the notes are refused.
+  The guard checks the commit the branch names when the command is checked; a branch moved after that, before git runs,
+  is not checked again (a known limit, see the ADR). Both lists count: the checkout's list turns the check on (a project
+  without one makes no network call), and the list on the remote's branch is the one the files are checked against, so a
+  new or wider list lands through `kit pr` first. A list that is set but malformed is named in the refusal and by `kit
+  doctor`. A checkout with grafts (`info/grafts`) is refused, and replace refs are ignored. Also refused, to be safe: a
+  remote with several push addresses, a `rulebookExtras` path that is not a plain path inside the checkout, and a `git
+  -C` folder written with backslashes or a drive letter (use a plain `cd` instead). A refused push says which rule
+  stopped it. Chat's list:
+  `["**/*.md", "youtube/**/*.json", "youtube/**/*.txt", "youtube/**/*.jpg", "youtube/**/*.png", "youtube/**/*.webp"]`.
 - Only agents' shells are guarded: the hook runs in Claude and Codex sessions, so a person's own terminal, CI and the
   Native Site Editor's saves (through the GitHub API) are untouched. The kit's own pushes run inside kit commands
   (`kit pr`'s PR branch, from Node; `kit pr`'s merge goes through
@@ -205,6 +230,17 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   another extension (`.ps1`, `.py`, `.js`) is refused, to be started through its own program, and a Windows program
   with no extension at all is refused too (Node adds `.com` or `.exe` to such a name). A program, or a word not found,
   starts as given, as before.
+- A machine without `gh` (LexTop's Windows) still runs `kit pr`, `kit review --pr` and `kit wait ci`: when `PATH` has
+  no `gh` (on Windows no `gh.exe` or `gh.com`), or with `KIT_GH=rest`, the kit does the few gh commands it uses
+  itself through GitHub's API (`gh-rest.mjs`; `KIT_GH_API` points it elsewhere, for tests). Its token is `GH_TOKEN` or
+  `GITHUB_TOKEN` (`GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` off github.com), else the one git's credential
+  helper keeps for the host (`git credential fill`, never asking). The token goes only to those calls and is never
+  printed or written down. With no token at all, `kit pr` still pushes the branch, prints the PR's title and body and
+  ends with `RESULT: fail pushed <branch> <sha>; PR not opened (…): open it at <compare link>, or set GH_TOKEN and run
+  kit pr again`; a release or sync stops before it pushes, since it needs GitHub to land. `kit review --pr` keeps its
+  review and says `review: not posted on PR #<n>: …`. On Windows `kit wait pid` asks Windows whether the process is
+  still there (give it the Windows pid: `cat /proc/<pid>/winpid` in Git Bash), and `kit wait output` ends on the quiet
+  period alone, since nothing lists which process holds the file; neither needs `sleep`. Linux works as before.
 - Two hooks back this up. `brief-guard` (Claude `PreToolUse` on `mcp__t3-code__delegate_task` and `Agent|Task`)
   refuses a brief without the marker; research, review-only and question tasks start with
   `kit-brief: none (<reason>)`, and the read-only agent types (Explore, Plan) pass. `stop-guard` (Claude and Codex
@@ -735,7 +771,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `docs/` | the shared kitchen rulebook, the template for a project's extras, and the flow chart (`flow-chart.html`) |
 | `skill-guard.mjs` | keeps paid skills out of every repo (below) |
 | `repeat-guard.mjs` | stops `kit pr` in every project on a line that repeats a review finding that kept coming back (a swallowed error, a fixed wait, a removed focus outline); `docs/repeat-findings.md` lists them, and `repeatGuard.skip` in the settings leaves paths out |
-| `tests/` | one test file per command or helper |
+| `tests/` | one test file per command or helper; `kit pr`'s cases run as shares (`tests/kit-pr-N.test.ts`, see `tests/support/share.ts`) |
 
 ## Paid skills never go public
 

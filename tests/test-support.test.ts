@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 import { pathToFileURL } from "node:url";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
 import { orbitWorkTreeAround } from "../orbit-client.mjs";
 import { kitCleanLimit, loadBesides, loadLimit } from "./support/machine-load.ts";
+import { kitPrShares, pickShare, sharePicker } from "./support/share.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 
 // TOOLS-359 follow-up (TOOLS-360): the kit-clean guard's 1200 s for the whole suite stretches the same way.
@@ -102,4 +103,47 @@ test("kit-env hides newer host Nodes on PATH while keeping sibling tools reachab
     timeout: 15_000,
   });
   assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+});
+
+// kit pr's cases ran as one test file for about 1200 s on a laptop in power-saver mode: the kit-clean guard's whole
+// limit, while no other file took more than about 200 s. Shares of them run as test files of their own, in parallel.
+test("a share holds every n-th case from its own index, so the shares together hold each case once", () => {
+  const cases = Array.from({ length: 14 }, (_, number) => `case ${number}`);
+  const held = Array.from({ length: 3 }, (_, index) => {
+    const mine = sharePicker(() => ({ index, of: 3 }));
+    return cases.filter(() => mine());
+  });
+  assert.deepEqual(held[0], ["case 0", "case 3", "case 6", "case 9", "case 12"]);
+  assert.deepEqual(held[2], ["case 2", "case 5", "case 8", "case 11"]);
+  assert.deepEqual(held.flat().sort(), [...cases].sort());
+});
+
+test("pickShare refuses a share that does not exist and a second pick, and cases refuse to load without a share", () => {
+  for (const [index, of] of [[6, 6], [0, 0], [-1, 6], [1.5, 6]]) assert.throws(() => pickShare(index, of), new RegExp(`^Error: pickShare: no share ${index} of ${of}$`));
+  const run = (script: string) => spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", script], { cwd: resolve(import.meta.dirname, ".."), encoding: "utf8", timeout: 15_000 });
+  const twice = run('import { pickShare } from "./tests/support/share.ts"; pickShare(0, 2); pickShare(1, 2);');
+  assert.notEqual(twice.status, 0);
+  assert.match(twice.stderr, /pickShare: this test file already picked its share/);
+  const unpicked = run('import { mine } from "./tests/support/share.ts"; mine();');
+  assert.notEqual(unpicked.status, 0);
+  assert.match(unpicked.stderr, /pickShare must run before the cases load: run them through tests\/kit-pr-N\.test\.ts/);
+});
+
+test("kit pr's cases run only as shares: one test file per share, each picking its own before the cases load", () => {
+  const tests = resolve(import.meta.dirname);
+  assert.ok(!existsSync(join(tests, "kit-pr.test.ts")), "kit pr's cases as one test file are the suite's long pole");
+  const shares = readdirSync(tests).filter(name => /^kit-pr-\d+\.test\.ts$/.test(name)).sort((a, b) => parseInt(a.slice(7), 10) - parseInt(b.slice(7), 10));
+  assert.deepEqual(shares, Array.from({ length: kitPrShares }, (_, index) => `kit-pr-${index + 1}.test.ts`));
+  for (const [index, name] of shares.entries()) {
+    const text = readFileSync(join(tests, name), "utf8");
+    assert.match(text, new RegExp(`^pickShare\\(${index}, kitPrShares\\);\\nawait import\\("\\./kit-pr-cases\\.ts"\\);$`, "m"), name);
+  }
+  // Every case is declared by its own `if (mine()) test(…)`: a case without it would run in every share, and one
+  // declared through a wrapper would report the wrapper's line as its own.
+  const cases = readFileSync(join(tests, "kit-pr-cases.ts"), "utf8");
+  const unasked = [...cases.matchAll(/(?<![\w.$])(test|it|describe|suite)(\.\w+)?\(/g)]
+    .filter(match => cases.slice(match.index - "if (mine()) ".length, match.index) !== "if (mine()) " || match[2])
+    .map(match => `${cases.slice(0, match.index).split("\n").length}: ${match[0]}`);
+  assert.deepEqual(unasked, [], "declarations not asking for their share");
+  assert.doesNotMatch(cases, /require\("node:test"\)/, "cases declare only through the imported test");
 });

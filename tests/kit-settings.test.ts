@@ -247,10 +247,12 @@ test("without Node the shell helpers still answer: the settings go unchecked, th
   for (const [owner, expected] of [["fleet\nlead", "fleet lead\n"], ["", "unknown\n"]]) {
     assert.equal(bash("kit_owner", { ...noNode, ASE_OWNER: owner }).stdout, expected, JSON.stringify(owner));
   }
-  // Another run holds the quiet lock: without Node nothing waits, and nothing says so.
+  // Another run holds the quiet lock: without Node nothing waits, and nothing says so. $SECONDS counts whole
+  // seconds, and the search for a Node can cross one tick on a busy machine; a real wait lasts until the 3-second
+  // holder ends, so 0 or 1 still means nothing waited.
   writeFileSync(lock, "1 someone 60\n");
   const quiet = bash(`flock -x ${JSON.stringify(lock)} sleep 3 > /dev/null 2>&1 & holder=$!; while flock -n ${JSON.stringify(lock)} true; do sleep 0.05; done; start=$SECONDS; kit_quiet_wait; echo "waited $((SECONDS - start))"; kill "$holder"`, noNode);
-  assert.equal(quiet.stdout, "waited 0\n", quiet.stderr);
+  assert.match(quiet.stdout, /^waited [01]\n$/, quiet.stderr);
   assert.equal(quiet.stderr, "");
 });
 
@@ -615,4 +617,17 @@ test("branches.direct (a private repo landing straight on main) needs one branch
   mkdirSync(join(dir, "scripts/agents"), { recursive: true });
   writeFileSync(join(dir, "scripts/agents/kit.json"), JSON.stringify(settings({ land: "dev", release: "main", direct: true })));
   assert.throws(() => kitSettings(dir), new RegExp(sameBranch.replace(/[()]/g, "\\$&")));
+});
+
+test("directPush.paths (the notes list) must be a non-empty list of plain paths, as the push guard reads it", t => {
+  const settings = (directPush: unknown) => ({ project: "x", branches: { land: "main", release: "main", direct: true }, directPush });
+  assert.deepEqual(kitSettingsProblems(settings({ paths: ["**/*.md", "youtube/**/*.json"] })), []);
+  const bad = '"directPush.paths" must be a non-empty list of plain paths (no leading /, no .., no pathspec magic) in scripts/agents/kit.json, like ["**/*.md"]';
+  for (const directPush of [null, "**/*.md", {}, { paths: [] }, { paths: "**/*.md" }, { paths: ["**/*.md", 3] }, { paths: [""] },
+    { paths: ["/docs/*.md"] }, { paths: [":(top)*.md"] }, { paths: ["!x"] }, { paths: ["docs/../*.md"] }, { paths: [" a.md"] }, { paths: ["a\nb.md"] }])
+    assert.deepEqual(kitSettingsProblems(settings(directPush)), [bad], JSON.stringify(directPush));
+  const dir = temp(t);
+  mkdirSync(join(dir, "scripts/agents"), { recursive: true });
+  writeFileSync(join(dir, "scripts/agents/kit.json"), JSON.stringify(settings({ paths: [] })));
+  assert.throws(() => kitSettings(dir), { message: bad });
 });
