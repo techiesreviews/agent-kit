@@ -1140,7 +1140,7 @@ test("outside git, a kit kept in a project's scripts/agents/ takes the project a
   const project = realpathSync(temp(t)), agents = join(project, "scripts/agents"), commands = join(project, "commands");
   mkdirSync(agents, { recursive: true });
   mkdirSync(commands);
-  for (const file of ["kit", "kit-lib.sh", "kit-lib.mjs", "review-findings.mjs"]) copyFileSync(file, join(agents, file));
+  for (const file of ["kit", "kit-lib.sh", "kit-lib.mjs", "atomic-write.mjs", "review-findings.mjs"]) copyFileSync(file, join(agents, file));
   const env = { ...kitEnv(), KIT_ROOT: undefined };
   const shell = spawnSync("/bin/bash", ["-c", `source "${agents}/kit-lib.sh"; kit_root`], { cwd: agents, env, encoding: "utf8" });
   assert.equal(shell.stdout, `${project}\n`, shell.stderr);

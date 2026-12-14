@@ -1,9 +1,9 @@
 // The weekly review budget (TOOLS-290: its own module, out of agent-run.mjs): one machine ledger counts the reviews each
 // outside family (GPT, Grok) ran this ISO week, per project, under a lock folder, and refuses a review at the limit,
 // or once its project has used its fair share of the week (TOOLS-572).
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
+import { writeAtomic } from "./atomic-write.mjs";
 import { reviewFamily } from "./model-names.mjs";
 
 export const reviewBudgetDefaults = { gpt: 12, grok: 8 };
@@ -56,19 +56,9 @@ export function readReviewLedger(path) {
   return ledger;
 }
 
-// Writes a ledger file whole: a temporary file renamed over it, so a crash never leaves it cut off.
 // Returns only once the rename has saved it.
 function writeLedgerFile(path, value) {
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  let written = false;
-  try {
-    writeFileSync(temporary, JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
-    renameSync(temporary, path);
-    written = true;
-  } finally {
-    // A leftover temporary file is harmless; the write's own error is the one to report.
-    if (!written) try { rmSync(temporary, { force: true }); } catch { /* keep the write's error */ }
-  }
+  writeAtomic(path, JSON.stringify(value, null, 2) + "\n");
 }
 
 // Reads, changes and saves the ledger under its lock. When anything fails before the save, unsaved(error)

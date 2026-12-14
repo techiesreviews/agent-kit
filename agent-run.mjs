@@ -12,6 +12,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { writeAtomic } from "./atomic-write.mjs";
 import { durationMilliseconds, supervise } from "./sol-run.mjs";
 import { reviewComplete, reviewFormat, reviewScope } from "./review-brief.mjs";
 import { earlierReleaseCut } from "./review-loop.mjs";
@@ -618,11 +619,7 @@ export function buildContractWithStyle(env = process.env) {
 
 function writeStatus(path, status, changes = {}) {
   Object.assign(status, changes, { updated: new Date().toISOString() });
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(status, null, 2) + "\n", { flag: "wx" });
-    renameSync(temporary, path);
-  } finally { rmSync(temporary, { force: true }); }
+  writeAtomic(path, JSON.stringify(status, null, 2) + "\n");
 }
 
 function finalState(code) {

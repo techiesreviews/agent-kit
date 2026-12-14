@@ -624,11 +624,11 @@ test("review evidence keeps the temporary folder when findings.json fails after 
   const sources = ["diff.patch", "out.md", "refs.txt", "run.log"];
   mkdirSync(temporary);
   for (const name of sources) writeFileSync(join(temporary, name), `${name}\n`);
-  // A directory in the way of findings.json.tmp fails the write once all four copies are in.
-  const blocked = () => { mkdirSync(join(evidence, "findings.json.tmp"), { recursive: true }); return evidence; };
+  // A directory at the destination makes the rename fail after all four copies are in.
+  const blocked = () => { mkdirSync(join(evidence, "findings.json"), { recursive: true }); return evidence; };
   assert.throws(() => saveReview(temporary, blocked, (text: string) => ({ text })), { code: "EISDIR" });
   assert.deepEqual(readdirSync(temporary).sort(), sources);
-  assert.deepEqual(readdirSync(evidence).sort(), ["diff.patch", "findings.json.tmp", "refs.txt", "result.md", "run.log"]);
+  assert.deepEqual(readdirSync(evidence).sort(), ["diff.patch", "findings.json", "refs.txt", "result.md", "run.log"]);
   rmSync(evidence, { recursive: true });
   const saved = saveReview(temporary, () => { mkdirSync(evidence); return evidence; }, (text: string) => ({ text }));
   assert.deepEqual(saved, { evidence, record: { text: "out.md\n" }, cleanup: null });

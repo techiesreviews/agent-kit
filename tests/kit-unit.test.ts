@@ -310,7 +310,7 @@ test("unit.sh with no files run from its own folder lists and sums the same suit
   const agents = join(f.root, "scripts/agents");
   // The fixture's own copy of unit.sh and what it calls, so ./unit.sh resolves beside the fixture's kit.json.
   // The list follows the local imports of kit-lib.mjs and kit.d/unit; a new one there belongs here too.
-  for (const file of ["unit.sh", "kit-lib.sh", "kit-lib.mjs", "review-findings.mjs", "unit-summary.mjs", "kit.d"]) {
+  for (const file of ["unit.sh", "kit-lib.sh", "kit-lib.mjs", "atomic-write.mjs", "review-findings.mjs", "unit-summary.mjs", "kit.d"]) {
     cpSync(resolve(file), join(agents, file), { recursive: true });
   }
   for (const file of ["tests/hops.test.ts", "tests/helper.test.ts", "tests/direct.test.ts"]) f.put(file, f.body.replace("selected test runs", `${file} runs`));
