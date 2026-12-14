@@ -8,8 +8,9 @@
 // kit review saves records (saveReview, markSecondLook) and kit pr asks them questions: which review covers this head,
 // the chain of rounds, which second looks ran. The loop's rules on what a finding means stay in review-loop.mjs.
 import { spawnSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
+import { writeAtomic } from "./atomic-write.mjs";
 import { lookFamily } from "./model-names.mjs";
 import { openFindings, reviewCoversHead, sameReviewPatch } from "./review-findings.mjs";
 import { inHistory, isAncestorOf, isNit, parseMarks } from "./review-loop.mjs";
@@ -46,8 +47,7 @@ export function saveReview(temporary, createFolder, findings) {
   let record = null;
   if (saved.some(([, target]) => target === "result.md")) {
     record = findings(readFileSync(join(evidence, "result.md"), "utf8"));
-    writeFileSync(join(evidence, "findings.json.tmp"), JSON.stringify(record, null, 2) + "\n");
-    renameSync(join(evidence, "findings.json.tmp"), join(evidence, "findings.json"));
+    writeAtomic(join(evidence, "findings.json"), JSON.stringify(record, null, 2) + "\n");
   }
   let cleanup = null;
   try { rmSync(temporary, { recursive: true, force: true }); } catch (error) { cleanup = error.message; }

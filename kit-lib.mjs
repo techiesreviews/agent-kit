@@ -2,6 +2,7 @@ import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { homedir, tmpdir } from "node:os";
+import { writeAtomic } from "./atomic-write.mjs";
 import { findingsRecord } from "./review-findings.mjs";
 
 const nodeError = "kit: no Node >=24 found (system, npx cache or nvm)";
@@ -273,12 +274,9 @@ export function kitRegisterProject(name, root, env = process.env, during = () =>
     during();
     if (listed === root) return "listed";
     projects[name] = { root };
-    const temporary = `${path}.${process.pid}.tmp`;
     try {
-      writeFileSync(temporary, `${JSON.stringify(projects, null, 2)}\n`);
-      renameSync(temporary, path);
+      writeAtomic(path, `${JSON.stringify(projects, null, 2)}\n`);
     } catch (error) {
-      rmSync(temporary, { force: true });
       throw new Error(`cannot write ${path}: ${oneLine(error.message)}`);
     }
     return "added";
@@ -958,11 +956,7 @@ export function kitScore({ ticket, branch, root = kitRoot() }, change) {
       const runs = Object.values(record.costs).filter(Boolean);
       const part = role => costTotal(runs.filter(cost => (cost.role ?? "build") === role));
       record.cost = runs.length ? { build: part("build"), review: part("review") } : null;
-      const temporary = `${path}.${process.pid}.tmp`;
-      try {
-        writeFileSync(temporary, JSON.stringify(record, null, 2) + "\n");
-        renameSync(temporary, path);
-      } finally { rmSync(temporary, { force: true }); }
+      writeAtomic(path, JSON.stringify(record, null, 2) + "\n");
     } finally { release(); }
   } catch (error) {
     if (!scoreFailed) console.error(`problem: scoreboard ${oneLine(error.message)}`);
