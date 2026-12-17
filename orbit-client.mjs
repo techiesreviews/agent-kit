@@ -158,6 +158,13 @@ export function orbitCardKey(value) {
   throw new OrbitError(`not a card key: ${key.slice(0, 40) || "(none)"} (use one like TOOLS-10)`);
 }
 
+/** A doc (page) id ready for a path, or throws: a doc is named by its UUID only. */
+export function orbitDocId(value) {
+  const id = String(value ?? "").trim();
+  if (uuid.test(id)) return id.toLowerCase();
+  throw new OrbitError(`not a doc id: ${id.slice(0, 40) || "(none)"} (a doc id looks like 0b6f7c2e-1d2a-4c3b-9e8f-1a2b3c4d5e6f; kit doc list shows them)`);
+}
+
 /** An answer or failure from Orbit, already in plain words. `code` is Orbit's; `noAnswer` means a write's outcome is unknown. */
 export class OrbitError extends Error {
   constructor(message, { status, code, noAnswer = false } = {}) { super(message); Object.assign(this, { status, code, noAnswer }); }
@@ -179,6 +186,7 @@ function retrySeconds(header) {
  * The calls to Orbit. Redirects are never followed: Cloudflare's login page is another site, and fetch would hand it the
  * Cloudflare pass. A 429 waits as Retry-After says, once, and only when the wait is short; nothing else retries here.
  * No call here can ask for a permanent delete: trashTask is the only delete and takes only the card and its version.
+ * The doc calls only list, read, create, update and add a file: none of them deletes, trashes or empties anything.
  */
 export function orbitClient(config, { timeoutMs = 30_000, longestWaitSeconds = 30 } = {}) {
   const base = `${config.origin}/api/public/v1`;
@@ -199,7 +207,8 @@ export function orbitClient(config, { timeoutMs = 30_000, longestWaitSeconds = 3
     return origin;
   }
 
-  async function once(method, path, { query, body }) {
+  // `form` (a FormData) goes as multipart/form-data, with the boundary fetch picks; `body` goes as JSON.
+  async function once(method, path, { query, body, form }) {
     const url = new URL(base + path);
     const origin = method === "GET" ? null : writeOrigin();
     for (const [name, value] of Object.entries(query ?? {})) if (value !== undefined && value !== null) url.searchParams.set(name, String(value));
@@ -207,7 +216,7 @@ export function orbitClient(config, { timeoutMs = 30_000, longestWaitSeconds = 3
       const response = await fetch(url, {
         method, redirect: "manual", signal: AbortSignal.timeout(timeoutMs),
         headers: { ...headers, ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(origin ? { Origin: origin } : {}) },
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        ...(form ? { body: form } : body === undefined ? {} : { body: JSON.stringify(body) }),
       });
       return { response, text: await response.text() };
     } catch (error) {
@@ -267,6 +276,13 @@ export function orbitClient(config, { timeoutMs = 30_000, longestWaitSeconds = 3
   }
 
   const taskPath = key => `${workspace}/tasks/${encodeURIComponent(orbitCardKey(key))}`;
+  const docPath = id => `${workspace}/docs/${encodeURIComponent(orbitDocId(id))}`;
+  /** One file as the single `file` field Orbit's doc files route takes. */
+  const fileForm = ({ name, type, bytes }) => {
+    const form = new FormData();
+    form.append("file", new Blob([bytes], { type }), name);
+    return form;
+  };
   return {
     me: () => request("GET", "/me"),
     projects: async () => (await list(`${workspace}/projects`)).items,
@@ -281,7 +297,16 @@ export function orbitClient(config, { timeoutMs = 30_000, longestWaitSeconds = 3
     trashTask: (key, version) => request("DELETE", taskPath(key), { query: { expected_version: version } }),
     comments: async key => (await list(`${taskPath(key)}/comments`)).items,
     addComment: (key, body) => request("POST", `${taskPath(key)}/comments`, { body: { body } }),
+    /** Every doc this token can see, in one answer (Orbit's doc list has no pages): { items, more }, cut to `limit`. */
+    docs: async (query = {}, limit = 1000) => {
+      const { items } = await request("GET", `${workspace}/docs`, { query });
+      return { items: items.slice(0, limit), more: items.length > limit };
+    },
+    doc: id => request("GET", docPath(id)),
+    createDoc: body => request("POST", `${workspace}/docs`, { body }),
+    patchDoc: (id, body) => request("PATCH", docPath(id), { body }),
+    uploadDocFile: (id, file) => request("POST", `${docPath(id)}/files`, { form: fileForm(file) }),
     /** The path as a person reads it in a dry run. */
-    pathOf: { tasks: `${workspace}/tasks`, task: taskPath, comments: key => `${taskPath(key)}/comments` },
+    pathOf: { tasks: `${workspace}/tasks`, task: taskPath, comments: key => `${taskPath(key)}/comments`, docs: `${workspace}/docs`, doc: docPath, docFiles: id => `${docPath(id)}/files` },
   };
 }

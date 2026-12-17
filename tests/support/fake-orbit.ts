@@ -39,6 +39,16 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
   const tasks: FakeTask[] = [], comments: Record<string, any[]> = {}, requests: FakeRequest[] = [];
   let versionSeed = 4_503_599_627_000_000;
   const nextVersion = () => (versionSeed += 1_000_003);
+  const docs: FakeTask[] = [], docFiles: FakeTask[] = [];
+  // How many doc updates answer 409 next; each one first runs `concurrentEdit`, as a person editing the page would.
+  const docControls = { conflicts: 0, concurrentEdit: undefined as undefined | ((doc: FakeTask) => void) };
+  const addDoc = (fields: FakeTask = {}) => {
+    const now = new Date().toISOString();
+    const doc = { id: randomUUID(), workspace_id: fakeWorkspace, parent_id: null, teamspace_id: fields.private ? null : randomUUID(), private: false, kind: "page", database_id: null,
+      title: "", icon: null, markdown: "", content: [], position: docs.length, version: nextVersion(), created_at: now, updated_at: now, deleted_at: null, locked_at: null, ...fields };
+    docs.push(doc);
+    return doc;
+  };
   const controls = {
     // How many task writes answer 409 next; each one first runs `concurrentEdit`, as a person editing the card would.
     conflicts: 0,
@@ -96,10 +106,20 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
 
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, "http://orbit.test");
-    let text = "";
-    for await (const chunk of request) text += chunk;
+    const chunks: Buffer[] = [];
+    for await (const chunk of request) chunks.push(chunk);
+    const raw = Buffer.concat(chunks), text = raw.toString("utf8");
     let body: any;
-    try { body = text ? JSON.parse(text) : undefined; } catch { return problem(response, 400, "invalid_request", "Not JSON"); }
+    // A doc file comes as multipart/form-data with one `file` part; everything else is JSON.
+    if (/^multipart\/form-data/i.test(request.headers["content-type"] ?? "")) {
+      try {
+        const form = await new Response(raw, { headers: { "content-type": request.headers["content-type"]! } }).formData();
+        const fields = [...form.keys()], file = form.get("file");
+        body = { multipart: { fields, file: file instanceof Blob ? { name: (file as File).name, type: file.type, bytes: Buffer.from(await file.arrayBuffer()) } : null } };
+      } catch { return problem(response, 400, "invalid_request", "Not multipart"); }
+    } else {
+      try { body = text ? JSON.parse(text) : undefined; } catch { return problem(response, 400, "invalid_request", "Not JSON"); }
+    }
     requests.push({ method: request.method!, path: url.pathname, query: url.searchParams, headers: request.headers, body });
 
     const answer = controls.answers.shift();
@@ -128,6 +148,53 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
       if (limit < 1 || limit > 100) return problem(response, 400, "invalid_request", "limit is 1 to 100");
       return send(response, 200, { items: items.slice(start, start + limit), next_cursor: start + limit < items.length ? String(start + limit) : null });
     };
+
+    // Docs (pages), from Orbit's OpenAPI file at fb37900: the list is every visible doc in one answer, a create and an
+    // update take only their listed fields, an update needs the version it read, and a locked doc answers 423.
+    if (rest === "/docs" || rest.startsWith("/docs/")) {
+      const [, , id, sub, extra] = rest.split("/");
+      const summary = (doc: FakeTask) => ({ id: doc.id, parent_id: doc.parent_id, teamspace_id: doc.teamspace_id, private: doc.private, kind: doc.kind, title: doc.title, icon: doc.icon, position: doc.position, version: doc.version, updated_at: doc.updated_at });
+      if (request.method !== "GET" && controls.requireOrigin && request.headers.origin !== origin) return problem(response, 403, "origin_forbidden", "The request origin is not allowed.");
+      const unknown = (allowed: string[]) => Object.keys(body ?? {}).filter(name => !allowed.includes(name));
+      if (id === undefined) {
+        if (request.method === "GET") {
+          const extraQuery = [...url.searchParams.keys()].filter(name => name !== "project_id");
+          if (extraQuery.length) return problem(response, 400, "invalid_request", `unknown query ${extraQuery.join(", ")}`);
+          return send(response, 200, { items: docs.filter(doc => !doc.deleted_at).map(summary), next_cursor: null });
+        }
+        if (request.method === "POST") {
+          const wrong = unknown(["title", "markdown", "icon", "parent_id", "private", "teamspace_id"]);
+          if (wrong.length) return problem(response, 422, "validation_failed", `unknown field ${wrong.join(", ")}`, { errors: Object.fromEntries(wrong.map(name => [name, ["unknown field"]])) });
+          if (body.parent_id && (body.private !== undefined || body.teamspace_id !== undefined)) return problem(response, 422, "validation_failed", "private and teamspace_id are for root docs only");
+          if (body.parent_id && !docs.some(doc => doc.id === body.parent_id)) return problem(response, 404, "not_found", "No such parent doc");
+          return send(response, 201, addDoc({ title: body.title ?? "", markdown: body.markdown ?? "", icon: body.icon ?? null, parent_id: body.parent_id ?? null, private: Boolean(body.private) }));
+        }
+        return problem(response, 405, "method_not_allowed", "No");
+      }
+      const doc = docs.find(item => item.id === id);
+      if (!doc) return problem(response, 404, "not_found", "No such doc");
+      if (sub === "files" && extra === undefined && request.method === "POST") {
+        const file = body?.multipart?.file;
+        if (!file || body.multipart.fields.join() !== "file") return problem(response, 400, "invalid_request", "one file field");
+        const stored = { id: randomUUID(), page_id: doc.id, url: `/api/v1/files/${randomUUID()}`, file_name: file.name, mime_type: file.type || "application/octet-stream", size_bytes: file.bytes.length, created_at: new Date().toISOString(), download_path: `/api/public/v1/workspaces/${fakeWorkspace}/docs/${doc.id}/files/x` };
+        docFiles.push({ ...stored, bytes: file.bytes });
+        return send(response, 201, stored);
+      }
+      if (sub !== undefined) return problem(response, 405, "method_not_allowed", "No");
+      if (request.method === "GET") return send(response, 200, doc);
+      if (request.method === "PATCH") {
+        const wrong = unknown(["expected_version", "title", "markdown", "icon"]);
+        if (wrong.length) return problem(response, 422, "validation_failed", `unknown field ${wrong.join(", ")}`);
+        if (!Number.isInteger(body?.expected_version)) return problem(response, 422, "validation_failed", "expected_version is required", { errors: { expected_version: ["required"] } });
+        if (docControls.conflicts > 0) { docControls.conflicts -= 1; docControls.concurrentEdit?.(doc); doc.version = nextVersion(); }
+        if (body.expected_version !== doc.version) return problem(response, 409, "conflict", "The resource changed after you read it.", { conflict: { current_version: doc.version } });
+        if (doc.locked_at) return problem(response, 423, "page_locked", "This page is locked.");
+        for (const name of ["title", "markdown", "icon"]) if (name in body) doc[name] = body[name];
+        Object.assign(doc, { version: nextVersion(), updated_at: new Date().toISOString() });
+        return send(response, 200, doc);
+      }
+      return problem(response, 405, "method_not_allowed", "No");
+    }
 
     if (rest === "/projects" && request.method === "GET") return send(response, 200, { items: projects, next_cursor: null });
     const statusPath = /^\/projects\/([^/]+)\/statuses$/.exec(rest);
@@ -244,5 +311,5 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
   const writes = () => requests.filter(item => item.method !== "GET");
   const statusOf = (task: FakeTask) => statuses.get(task.project_id)!.find(status => status.id === task.status_id)!.name;
   const statusId = (project: (typeof projects)[number], name: string) => statuses.get(project.id)!.find(status => status.name === name)!.id;
-  return { origin, projects, members, statuses, labels, tasks, comments, requests, controls, addTask, writes, statusOf, statusId, tools: projects[0], video: projects[1], kit: projects[2] };
+  return { origin, projects, members, statuses, labels, tasks, comments, requests, controls, addTask, docs, docFiles, docControls, addDoc, writes, statusOf, statusId, tools: projects[0], video: projects[1], kit: projects[2] };
 }
