@@ -283,6 +283,11 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   after a yes. `kit ticket setup --help` gives the steps.
 - Only leads write, so an agent the kit starts never inherits `ORBIT_ROLE` (`agent-run.mjs`): a lead sets it in
   its own shell for its own `kit ticket` calls.
+- `kit doc` (`kit doc --help`, TOOLS-633): Orbit Docs pages. `list [--project KEY]`, `get ID`, `create --title T
+  [--markdown-file F|-] [--icon I] [--parent ID] [--private]`, `update ID [--title] [--markdown-file] [--icon|--clear-icon]`
+  and `upload ID FILE` (prints the file's url and a ready `![alt](url)` line). Same rules as `kit ticket`: writes need
+  `ORBIT_ROLE=lead`, every write takes `--dry-run`, update sends the version it read and retries once, text that holds a
+  secret is refused and each write is logged. It has no delete of any kind. `docs/public-api.md` lists the routes.
 - **The key lock** (`key-guard.mjs`, TOOLS-285, Lex 2026-11-15): an agent the kit starts through `agent-run.mjs` (a
   `kit go` build, a `kit review` or `kit ux` reviewer, a second look) cannot read the machine's key files:
   `~/.config/fleet` (the Orbit secrets), `~/.config/gh`, the Cloudflare/wrangler folders, `~/.ssh`, `~/.netrc`, `~/.npmrc`,
@@ -763,7 +768,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `kit.d/` | one file per shared command, each with a `# kit:` summary line (an inside helper such as `version` says `# kit-inside:` and stays out of the list) |
 | `hooks/` | the guard hooks (`bash-guard`, `agent-cap`, `session-env`, `brief-guard`, `stop-guard`, and the opt-in `status-nudge`) and their `run.sh` |
 | `context-card.mjs`, `learn.mjs`, `worktree.sh`, `tickets.mjs`, `unit.sh`, `review-findings.mjs`, `second-look.json`, … | helpers beside `kit` that commands and a project's forwarders run through `kit --home` |
-| `orbit-client.mjs`, `ticket-store.mjs`, `orbit-setup.mjs`, `ticket-import.mjs` | the Orbit API client and its secrets file, the ticket store's rules and guards, `kit ticket setup`, and moving a project's ticket files to cards |
+| `orbit-client.mjs`, `ticket-store.mjs`, `doc-store.mjs`, `orbit-setup.mjs`, `ticket-import.mjs` | the Orbit API client and its secrets file, the ticket store's rules and guards, the doc store behind `kit doc`, `kit ticket setup`, and moving a project's ticket files to cards |
 | `ticket.mjs`, `ticket-cards.mjs` | the one seam `kit brief` and `kit pr` ask about the ticket a run works on, with its files adapter, and its Orbit adapter (reading, claiming and closing a card) |
 | `skills.json`, `skills.mjs`, `brief-lib.mjs` | the skills map (names and the kit's own one-line fallbacks, never a skill's text), and the brief `kit brief` writes |
 | `launcher/` | the two launchers `kit init` copies into a project |
