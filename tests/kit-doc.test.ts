@@ -270,3 +270,16 @@ test("kit doc refuses a secret in an upload, blank input, and gives doc wording 
   assert.match(log(), /action=doc-create .*result=fail:502/);
   assert.match(log(), /action=doc-update .*result=fail:502/);
 });
+
+test("kit doc upload prints a plain link for a pdf, and gives file wording when the answer is lost", async t => {
+  const { run, orbit, file, log } = await fixture(t);
+  const page = orbit.addDoc({ title: "Brand guides" });
+  const pdf = ok(await run(["upload", page.id, file("guide.pdf", Buffer.from("%PDF-1.4 x"))]));
+  assert.match(pdf.stdout, /^\[guide\.pdf\]\(/m);
+  assert.doesNotMatch(pdf.stdout, /!\[/);
+  const image = ok(await run(["upload", page.id, file("look.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 1]))]));
+  assert.match(image.stdout, /^!\[look\.png\]\(/m);
+  orbit.controls.answers.push("gateway-page");
+  refused(await run(["upload", page.id, file("again.png", Buffer.from([0x89, 0x50, 0x4e, 0x47, 2]))]), /file may or may not have been added/);
+  assert.match(log(), /action=doc-upload .*result=fail:502/);
+});

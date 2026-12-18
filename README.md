@@ -285,8 +285,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   its own shell for its own `kit ticket` calls.
 - `kit doc` (`kit doc --help`, TOOLS-633): Orbit Docs pages. `list [--project ID]` (Orbit's project id), `get ID`, `create --title T
   [--markdown-file F|-] [--icon I] [--parent ID | --private]`, `update ID [--title] [--markdown-file] [--icon|--clear-icon]`
-  and `upload ID FILE` (prints the file's url and a ready `![alt](url)` line). Same rules as `kit ticket`: writes need
-  `ORBIT_ROLE=lead`, every write takes `--dry-run`, update sends the version it read and retries once, text that holds a
+  and `upload ID FILE` (prints the file's url and a ready `![alt](url)` line, or a plain link for a file that is not an image). Same rules as `kit ticket`: writes need
+  `ORBIT_ROLE=lead`, every write takes `--dry-run`, update sends the version it read and retries once (never over a field someone else changed), text that holds a
   secret is refused and each write is logged. It has no delete of any kind. `docs/public-api.md` lists the routes.
 - **The key lock** (`key-guard.mjs`, TOOLS-285, Lex 2026-11-15): an agent the kit starts through `agent-run.mjs` (a
   `kit go` build, a `kit review` or `kit ux` reviewer, a second look) cannot read the machine's key files:

@@ -1,6 +1,6 @@
 // Orbit docs (pages) for kit doc: list, read, create, update and add a file. The same guards as the card store
 // (ticket-store.mjs): only a lead writes, a dry run sends nothing, text that brings a secret is refused, every write adds
-// one line to the write log, and an update sends the version it read and tries once more when someone saved in between.
+// one line to the write log, and an update sends the version it read and tries once more when someone saved in between (never over a field they changed).
 // Nothing here can delete a doc or put one in Orbit's trash.
 import { appendFileSync, chmodSync, closeSync, mkdirSync, openSync } from "node:fs";
 import { dirname } from "node:path";
@@ -45,7 +45,7 @@ export function orbitDocs({ client, origin, role, who, logPath, redact = text =>
     catch (error) {
       if (!(retries && error?.staleVersion)) { try { logLine({ ...entry, card: entry.card ?? "new-doc", result: `fail:${error?.code ?? error?.status ?? "error"}` }); } catch { /* The failure itself is reported. */ } }
       if (error?.noAnswer) {
-        const next = entry.action === "doc-create" ? "the doc may or may not have been made: look for its title in `kit doc list` before trying again" : `the change may or may not have gone through: read the doc with \`kit doc get ${entry.card}\` before trying again`;
+        const next = entry.action === "doc-create" ? "the doc may or may not have been made: look for its title in `kit doc list` before trying again" : entry.action === "doc-upload" ? "the file may or may not have been added: look at the doc's files in Orbit before trying again" : `the change may or may not have gone through: read the doc with \`kit doc get ${entry.card}\` before trying again`;
         throw new OrbitError(`Orbit gave no clear answer; ${next}.`, { status: error.status, code: error.code, noAnswer: true });
       }
       if (error?.code === "page_locked") throw new OrbitError("the doc is locked in Orbit, so nothing was changed; unlock it in Orbit first", { status: error.status, code: error.code });
