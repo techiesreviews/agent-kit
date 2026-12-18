@@ -52,7 +52,11 @@ function parse(name, words) {
       // A next word shaped like an option is not a value; a lone "-" is (standard input).
       if (words[index + 1] === undefined || /^-\S+$/.test(words[index + 1])) throw new UsageProblem(`--${flag} needs a value (a one-word value cannot start with a dash)`);
       found.flags[flag] = words[++index];
-    } else throw new UsageProblem(`${name} does not take ${word}`);
+    } else {
+      const named = word.slice(2, word.includes("=") ? word.indexOf("=") : undefined);
+      if (word.includes("=") && spec.values.includes(named)) throw new UsageProblem(`${name} does not take ${word.slice(0, word.indexOf("="))}=...: write it as --${named} <value>`);
+      throw new UsageProblem(`${name} does not take ${word.includes("=") ? word.slice(0, word.indexOf("=")) : word}`);
+    }
   }
   if (found.help) return found;
   if (found.rest.length < spec.args.length) throw new UsageProblem(`${name} needs a ${spec.args[found.rest.length]}`);
@@ -95,6 +99,7 @@ async function main() {
   if (name === "list") {
     limit = flags.limit === undefined ? 200 : Number(flags.limit);
     if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new UsageProblem("--limit must be a whole number from 1 to 1000");
+    if (flags.project !== undefined && !String(flags.project).trim()) throw new UsageProblem("--project is blank, so nothing was listed; give the project id or leave --project out");
   }
   if (name === "create") {
     if (flags.title === undefined) throw new UsageProblem("create needs --title");
@@ -171,6 +176,8 @@ async function main() {
 
 try { await main(); }
 catch (error) {
+  // A usage or file error can quote the command line: seed the redactor first (best effort).
+  try { const saved = orbitSecrets(readOrbitConfig(process.env)); redact = orbitRedactor(saved); redactCard = orbitCardRedactor(saved); } catch {}
   if (error instanceof UsageProblem) finish("fail", error.message, 2);
   else if (error instanceof OrbitError || error instanceof OrbitSetupProblem) finish("fail", error.message);
   // Anything else stays one plain line: a stack or a system error can quote what it was reading.

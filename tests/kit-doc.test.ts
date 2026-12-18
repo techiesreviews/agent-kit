@@ -258,6 +258,14 @@ test("kit doc refuses a secret in an upload, blank input, and gives doc wording 
   refused(await run(["update", page.id, "--markdown-file", "-"], {}, ""), /blank/, 2);
   refused(await run(["update", page.id, "--title", "  "]), /blank/, 2);
   refused(await run(["create", "--title", ""]), /blank/, 2);
+  refused(await run(["create", "--title", "Ok", "--markdown-file", "-"], {}, ""), /blank/, 2);
+  refused(await run(["list", "--project", ""]), /blank/, 2);
+  refused(await run(["list", "--limit", "1001"]), /whole number/, 2);
+  refused(await run(["list", "--limit", "abc"]), /whole number/, 2);
+  refused(await run(["create", "--title=Foo"]), /write it as --title <value>/, 2);
+  const leaked = await run(["get", page.id, fakeCfSecret]);
+  assert.equal(leaked.status, 2);
+  for (const secret of secrets) assert.ok(!leaked.stdout.includes(secret) && !leaked.stderr.includes(secret));
   assert.equal(writes(), 0);
   assert.equal(page.markdown, "keep me");
 
