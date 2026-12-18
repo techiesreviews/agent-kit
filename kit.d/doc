@@ -104,7 +104,9 @@ async function main() {
     if ([flags.title, flags["markdown-file"], flags.icon].every(value => value === undefined) && !flags["clear-icon"]) throw new UsageProblem("update has nothing to change: give --title, --markdown-file, --icon or --clear-icon");
   }
   if (name === "create" || name === "update") {
+    if (flags.title !== undefined && !String(flags.title).trim()) throw new UsageProblem("the title is blank, so nothing was sent");
     text = markdown(flags);
+    if (name === "update" && text !== undefined && !text.trim()) throw new UsageProblem("the markdown is blank, so nothing was sent (an empty page would replace nothing: check the command that fed it)");
     const problem = docLimitProblem({ title: flags.title, icon: flags.icon, markdown: text });
     if (problem) throw new UsageProblem(`${problem}, so nothing was sent`);
   }
@@ -160,7 +162,7 @@ async function main() {
       }
       const { file } = outcome, alt = String(file.file_name ?? upload.name).replace(/[[\]\r\n]/g, "");
       say(`Url: ${file.url}`);
-      say(`![${alt}](${file.url})`);
+      say(/^image\//.test(file.type ?? "") || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(upload.name) ? `![${alt}](${file.url})` : `[${alt}](${file.url})`);
       return finish("ok", `upload ${outcome.key}: ${alt} (${file.size_bytes} bytes)`);
     }
   }

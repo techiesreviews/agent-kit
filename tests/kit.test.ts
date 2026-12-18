@@ -1357,11 +1357,11 @@ const trimmed: [string, RegExp][] = [
   ["heartbeat", /^kit heartbeat was cut on 2026-11-15 \(TOOLS-235\): .*Board drive.*schedule_task/],
 ];
 
-test("the real kit lists 18 shared commands: the cut and merged ones are gone, and each old name gets a plain pointer", () => {
+test("the real kit lists 19 shared commands: the cut and merged ones are gone, and each old name gets a plain pointer", () => {
   const list = run();
   assert.equal(list.status, 0, list.stderr);
   const names = [...list.stdout.matchAll(/^  (\S+) /gm)].map(match => match[1]);
-  assert.equal(names.length, 18, names.join(" "));
+  assert.equal(names.length, 19, names.join(" "));
   for (const [name, pointer] of trimmed) {
     assert.ok(!names.includes(name), `${name} is still listed`);
     assert.equal(existsSync(resolve("kit.d", name)), false, `kit.d/${name} is still there`);
