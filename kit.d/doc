@@ -177,7 +177,7 @@ async function main() {
 try { await main(); }
 catch (error) {
   // A usage or file error can quote the command line: seed the redactor first (best effort).
-  try { const saved = orbitSecrets(readOrbitConfig(process.env)); redact = orbitRedactor(saved); redactCard = orbitCardRedactor(saved); } catch {}
+  try { const saved = orbitSecrets(readOrbitConfig(process.env)); redact = orbitRedactor(saved); redactCard = orbitCardRedactor(saved); } catch { /* safe to drop: without the saved secrets the redactor only knows none, and the error still prints */ }
   if (error instanceof UsageProblem) finish("fail", error.message, 2);
   else if (error instanceof OrbitError || error instanceof OrbitSetupProblem) finish("fail", error.message);
   // Anything else stays one plain line: a stack or a system error can quote what it was reading.
