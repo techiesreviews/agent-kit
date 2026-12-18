@@ -19,10 +19,11 @@ Write (leads only: ORBIT_ROLE=lead; every write takes --dry-run, which prints th
   update <ID> [--title T] [--markdown-file F|-] [--icon I | --clear-icon]
                                                  changes the doc; Orbit merges new markdown onto the page
   upload <ID> <FILE>                             adds the file to the doc and prints its url and a ready
-                                                 ![name](url) line to put in the doc's markdown
+                                                 image line (or a plain link) to put in the doc's markdown
 
 Limits Orbit keeps: a title up to ${docLimits.title} characters, an icon up to ${docLimits.icon}, markdown up to ${docLimits.markdownBytes} bytes.
-An update reads the doc first, sends that version and tries once more when someone saved in between. A locked doc is
+An update reads the doc first, sends that version and tries once more when someone saved in between,
+unless they changed the same field (then nothing is overwritten). A locked doc is
 not changed. Text that holds a saved secret or an Orbit token is refused. Each write adds one line to
 ~/.local/state/fleet/orbit.log. kit doc never deletes a doc and never moves one to Orbit's trash.
 Like every kit command it ends with a RESULT line, also after --json: a script drops that last line before it reads the JSON.
@@ -106,7 +107,7 @@ async function main() {
   if (name === "create" || name === "update") {
     if (flags.title !== undefined && !String(flags.title).trim()) throw new UsageProblem("the title is blank, so nothing was sent");
     text = markdown(flags);
-    if (name === "update" && text !== undefined && !text.trim()) throw new UsageProblem("the markdown is blank, so nothing was sent (an empty page would replace nothing: check the command that fed it)");
+    if ((name === "update" || flags["markdown-file"] !== undefined) && text !== undefined && !text.trim()) throw new UsageProblem("the markdown is blank, so nothing was sent; check the file or the command that fed it");
     const problem = docLimitProblem({ title: flags.title, icon: flags.icon, markdown: text });
     if (problem) throw new UsageProblem(`${problem}, so nothing was sent`);
   }
@@ -162,7 +163,7 @@ async function main() {
       }
       const { file } = outcome, alt = String(file.file_name ?? upload.name).replace(/[[\]\r\n]/g, "");
       say(`Url: ${file.url}`);
-      say(/^image\//.test(file.type ?? "") || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(upload.name) ? `![${alt}](${file.url})` : `[${alt}](${file.url})`);
+      say(/^image\//.test(file.mime_type ?? "") || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(upload.name) ? `![${alt}](${file.url})` : `[${alt}](${file.url})`);
       return finish("ok", `upload ${outcome.key}: ${alt} (${file.size_bytes} bytes)`);
     }
   }

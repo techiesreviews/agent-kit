@@ -28,8 +28,8 @@ against Orbit's source (commit fb37900).
 | `GET /workspaces/{ws}/docs` | `kit doc list` (`project_id` only; Orbit returns every doc in one answer) |
 | `GET /workspaces/{ws}/docs/{doc}` | `kit doc get`, and `kit doc update` (reads the latest version first) |
 | `POST /workspaces/{ws}/docs` | `kit doc create` (`title`, `markdown`, `icon`, `parent_id`; `private` for a root page) |
-| `PATCH /workspaces/{ws}/docs/{doc}` | `kit doc update` (`expected_version` with `title`, `markdown`, `icon`; retries once on a conflict) |
-| `POST /workspaces/{ws}/docs/{doc}/files` | `kit doc upload` (one multipart `file` field; prints the file's url and an image line) |
+| `PATCH /workspaces/{ws}/docs/{doc}` | `kit doc update` (`expected_version` with `title`, `markdown`, `icon`; retries once on a conflict, but never over a field someone else changed) |
+| `POST /workspaces/{ws}/docs/{doc}/files` | `kit doc upload` (one multipart `file` field; prints the file's url and an image line, or a plain link for other files) |
 
 `kit doc` never deletes: it has no delete, trash, permanent or empty-trash call, and the client has none for docs.
 Writes need `ORBIT_ROLE=lead`, take `--dry-run`, refuse text that holds a secret and log one line each, like `kit ticket`.
