@@ -145,14 +145,24 @@ test("kit doc update reads the version first, sends it as expected_version and r
   assert.equal(page.markdown, "new text");
   assert.match(log(), new RegExp(`card=${page.id} action=doc-update fields=markdown`));
 
+  // Someone changes another field while we save: the retry goes through and keeps their edit.
   orbit.docControls.conflicts = 1;
-  orbit.docControls.concurrentEdit = edited => { edited.title = "Edited elsewhere"; };
+  orbit.docControls.concurrentEdit = edited => { edited.markdown = "their text"; };
   ok(await run(["update", page.id, "--title", "Brand guides v2"]));
   assert.equal(page.title, "Brand guides v2");
+  assert.equal(page.markdown, "their text");
   assert.equal(orbit.requests.filter(item => item.method === "PATCH").length, 3);
 
+  // Someone changes the same field: nothing is overwritten and the refusal is logged.
+  orbit.docControls.conflicts = 1;
+  orbit.docControls.concurrentEdit = edited => { edited.title = "Edited elsewhere"; };
+  refused(await run(["update", page.id, "--title", "Mine"]), /someone changed the title/);
+  assert.equal(page.title, "Edited elsewhere");
+  assert.match(log(), /action=doc-update fields=title .*result=fail:conflict/);
+
   orbit.docControls.conflicts = 2;
-  refused(await run(["update", page.id, "--title", "Again"]), /changed/);
+  orbit.docControls.concurrentEdit = edited => { edited.markdown = `${edited.markdown}+`; };
+  refused(await run(["update", page.id, "--title", "Again"]), /changed again/);
   ok(await run(["update", page.id, "--clear-icon"]));
   assert.equal(orbit.requests.at(-1)!.body.icon, null);
   refused(await run(["update", page.id]), /nothing to change/, 2);
@@ -234,4 +244,29 @@ test("no doc command and no doc call of the client can delete, trash or empty an
   const deletes = [...client.matchAll(/request\("DELETE"[^\n]*/g)].map(match => match[0]);
   assert.deepEqual(deletes, ['request("DELETE", taskPath(key), { query: { expected_version: version } }),']);
   assert.doesNotMatch(client, /\/permanent|trash\/empty/);
+});
+
+test("kit doc refuses a secret in an upload, blank input, and gives doc wording when Orbit's answer is lost", async t => {
+  const { run, orbit, file, log } = await fixture(t);
+  const page = orbit.addDoc({ title: "Brand guides", markdown: "keep me" });
+  const writes = () => orbit.requests.filter(item => item.method !== "GET").length;
+
+  refused(await run(["upload", page.id, file("notes.md", `token ${fakeToken}`)]), /holds a secret/);
+  refused(await run(["upload", page.id, file("blob.bin", Buffer.concat([Buffer.from([0, 1, 2]), Buffer.from(fakeCfSecret)]))]), /holds a secret/);
+  assert.equal(writes(), 0);
+
+  refused(await run(["update", page.id, "--markdown-file", "-"], {}, ""), /blank/, 2);
+  refused(await run(["update", page.id, "--title", "  "]), /blank/, 2);
+  refused(await run(["create", "--title", ""]), /blank/, 2);
+  assert.equal(writes(), 0);
+  assert.equal(page.markdown, "keep me");
+
+  orbit.controls.answers.push("gateway-page");
+  const lostCreate = refused(await run(["create", "--title", "New"]), /kit doc list/);
+  assert.doesNotMatch(lostCreate.all, /card/);
+  orbit.controls.answers.push("pass", "gateway-page");
+  const lostUpdate = refused(await run(["update", page.id, "--title", "Changed"]), new RegExp(`kit doc get ${page.id}`));
+  assert.doesNotMatch(lostUpdate.all, /card/);
+  assert.match(log(), /action=doc-create .*result=fail:502/);
+  assert.match(log(), /action=doc-update .*result=fail:502/);
 });

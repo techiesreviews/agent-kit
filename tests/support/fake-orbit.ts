@@ -54,7 +54,7 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
     conflicts: 0,
     concurrentEdit: undefined as undefined | ((task: FakeTask) => void),
     // Answers for the next requests, oldest first: a 429, a Cloudflare redirect or page, a dropped connection, or a problem.
-    answers: [] as ("redirect" | "cloudflare-page" | "login-page-200" | "gateway-page" | "hang" | "drop" | { retryAfter?: string } | { status: number; code: string; detail: string; errors?: any })[],
+    answers: [] as ("pass" | "redirect" | "cloudflare-page" | "login-page-200" | "gateway-page" | "hang" | "drop" | { retryAfter?: string } | { status: number; code: string; detail: string; errors?: any })[],
     // Answers for the next task writes only (after the reads went through): a problem, a dropped connection, or "pass" to let one write go through.
     writeAnswers: [] as ("pass" | "drop" | "saved-then-502" | "page-200" | { retryAfter: string } | { status: number; code: string; detail: string })[],
     me: { token: { id: randomUUID(), name: "fleet", scopes: ["tasks:write"], project_ids: projects.map(project => project.id), expires_at: "2027-02-04T00:00:00.000Z" } } as Record<string, any>,
@@ -122,7 +122,7 @@ export async function fakeOrbit(t: TestContext, { kitBoard = false }: { kitBoard
     }
     requests.push({ method: request.method!, path: url.pathname, query: url.searchParams, headers: request.headers, body });
 
-    const answer = controls.answers.shift();
+    const planned = controls.answers.shift(), answer = planned === "pass" ? undefined : planned;
     if (answer === "redirect") { response.writeHead(302, { location: "https://login.example.test/cdn-cgi/access/login" }); return response.end(); }
     if (answer === "cloudflare-page") { response.writeHead(403, { "content-type": "text/html" }); return response.end(`<html>Forbidden ${fakeToken}</html>`); }
     if (answer === "hang") return;

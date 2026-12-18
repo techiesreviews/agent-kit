@@ -44,6 +44,10 @@ export function orbitDocs({ client, origin, role, who, logPath, redact = text =>
     try { answer = await send(); }
     catch (error) {
       if (!(retries && error?.staleVersion)) { try { logLine({ ...entry, card: entry.card ?? "new-doc", result: `fail:${error?.code ?? error?.status ?? "error"}` }); } catch { /* The failure itself is reported. */ } }
+      if (error?.noAnswer) {
+        const next = entry.action === "doc-create" ? "the doc may or may not have been made: look for its title in `kit doc list` before trying again" : `the change may or may not have gone through: read the doc with \`kit doc get ${entry.card}\` before trying again`;
+        throw new OrbitError(`Orbit gave no clear answer; ${next}.`, { status: error.status, code: error.code, noAnswer: true });
+      }
       if (error?.code === "page_locked") throw new OrbitError("the doc is locked in Orbit, so nothing was changed; unlock it in Orbit first", { status: error.status, code: error.code });
       throw error;
     }
@@ -81,7 +85,6 @@ export function orbitDocs({ client, origin, role, who, logPath, redact = text =>
     async update(id, change) {
       const key = orbitDocId(id);
       const fields = ["title", "markdown", "icon"].filter(name => change[name] !== undefined);
-      for (const name of ["title", "markdown", "icon"]) refuseSecrets(change[name]);
       requireLead();
       const bodyFor = before => {
         for (const name of fields) refuseSecrets(change[name], before[name]);
@@ -89,8 +92,21 @@ export function orbitDocs({ client, origin, role, who, logPath, redact = text =>
       };
       if (dryRun) return { dry: { method: "PATCH", path: client.pathOf.doc(key), body: bodyFor(await client.doc(key)) } };
       checkLog();
+      let first;
       for (let round = 1; ; round++) {
-        const body = bodyFor(await client.doc(key));
+        // The first stale answer is not logged, so a failed second read logs the refused write.
+        const before = await client.doc(key).catch(error => {
+          if (round === 2) { try { logLine({ card: key, action: "doc-update", fields, result: `fail:${error?.code ?? error?.status ?? "error"}` }); } catch { /* The failure itself is reported. */ } }
+          throw error;
+        });
+        first ??= before;
+        // The retry only goes ahead when nobody else changed a field this write sets.
+        const taken = fields.find(name => JSON.stringify(before[name] ?? null) !== JSON.stringify(first[name] ?? null));
+        if (taken) {
+          try { logLine({ card: key, action: "doc-update", fields, result: "fail:conflict" }); } catch { /* The refusal itself is reported. */ }
+          throw new OrbitError(`someone changed the ${taken} of doc ${key} while saving, so it was not overwritten; read the doc and try again`, { status: 409, code: "conflict" });
+        }
+        const body = bodyFor(before);
         try {
           const doc = await sent({ card: key, action: "doc-update", fields }, () => client.patchDoc(key, body), { retries: round === 1 });
           return { doc: withLink(doc), fields };
@@ -105,6 +121,8 @@ export function orbitDocs({ client, origin, role, who, logPath, redact = text =>
     async upload(id, { name, bytes }) {
       const key = orbitDocId(id);
       const file = { name, type: docFileType(name), bytes };
+      refuseSecrets(name);
+      refuseSecrets(Buffer.from(bytes).toString("latin1"));
       requireLead();
       if (dryRun) return { dry: { method: "POST", path: client.pathOf.docFiles(key) }, file };
       checkLog();
