@@ -7,7 +7,7 @@ import { kitMessagesToLexRule, kitReviewLoopRule, kitRulebookPins, kitSliceBranc
 import { map, pickSkills, readTicket, skillLine } from "./skills.mjs";
 import { cardNaming, onOrbit } from "./ticket-cards.mjs";
 import { lookFamilyWords, secondLookTable } from "./pr-tier.mjs";
-import { lookFamily, skillsFamily } from "./model-names.mjs";
+import { lookFamily, reviewerFor, skillsFamily } from "./model-names.mjs";
 
 export { map, pickSkills, readTicket, skillLine, skillSettingsProblems } from "./skills.mjs";
 
@@ -55,7 +55,7 @@ const keyLockRule = "Key lock: in a build the kit starts itself (`agent.sh build
  * settings, the ticket's path there and its text, the stage, owner, note, the target model, the talk style and
  * the kit's version.
  */
-export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = kitReviewLoopRule(), root, settings, ticket, text, stage, owner, note, model, style, version, task, card, pins = kitRulebookPins(root, settings), review = process.env.ASE_REVIEW_MODEL || pins.reviewer }) {
+export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = kitReviewLoopRule(), root, settings, ticket, text, stage, owner, note, model, style, version, task, card, pins = kitRulebookPins(root, settings), review = process.env.ASE_REVIEW_MODEL }) {
   const info = readTicket(text);
   // A group ran as one kit next job; kit next was cut (TOOLS-235), so the lead briefs its tickets one by one or as a task.
   if (info.group) throw new Error(`${ticket} is in group ${info.group}: kit brief writes a brief for one ticket; brief the group's tickets one at a time (take the group: line off each), or the whole group as one --task`);
@@ -66,10 +66,12 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   const branch = named?.branch ?? kitSliceBranch(owner, slug);
   const builder = builderModel(info.builder, pins.builder);
   const order = lookOrder();
+  const reviewing = stage === "review" || stage === "second-look";
+  // The main reviewer is never the model that builds, unless ASE_REVIEW_MODEL names it.
+  review ||= reviewerFor([reviewing ? builder : model || builder], pins.reviewer);
   // A second look with no readable table has no model to name: null keeps its skill lines neutral (skillsFamily) and never
   // borrows the main reviewer's model. Only the build stage prints the target as a pin.
   const target = model || (stage === "review" ? review : stage === "second-look" ? order?.[0] ?? null : builder);
-  const reviewing = stage === "review" || stage === "second-look";
   const skills = pickSkills({ files: info.files, words: `${info.title}\n${info.filesText}${task ? `\n${note ?? ""}` : ""}`, stage, settings });
   // What the brief is about: a ticket file, an Orbit card (its text is in the brief), or a task the note holds.
   const what = task ? `the task "${task}"` : card ? `the Orbit card ${ticket}` : `\`${ticket}\``;

@@ -242,8 +242,9 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   still there (give it the Windows pid: `cat /proc/<pid>/winpid` in Git Bash), and `kit wait output` ends on the quiet
   period alone, since nothing lists which process holds the file; neither needs `sleep`. Linux works as before.
 - Two hooks back this up. `brief-guard` (Claude `PreToolUse` on `mcp__t3-code__delegate_task` and `Agent|Task`)
-  refuses a brief without the marker; research, review-only and question tasks start with
-  `kit-brief: none (<reason>)`, and the read-only agent types (Explore, Plan) pass. `stop-guard` (Claude and Codex
+  refuses a brief without the marker. A research task (`role: "research"`) and the read-only agent types (Explore,
+  Plan, web-fetch, claude-code-guide) pass as they are; review-only and question tasks start with
+  `kit-brief: none (<reason>)`. `stop-guard` (Claude and Codex
   `Stop`) refuses to end a turn while a `kit go` job of the worktree, or a `kit-*` systemd unit working in it, still
   runs; it lets the turn end for a job past its time limit, after six refusals in a row, or with
   `KIT_ALLOW_STOP=1`.

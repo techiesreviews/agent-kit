@@ -283,6 +283,27 @@ test("kit review defaults to origin/dev and omits ticket sources when no ticket 
   assert.equal(readFileSync(join(f.evidence(result.stdout), "refs.txt"), "utf8"), `${f.commits[2]}\n${f.commits[0]}\n`);
 });
 
+test("kit review picks a reviewer that did not write the change, and a model named by hand stays with a note", (t) => {
+  const f = fixture(t);
+  const by = (name: string) => f.git("commit", "--allow-empty", "-q", "-m", `Change\n\nCo-Authored-By: Claude ${name} <noreply@anthropic.com>`);
+  by("Sonnet 5.5");
+  const other = f.run([]);
+  assert.match(other.stdout, /^model: claude-opus-5-5$/m);
+  assert.doesNotMatch(other.stdout, /^(?:reviewer|note):/m);
+  f.git("reset", "-q", "--hard", "HEAD^");
+  by("Opus 5.5");
+  const swapped = f.run([]);
+  assert.equal(swapped.status, 0, swapped.stdout + swapped.stderr);
+  assert.match(swapped.stdout, /^reviewer: claude-sonnet-5-5, since claude-opus-5-5 wrote commits in this change$/m);
+  assert.match(swapped.stdout, /^model: claude-sonnet-5-5$/m);
+  assert.doesNotMatch(swapped.stdout, /^note:/m);
+  const named = f.run([], { ASE_REVIEW_MODEL: "claude-opus-5-5" });
+  assert.match(named.stdout, /^model: claude-opus-5-5$/m);
+  assert.match(named.stdout, /^note: claude-opus-5-5 also wrote commits in this change/m);
+  // Only the commits under review count: the one before Opus's has another author.
+  assert.match(f.run(["--commit", "HEAD^"]).stdout, /^model: claude-opus-5-5$/m);
+});
+
 test("the brief names only the checks and standards files the settings set", t => {
   const f = fixture(t);
   // techies-playground's minimal settings (research 04), with AGENTS.md standing in for a standards file.
