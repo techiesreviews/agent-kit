@@ -7,7 +7,7 @@ import { connect, createServer } from "node:net";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { kitJob, kitJobDirectory, kitJobGroup, kitJobPlatform, kitJobProcess, kitJobRecord, kitJobRunning, kitResult, kitRoot, kitSettings } from "../kit-lib.mjs";
-import { shareNameReady } from "../share-name.mjs";
+import { shareLinkOpens, shareNameReady } from "../share-name.mjs";
 import { shareProxy } from "../share-proxy.mjs";
 
 const usage = `Usage: kit share [--port N] [--max D] [-- <command…>]
@@ -66,7 +66,7 @@ function onPath(name) {
 }
 
 function running(directory) {
-  try { return kitJobRunning(kitJob(directory)); } catch { return false; }
+  return kitJobRecord(directory, "pid") !== null && kitJobRunning(kitJob(directory));
 }
 
 async function parse() {
@@ -98,7 +98,7 @@ async function open() {
     const link = kitJobRecord(directory, "link");
     if (!link) throw new Error("a link is still opening; try again in a moment");
     console.log(link);
-    return kitResult("ok", "share: this link was already open (kit share --stop closes it)");
+    return kitResult("ok", "share: this link was already open, with the app it was opened for (kit share --stop closes it)");
   }
   const { port, max, command } = await parse();
   if (!onPath("cloudflared")) throw new Error("cloudflared is not on PATH; install it first");
@@ -118,9 +118,10 @@ async function open() {
     await delay(100);
   }
   const late = running(directory);
-  if (late) bg("--stop", job);
+  const stopped = late ? bg("--stop", job) : null;
   const log = kitJobRecord(directory, "log") ?? "";
   console.log(log.split("\n").slice(-15).join("\n"));
+  if (stopped && stopped.status !== 0) throw new Error(`no link in time, and it may still run (${lastLine(stopped.stdout || stopped.stderr)}); close it with kit share --stop`);
   throw new Error(late ? "no link in time; closed it again (log above)" : "the app or the tunnel ended before the link opened (log above)");
 }
 
@@ -160,6 +161,14 @@ async function serve(port, seconds, command) {
   // An empty settings file: with a person's own tunnel settings a quick tunnel does not start.
   writeFileSync(join(directory, "cloudflared.yml"), "");
   const tunnel = run("the tunnel", "cloudflared", ["tunnel", "--config", join(directory, "cloudflared.yml"), "--no-autoupdate", "--url", `http://127.0.0.1:${proxy.address().port}`], ["ignore", "pipe", "pipe"]);
+  // The link is written, and so printed, only after a visit through Cloudflare has reached the proxy.
+  const announce = async address => {
+    if (!await shareNameReady(new URL(address).hostname, { wait: Number(process.env.KIT_SHARE_NAME_WAIT_MS ?? 30_000) })) console.log("kit share: Cloudflare's name servers did not confirm the address; trying it anyway");
+    if (!await shareLinkOpens(address)) return end(`${address} does not open from here`, 1);
+    if (ending) return;
+    writeFileSync(join(directory, "link.tmp"), `${address}/?kit=${key}\n`);
+    renameSync(join(directory, "link.tmp"), join(directory, "link"));
+  };
   let seen = "", opened = false;
   const read = chunk => {
     process.stdout.write(chunk);
@@ -168,12 +177,7 @@ async function serve(port, seconds, command) {
     const address = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/.exec(seen)?.[0];
     if (!address || !/Registered tunnel connection/.test(seen)) return;
     opened = true;
-    shareNameReady(new URL(address).hostname, { wait: Number(process.env.KIT_SHARE_NAME_WAIT_MS ?? 30_000) }).then(ready => {
-      if (ending) return;
-      if (!ready) console.log("kit share: Cloudflare's name servers did not confirm the address; opening the link anyway");
-      writeFileSync(join(directory, "link.tmp"), `${address}/?kit=${key}\n`);
-      renameSync(join(directory, "link.tmp"), join(directory, "link"));
-    });
+    announce(address).catch(error => end(`could not open the link: ${error.message}`, 1));
   };
   for (const stream of [tunnel.stdout, tunnel.stderr]) stream?.setEncoding("utf8").on("data", read);
 }

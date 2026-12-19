@@ -26,3 +26,15 @@ export async function shareNameReady(name, { wait = 30_000, every = 500, knows =
   }
   return false;
 }
+
+/** Whether a visit through the tunnel reaches the proxy: it answers /robots.txt without the key. */
+export async function shareLinkOpens(address, { tries = 5, every = 1000, visit = fetch } = {}) {
+  for (let left = tries; left > 0; left -= 1) {
+    const text = await visit(`${address}/robots.txt`, { signal: AbortSignal.timeout(5000) })
+      .then(answer => answer.ok ? answer.text() : "")
+      .catch(() => ""); // safe to drop: a visit that fails is tried again, and then counts as "does not open"
+    if (text.includes("Disallow: /")) return true;
+    if (left > 1) await delay(every);
+  }
+  return false;
+}

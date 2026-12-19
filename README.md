@@ -778,6 +778,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `orbit-client.mjs`, `ticket-store.mjs`, `doc-store.mjs`, `orbit-setup.mjs`, `ticket-import.mjs` | the Orbit API client and its secrets file, the ticket store's rules and guards, the doc store behind `kit doc`, `kit ticket setup`, and moving a project's ticket files to cards |
 | `ticket.mjs`, `ticket-cards.mjs` | the one seam `kit brief` and `kit pr` ask about the ticket a run works on, with its files adapter, and its Orbit adapter (reading, claiming and closing a card) |
 | `skills.json`, `skills.mjs`, `brief-lib.mjs` | the skills map (names and the kit's own one-line fallbacks, never a skill's text), and the brief `kit brief` writes |
+| `share-proxy.mjs`, `share-name.mjs` | the locked door in front of an app that `kit share` shows, and the checks that its link opens (both tested in `tests/kit-share.test.ts`) |
 | `launcher/` | the two launchers `kit init` copies into a project |
 | `systemd/` | the update timer and service `kit update --install-timer` writes into `~/.config/systemd/user/` |
 | `docs/` | the shared kitchen rulebook, the template for a project's extras, and the flow chart (`flow-chart.html`) |

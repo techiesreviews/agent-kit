@@ -9,7 +9,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { kitSettingsProblems } from "../kit-lib.mjs";
-import { shareNameReady } from "../share-name.mjs";
+import { shareLinkOpens, shareNameReady } from "../share-name.mjs";
 import { shareProxy } from "../share-proxy.mjs";
 import { kitEnv } from "./support/kit-env.ts";
 
@@ -120,6 +120,16 @@ test("the wait for the address ends when nothing confirms it", async () => {
   assert.equal(await shareNameReady("two-words.trycloudflare.com", { wait: 30, every: 1, knows: async () => { throw new Error("ETIMEOUT"); } }), false);
 });
 
+test("a link opens only when the proxy's own answer comes back through it", async () => {
+  const visited: string[] = [];
+  const answers = [() => { throw new Error("ENOTFOUND"); }, () => new Response("Disallow: /", { status: 530 }), () => new Response("a sign-in page"), () => new Response("User-agent: *\nDisallow: /\n")];
+  const visit = async (url: string) => { visited.push(url); return answers[visited.length - 1](); };
+  assert.equal(await shareLinkOpens("https://two-words.trycloudflare.com", { tries: 3, every: 1, visit }), false);
+  visited.length = 0;
+  assert.equal(await shareLinkOpens("https://two-words.trycloudflare.com", { tries: 4, every: 1, visit }), true);
+  assert.deepEqual(visited, Array(4).fill("https://two-words.trycloudflare.com/robots.txt"));
+});
+
 // The command, with a fake cloudflared that names a link and then stays.
 const tunnel = (after: string) => `#!/usr/bin/env node
 const fs = require("fs");
@@ -132,6 +142,14 @@ const appSource = `const child = require("child_process").spawn(process.execPath
 require("http").createServer((q, s) => { s.end("my app"); if (q.url === "/quit") process.exit(0); }).listen(Number(process.argv[2] || process.env.PORT), "127.0.0.1");
 require("fs").writeFileSync(process.env.SHARE_OUT + "/app", JSON.stringify({ pid: process.pid, child: child.pid, cwd: process.cwd() }));`;
 
+// The fake link leads nowhere, so a visit to it goes to the proxy on this machine, or fails with SHARE_CLOSED set.
+const visits = `const { readFileSync } = require("fs"), real = globalThis.fetch;
+globalThis.fetch = async (url, options) => {
+  if (process.env.SHARE_CLOSED) throw new Error("ENOTFOUND");
+  const { args } = JSON.parse(readFileSync(process.env.SHARE_OUT + "/tunnel", "utf8"));
+  return real(String(url).replace("https://two-words.trycloudflare.com", args.at(-1)), options);
+};`;
+
 function fixture(t: TestContext, { cloudflared = stays as string | null, share }: { cloudflared?: string | null; share?: object } = {}) {
   const root = mkdtempSync(join(tmpdir(), "kit-share-")), out = mkdtempSync(join(tmpdir(), "kit-share-out-")), bin = join(out, "bin");
   mkdirSync(bin);
@@ -139,14 +157,15 @@ function fixture(t: TestContext, { cloudflared = stays as string | null, share }
   writeFileSync(join(root, "scripts/agents/kit.json"), JSON.stringify({ project: "x", branches: { land: "dev" }, share }));
   writeFileSync(join(root, "app.cjs"), appSource);
   if (cloudflared !== null) { writeFileSync(join(bin, "cloudflared"), tunnel(cloudflared)); chmodSync(join(bin, "cloudflared"), 0o755); }
+  writeFileSync(join(out, "visits.cjs"), visits);
   const base = kitEnv();
   // Without the fake, no real cloudflared of this machine may start either.
   const path = cloudflared === null ? base.PATH!.split(":").filter(folder => !existsSync(join(folder, "cloudflared"))).join(":") : `${bin}:${base.PATH}`;
-  const env: NodeJS.ProcessEnv = { ...base, PATH: path, KIT_ROOT: root, KIT_BG_SCOPE: "off", KIT_SHARE_NAME_WAIT_MS: "0", SHARE_OUT: out };
+  const env: NodeJS.ProcessEnv = { ...base, PATH: path, KIT_ROOT: root, KIT_BG_SCOPE: "off", KIT_SHARE_NAME_WAIT_MS: "0", SHARE_OUT: out, NODE_OPTIONS: `--require ${join(out, "visits.cjs")}` };
   const run = (args: string[], extra = {}) => spawnSync(kit, ["share", ...args], { cwd: root, env: { ...env, ...extra }, encoding: "utf8" });
   t.after(() => { run(["--stop"]); for (const folder of [root, out]) rmSync(folder, { recursive: true, force: true }); });
   const record = (name: string) => JSON.parse(readFileSync(join(out, name), "utf8"));
-  return { root, out, run, record, log: () => readFileSync(join(root, ".scratch/kit-jobs/share/log"), "utf8") };
+  return { root, out, env, run, record, log: () => readFileSync(join(root, ".scratch/kit-jobs/share/log"), "utf8") };
 }
 function live(pid: number) {
   try {
@@ -155,7 +174,7 @@ function live(pid: number) {
   } catch { return false; }
 }
 async function until(condition: () => boolean, what: string) {
-  const deadline = Date.now() + 10_000;
+  const deadline = Date.now() + 20_000;
   while (!condition()) { assert.ok(Date.now() < deadline, what); await delay(20); }
 }
 const last = (text: string) => text.trimEnd().split("\n").at(-1)!;
@@ -169,7 +188,7 @@ test("kit share opens a link to the worktree's app, names it again and closes it
   const [link] = opened.stdout.split("\n");
   assert.match(link, /^https:\/\/two-words\.trycloudflare\.com\/\?kit=[\w-]{24}$/);
   assert.match(last(opened.stdout), /^RESULT: ok share: open for at most 4h /);
-  assert.match(f.log(), /did not confirm the address; opening the link anyway/);
+  assert.match(f.log(), /did not confirm the address; trying it anyway/);
   assert.equal(f.record("app").cwd, f.root);
   const args = f.record("tunnel").args;
   assert.equal(readFileSync(args[args.indexOf("--config") + 1], "utf8"), "");
@@ -237,6 +256,45 @@ test("a tunnel that ends or gives no link in time fails, shows the log and leave
   const second = slow.run(["--", process.execPath, "app.cjs"], { KIT_SHARE_WAIT_MS: "2000" });
   assert.match(last(second.stdout), /^RESULT: fail share: no link in time; closed it again/);
   await allGone(slow);
+});
+
+test("a link that does not open is never printed", async t => {
+  const f = fixture(t);
+  const output = f.run(["--", process.execPath, "app.cjs"], { SHARE_CLOSED: "1" });
+  assert.equal(output.status, 1);
+  assert.match(output.stdout, /https:\/\/two-words\.trycloudflare\.com does not open from here; the link is closed/);
+  assert.doesNotMatch(output.stdout, /\?kit=/);
+  assert.match(last(output.stdout), /^RESULT: fail share: the app or the tunnel ended before the link opened/);
+  await allGone(f);
+});
+
+test("the link closes when the tunnel ends later", async t => {
+  const f = fixture(t, { cloudflared: 'console.error("INF Registered tunnel connection connIndex=0"); process.on("SIGUSR2", () => process.exit(1)); setInterval(() => {}, 1000);' });
+  const opened = f.run(["--", process.execPath, "app.cjs"]);
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr);
+  process.kill(f.record("tunnel").pid, "SIGUSR2");
+  await allGone(f);
+  assert.match(f.log(), /the tunnel ended \(exit 1\); the link is closed/);
+});
+
+test("the port in the settings is the one the app gets", async t => {
+  const free = createServer(), port = await listen(t, free);
+  free.close();
+  await once(free, "close");
+  const f = fixture(t, { share: { run: "exec node app.cjs", port } });
+  const opened = f.run([]);
+  assert.equal(opened.status, 0, opened.stdout + opened.stderr);
+  assert.equal((await ask(port, "/")).body, "my app");
+});
+
+test("a second kit share while the first is opening says so and starts nothing", async t => {
+  const f = fixture(t, { cloudflared: "setInterval(() => {}, 1000);" });
+  const first = spawn(kit, ["share", "--", process.execPath, "app.cjs"], { cwd: f.root, env: f.env, stdio: "ignore" });
+  t.after(() => first.kill());
+  await until(() => existsSync(join(f.out, "tunnel")), "the first one has started its tunnel");
+  assert.equal(f.run([]).stdout, "RESULT: fail share: a link is still opening; try again in a moment\n");
+  assert.equal(f.run(["--stop"]).status, 0);
+  await allGone(f);
 });
 
 test("kit share says what is missing or wrong", t => {
