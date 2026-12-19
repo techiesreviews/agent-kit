@@ -66,7 +66,8 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
     /git fetch -q origin && git switch -c build\/ke-99-panel origin\/dev/,
     /ASE_OWNER=ke-99 scripts\/agents\/worktree\.sh build\/ke-99-panel origin\/dev/,
     /builder `claude-opus-5-5`/,
-    /ASE_REVIEW_MODEL=claude-opus-5-5/,
+    // The reviewer is not the model that builds.
+    /ASE_REVIEW_MODEL=claude-sonnet-5-5/,
     /scripts\/agents\/kit doctor/,
     /scripts\/agents\/kit unit --affected/,
     /npm run check/,
