@@ -76,6 +76,14 @@ function kitTicketProblems(settings) {
   return problems;
 }
 
+/** Problems with "share", what kit share starts: a shell command and, if the app has a fixed one, its port. */
+function kitShareProblems(share) {
+  if (share === undefined) return [];
+  const port = share?.port;
+  return share && typeof share === "object" && typeof share.run === "string" && share.run.trim() !== "" && (port === undefined || (Number.isInteger(port) && port >= 1 && port <= 65535))
+    ? [] : [`"share" must be { "run": "<shell command>" } in ${kitSettingsFile}, with "port": <number> if the app has a fixed one`];
+}
+
 /** Problems with parsed settings: only `project` and `branches.land` are required. */
 export function kitSettingsProblems(settings) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return [`${kitSettingsFile} must hold one JSON object`];
@@ -86,6 +94,7 @@ export function kitSettingsProblems(settings) {
     ...kitDirectProblems(settings.branches),
     ...kitDirectPushProblems(settings.directPush),
     ...kitTicketProblems(settings),
+    ...kitShareProblems(settings.share),
   ];
 }
 
