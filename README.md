@@ -178,6 +178,12 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   `RUNNING: <job> (…). Run again: scripts/agents/kit go <job>` and exit 75; once the job ends it prints the job's
   RESULT line and exits with the job's code (1 for a job's own 75, or for a job whose RESULT line says fail
   although it exited 0).
+- `kit share -- <command>` shows the worktree's app on a temporary private Cloudflare link, so Lex can try a branch
+  before it merges. `{port}` in the command and `PORT` in its environment name the port to listen on. A project can set
+  `"share": { "run": "npm run dev", "port": 5178 }` in `scripts/agents/kit.json` and then needs only `kit share`;
+  `kit share --port N` shares an app that already runs. The link holds a random key (other visitors get a 404) and
+  search engines are told to stay out. It closes on `kit share --stop`, when the app or the tunnel ends, when the
+  worktree is removed, or after `--max` (4 hours unless set, 24 at most). It needs `cloudflared` on `PATH`.
 - `kit bg` and `kit go` take one lock per job name while they start or stop it. Linux and macOS use `flock`.
   Windows has no `flock`, so there the lock is a file, `<worktree>/.scratch/kit-jobs/.<name>.lock`, made in one
   step with the create-only flag and holding `<pid> <token>`. A second start or stop of the same name is refused

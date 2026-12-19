@@ -1,0 +1,192 @@
+#!/usr/bin/env node
+// kit: show this worktree's app on a temporary private link
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { connect, createServer } from "node:net";
+import { delimiter, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { kitJob, kitJobDirectory, kitJobGroup, kitJobPlatform, kitJobProcess, kitJobRecord, kitJobRunning, kitResult, kitRoot, kitSettings } from "../kit-lib.mjs";
+import { shareNameReady } from "../share-name.mjs";
+import { shareProxy } from "../share-proxy.mjs";
+
+const usage = `Usage: kit share [--port N] [--max D] [-- <command…>]
+       kit share --stop
+Shows the app of this worktree on a temporary Cloudflare link (https://….trycloudflare.com), to try a branch before it
+merges. The command starts the app in the worktree's root; without one, "share": { "run": "<shell command>", "port": N }
+in scripts/agents/kit.json does. {port} in the command, and PORT in its environment, is the port the app must listen on:
+--port, else the setting's, else a free one. --port alone (no command and no setting) shares an app that already runs.
+The link holds a random key: without it every page is a 404, and search engines are told to stay out. Anyone with the
+full link can use the app and what it can reach, so never share an app on live or private data without Lex's yes.
+It runs as the kit bg job "share" (one per worktree; log: .scratch/kit-jobs/share/log). The link closes on
+kit share --stop, when the app or the tunnel ends, when the worktree is removed, or after --max (default 4h;
+seconds, or with s, m or h; 24h at most). A second kit share prints the open link. Needs cloudflared on PATH.`;
+const job = "share";
+const args = process.argv.slice(2);
+const windows = kitJobPlatform() === "win32";
+const fail = message => { kitResult("fail", `share: ${message}`); process.exitCode = 1; };
+const bg = (...argv) => spawnSync(process.execPath, [join(import.meta.dirname, "bg"), ...argv], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+const lastLine = text => text.trimEnd().split("\n").at(-1).replace(/^RESULT: (ok|fail) /, "");
+
+function portNumber(value, name) {
+  const port = Number(value);
+  if (!/^\d+$/.test(String(value ?? "")) || port < 1 || port > 65535) throw new Error(`${name} must be a port number, 1 to 65535`);
+  return port;
+}
+
+/** --max in seconds: a link always closes, within a day. */
+function maxSeconds(value) {
+  const match = /^(\d+)([smh]?)$/.exec(value ?? "");
+  const seconds = match ? Number(match[1]) * { "": 1, s: 1, m: 60, h: 3600 }[match[2]] : 0;
+  if (seconds < 1 || seconds > 24 * 3600) throw new Error("--max must be a time from 1s to 24h, like 90m or 4h");
+  return seconds;
+}
+
+const length = seconds => seconds % 3600 === 0 ? `${seconds / 3600}h` : seconds % 60 === 0 ? `${seconds / 60}m` : `${seconds}s`;
+
+/** Whether something listens on localhost:`port`, on IPv4 or IPv6. */
+function answers(port) {
+  return new Promise(resolve => {
+    const socket = connect({ host: "localhost", port, timeout: 1000 });
+    const end = value => { socket.destroy(); resolve(value); };
+    socket.once("connect", () => end(true)).once("error", () => end(false)).once("timeout", () => end(false));
+  });
+}
+
+function freePort() {
+  return new Promise((resolve, reject) => {
+    const server = createServer().once("error", reject);
+    server.listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); });
+  });
+}
+
+function onPath(name) {
+  const names = windows ? [`${name}.exe`, name] : [name];
+  return (process.env.PATH ?? "").split(delimiter).filter(Boolean).some(folder => names.some(file => existsSync(join(folder, file))));
+}
+
+function running(directory) {
+  try { return kitJobRunning(kitJob(directory)); } catch { return false; }
+}
+
+async function parse() {
+  let port, max = 4 * 3600, index = 0;
+  for (; index < args.length && args[index] !== "--"; index += 2) {
+    if (args[index] === "--port") port = portNumber(args[index + 1], "--port");
+    else if (args[index] === "--max") max = maxSeconds(args[index + 1]);
+    else throw new Error("expected [--port N] [--max D] [-- <command…>], or --stop");
+  }
+  let command = args.slice(index + 1);
+  if (index < args.length && !command.length) throw new Error("no command after --");
+  if (!command.length) {
+    const share = kitSettings().share;
+    if (share?.run) {
+      port ??= share.port;
+      command = windows ? ["cmd.exe", "/d", "/s", "/c", share.run] : ["sh", "-c", share.run];
+    } else if (port === undefined) throw new Error('give the app\'s command after --, --port N of an app that runs, or "share": { "run": "<command>" } in scripts/agents/kit.json');
+  }
+  if (command.length) {
+    port ??= await freePort();
+    command = command.map(part => part.replaceAll("{port}", String(port)));
+  }
+  return { port, max, command };
+}
+
+async function open() {
+  const directory = kitJobDirectory(job);
+  if (running(directory)) {
+    const link = kitJobRecord(directory, "link");
+    if (!link) throw new Error("a link is still opening; try again in a moment");
+    console.log(link);
+    return kitResult("ok", "share: this link was already open (kit share --stop closes it)");
+  }
+  const { port, max, command } = await parse();
+  if (!onPath("cloudflared")) throw new Error("cloudflared is not on PATH; install it first");
+  const busy = await answers(port);
+  if (command.length && busy) throw new Error(`port ${port} is in use already; stop what uses it or pick another --port`);
+  if (!command.length && !busy) throw new Error(`nothing answers on port ${port}`);
+  const started = bg(job, "--cwd", kitRoot(), "--max", String(max + 60), "--", process.execPath, import.meta.filename, "--serve", String(port), String(max), ...command);
+  if (started.status !== 0) throw new Error(lastLine(started.stdout || started.stderr));
+  const deadline = Date.now() + Number(process.env.KIT_SHARE_WAIT_MS ?? 120_000);
+  while (Date.now() < deadline) {
+    const link = kitJobRecord(directory, "link");
+    if (link) {
+      console.log(link);
+      return kitResult("ok", `share: open for at most ${length(max)} (a first visit may need a few seconds; kit share --stop closes it)`);
+    }
+    if (!running(directory)) break;
+    await delay(100);
+  }
+  const late = running(directory);
+  if (late) bg("--stop", job);
+  const log = kitJobRecord(directory, "log") ?? "";
+  console.log(log.split("\n").slice(-15).join("\n"));
+  throw new Error(late ? "no link in time; closed it again (log above)" : "the app or the tunnel ended before the link opened (log above)");
+}
+
+// The job itself: the app, the proxy and the tunnel. When one ends, all end.
+async function serve(port, seconds, command) {
+  const root = kitRoot(), directory = kitJobDirectory(job), children = [], group = windows ? null : kitJobProcess(process.pid).pgid;
+  let ending = false;
+  const end = (why, status) => {
+    if (ending) return;
+    ending = true;
+    console.log(`kit share: ${why}; the link is closed`);
+    if (windows) for (const child of children.filter(child => child.exitCode === null)) spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    // All the app started is in this job's process group; kit bg's own two processes outlive a TERM to it by design.
+    else process.kill(0, "SIGTERM");
+    setTimeout(() => {
+      if (!windows) for (const { pid } of kitJobGroup(group)) if (![group, process.ppid, process.pid].includes(pid)) try { process.kill(pid, "SIGKILL"); } catch { /* It has ended. */ }
+      process.exit(status);
+    }, windows ? 0 : 1000);
+  };
+  const run = (name, program, argv, stdio, env = process.env) => {
+    const child = spawn(program, argv, { cwd: root, env, stdio, windowsHide: true });
+    children.push(child);
+    child.on("error", error => end(`${name} did not start: ${error.message}`, 1));
+    child.on("exit", (code, signal) => end(`${name} ended (${signal ?? `exit ${code}`})`, code || 1));
+    return child;
+  };
+  for (const signal of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(signal, () => end("stopped", 143));
+  setInterval(() => { if (!existsSync(root)) end("the worktree is gone", 0); }, 5000).unref();
+  // The link's own time limit: kit bg's needs a user systemd, which not every machine has.
+  setTimeout(() => end(`the time limit (${seconds}s) is over`, 0), seconds * 1000).unref();
+  if (command.length) run("the app", command[0], command.slice(1), ["ignore", "inherit", "inherit"], { ...process.env, PORT: String(port) });
+  while (!ending && !await answers(port)) await delay(100);
+  if (ending) return;
+  const key = randomBytes(18).toString("base64url");
+  const proxy = shareProxy({ port, key });
+  await new Promise((resolve, reject) => proxy.once("error", reject).listen(0, "127.0.0.1", resolve));
+  // An empty settings file: with a person's own tunnel settings a quick tunnel does not start.
+  writeFileSync(join(directory, "cloudflared.yml"), "");
+  const tunnel = run("the tunnel", "cloudflared", ["tunnel", "--config", join(directory, "cloudflared.yml"), "--no-autoupdate", "--url", `http://127.0.0.1:${proxy.address().port}`], ["ignore", "pipe", "pipe"]);
+  let seen = "", opened = false;
+  const read = chunk => {
+    process.stdout.write(chunk);
+    if (opened) return;
+    seen += chunk;
+    const address = /https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/.exec(seen)?.[0];
+    if (!address || !/Registered tunnel connection/.test(seen)) return;
+    opened = true;
+    shareNameReady(new URL(address).hostname, { wait: Number(process.env.KIT_SHARE_NAME_WAIT_MS ?? 30_000) }).then(ready => {
+      if (ending) return;
+      if (!ready) console.log("kit share: Cloudflare's name servers did not confirm the address; opening the link anyway");
+      writeFileSync(join(directory, "link.tmp"), `${address}/?kit=${key}\n`);
+      renameSync(join(directory, "link.tmp"), join(directory, "link"));
+    });
+  };
+  for (const stream of [tunnel.stdout, tunnel.stderr]) stream?.setEncoding("utf8").on("data", read);
+}
+
+try {
+  if (args[0] === "--help" || args[0] === "-h") console.log(usage);
+  else if (args[0] === "--serve") await serve(Number(args[1]), Number(args[2]), args.slice(3));
+  else if (args[0] === "--stop" && args.length === 1) {
+    if (!running(kitJobDirectory(job))) kitResult("ok", "share: no link is open");
+    else {
+      const stopped = bg("--stop", job);
+      if (stopped.status !== 0) throw new Error(lastLine(stopped.stdout || stopped.stderr));
+      kitResult("ok", "share: the link is closed");
+    }
+  } else await open();
+} catch (error) { fail(error.message); }
