@@ -70,8 +70,8 @@ says where its job went.
 - **Briefs come from the kit** (Lex, 2026-10-31): every child's brief is the output of
   `scripts/agents/kit brief <ticket> [--stage build|review|second-look|fix] [--note "<text>"]`, never
   retyped, so a rule changes once, in the kit. The `brief-guard` hook refuses a `delegate_task` or
-  `Agent` brief without its `kit-brief:` marker line. A research task (`role: "research"`) needs no marker; a
-  review-only or question task starts with `kit-brief: none (<reason>)`.
+  `Agent` brief without its `kit-brief:` marker line; a review-only or question
+  task starts with `kit-brief: none (<reason>)`, and `role: "research"` needs none.
 - **Builds run as T3 helper threads** (Lex, 2026-11-13): in a T3 session every build runs as its own
   helper thread, a `delegate_task` with `isolation: "worktree"` and the `kit brief` output as its task,
   and work on LexTop goes through T3's environment link (`t3_environment_links`, then `delegate_task`
@@ -179,12 +179,8 @@ tells Lex both sides by hand.
 
 ## Who cooks (pins from 2026-10-22)
 
-The model that built a change does not review it (Lex, 2026-12-12): when the commits name `claude-opus-5-5` as a
-co-author, `kit review` uses `claude-sonnet-5-5` and says so, and `kit brief` names that reviewer too. A model named
-with `ASE_REVIEW_MODEL` stays, with a note when it also wrote commits in the change.
-
-`kit review` defaults to these pins (`kit review --help`), so a review needs `ASE_REVIEW_MODEL` only for the second
-opinions below. `kit brief` names the builder and reviewer from the "Builder, every build" and "Review, every change"
+`kit review` defaults to these pins (`kit review --help`), so set `ASE_REVIEW_MODEL` only for second
+opinions. `kit brief` reads the "Builder, every build" and "Review, every change"
 rows here (a row with the same role in the project's extras wins). The shared `lex-coding` skill holds the same table
 for all of Lex's projects.
 
@@ -194,7 +190,7 @@ for all of Lex's projects.
 | --- | --- | --- |
 | Lead | the selected model | runs the road; never builds and reviews the same change |
 | Builder, every build | `claude-opus-5-5`, high | a T3 helper thread with the `kit brief` output (Lex, 2026-11-13: Opus builds everything; the free-model chores were dropped) |
-| Review, every change | `claude-opus-5-5`, high | default; `claude-sonnet-5-5` when Opus built the change (`kit review`, Lex 2026-11-13; `ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
+| Review, every change | `claude-opus-5-5`, high | `claude-sonnet-5-5` when Opus co-authored the commits (Lex, 2026-12-12); `kit review` (`ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
 | Second opinion: a big or risky change, on purpose | `gpt-6.1-sol`, high, through Codex (GPT may review since 2026-11-09, Lex) | `kit review --second gpt [--pr N]`: the kind's GPT model from [`second-look.json`](../second-look.json), even when the PR already had its GPT look (never for a docs-only change), and no other model in its place; it is the PR's second look, which `kit pr` reuses on the same HEAD |
 | Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block and get fix rounds like Claude's, and the PR says which model looked. Cost guard: GPT never for a docs-only change (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`, even when the project sets `paths.docs`) and once per PR, except as the last resort after the free OpenCode model fails (Lex, 2026-11-12); a model that cannot run hands over to the next; none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`): `second look: skipped (<reason>)`. The whole order and its limits: `kit review --help`. The lead updates the table when new models appear |
 | UX and design review | `claude-opus-5-5`, medium | `kit ux` (step 4) |
