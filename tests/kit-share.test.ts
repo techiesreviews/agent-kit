@@ -189,7 +189,7 @@ test("the link closes when the app ends, with all the app started", async t => {
   const f = fixture(t, { share: { run: "exec node app.cjs" } });
   const opened = f.run([]);
   assert.equal(opened.status, 0, opened.stdout + opened.stderr);
-  await ask(proxyPort(f), "/quit", { headers: { cookie: `kit_share=${opened.stdout.split("\n")[0].split("=")[1]}` } }).catch(() => {});
+  await ask(proxyPort(f), "/quit", { headers: { cookie: `kit_share=${opened.stdout.split("\n")[0].split("=")[1]}` } }).catch(() => {}); // safe to drop: the app quits before it answers, and allGone checks that it did
   await allGone(f);
   assert.match(f.log(), /kit share: the app ended \(exit 0\); the link is closed/);
 });
