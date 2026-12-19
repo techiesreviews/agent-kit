@@ -7,7 +7,7 @@ import { kitMessagesToLexRule, kitReviewLoopRule, kitRulebookPins, kitSliceBranc
 import { map, pickSkills, readTicket, skillLine } from "./skills.mjs";
 import { cardNaming, onOrbit } from "./ticket-cards.mjs";
 import { lookFamilyWords, secondLookTable } from "./pr-tier.mjs";
-import { lookFamily, reviewerFor, skillsFamily } from "./model-names.mjs";
+import { fullClaudeName, lookFamily, reviewerFor, skillsFamily } from "./model-names.mjs";
 
 export { map, pickSkills, readTicket, skillLine, skillSettingsProblems } from "./skills.mjs";
 
@@ -38,14 +38,15 @@ export function kitVersion(home) {
 
 /** The model a ticket's builder line names: none, claude or sol (superseded) means the rulebook's builder pin. */
 export function builderModel(builder, pin) {
-  return !builder || ["claude", "sol"].includes(builder) ? pin : builder.split(/[\s,]/)[0];
+  const name = builder?.trim().split(/[\s,]/)[0];
+  return !name || ["claude", "sol"].includes(name) ? pin : fullClaudeName(name);
 }
 
 // The second look's models, first choice first: the code row of the kit's second-look table.
 // A broken table stops no brief: the line then points at the table (kit review names what is wrong with it).
 const lookOrder = () => { try { return secondLookTable().code.order; } catch { return null; } };
 const lookModels = order => !order ? "the models in the kit's `second-look.json`, first choice first" : order.map(model => lookFamily(model) === "opencode" ? `the free \`${model}\`` : `\`${model}\`${lookFamily(model) === "gpt" ? ` (${lookFamilyWords(model)})` : ""}`).join(", else ");
-const reviewersRule = "GPT may review since 2026-11-09; Claude Opus stays the main reviewer";
+const reviewersRule = "GPT may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built";
 // TOOLS-285: a build the kit starts itself runs inside the key lock (key-guard.mjs) and cannot do a keyed step, so no
 // brief sends it there; a T3 helper thread is outside the lock and lands its own work as the brief says.
 const keyLockRule = "Key lock: in a build the kit starts itself (`agent.sh build`; its prompt ends with a \"Build contract\") the keyed steps are the lead's, since the kit's key lock keeps the machine's key files from such a run wherever it can: board reads (`kit ticket get|list`), GitHub calls (`gh`, `kit wait ci`, `kit pr`, a fetch from or a push to a private remote), Cloudflare deploys (`kit preview`, `wrangler`) and an install that needs a registry token. In such a run do none of them, whatever this brief says elsewhere: work from the text in this brief, and name each step you left in your report as `Lead: <step>`.";
@@ -67,8 +68,10 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   const builder = builderModel(info.builder, pins.builder);
   const order = lookOrder();
   const reviewing = stage === "review" || stage === "second-look";
-  // The main reviewer is never the model that builds, unless ASE_REVIEW_MODEL names it.
-  review ||= reviewerFor([reviewing ? builder : model || builder], pins.reviewer);
+  // The main reviewer is never the model that builds, unless ASE_REVIEW_MODEL names it. A fix round has two: who built it
+  // and who fixes it.
+  const built = reviewing ? [builder] : stage === "fix" ? [builder, model || builder] : [model || builder];
+  review ||= reviewerFor(built, pins.reviewer);
   // A second look with no readable table has no model to name: null keeps its skill lines neutral (skillsFamily) and never
   // borrows the main reviewer's model. Only the build stage prints the target as a pin.
   const target = model || (stage === "review" ? review : stage === "second-look" ? order?.[0] ?? null : builder);

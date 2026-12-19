@@ -23,6 +23,7 @@ test("brief-guard refuses a hand-written coding brief and names kit brief", () =
   for (const payload of [delegate("Build ticket 84 in the kit repo. Run kit pr."), agent("Fix the failing test in tests/x.test.ts"),
     { ...agent("Do it"), tool_name: "Task" }, delegate("Research it.\nkit-brief: none ()"), delegate("Build it.\nkit-brief: none (research)"),
     delegate("Build it; the marker looks like kit-brief: abc docs/x.md build"), delegate("kit-brief: abc docs/x.md ship"),
+    { ...agent("Compare two libraries."), tool_input: { prompt: "Compare two libraries.", role: "research" } },
     withRole("Build ticket 84.", "implementation"), withRole("Build ticket 84.", "general")]) {
     const output = hook("brief-guard", payload);
     assert.equal(output.status, 2, JSON.stringify(payload));

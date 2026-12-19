@@ -300,8 +300,17 @@ test("kit review picks a reviewer that did not write the change, and a model nam
   const named = f.run([], { ASE_REVIEW_MODEL: "claude-opus-5-5" });
   assert.match(named.stdout, /^model: claude-opus-5-5$/m);
   assert.match(named.stdout, /^note: claude-opus-5-5 also wrote commits in this change/m);
+  assert.match(f.run([], { ASE_REVIEW_MODEL: "opus" }).stdout, /^note: claude-opus-5-5 also wrote commits in this change/m);
+  assert.match(f.run([], { ASE_AGENT_CLI: "claude" }).stdout, /^reviewer: claude-sonnet-5-5, since/m);
+  assert.match(f.run([], { ASE_AGENT_CLI: "claude", ASE_REVIEW_MODEL: "claude-opus-5-5" }).stdout, /^note: claude-opus-5-5 also wrote/m);
+  assert.doesNotMatch(f.run([], { ASE_AGENT_CLI: "codex" }).stdout, /^(?:reviewer|note):/m);
   // Only the commits under review count: the one before Opus's has another author.
   assert.match(f.run(["--commit", "HEAD^"]).stdout, /^model: claude-opus-5-5$/m);
+  // Both wrote some: the one that did not start the change reviews, and the note says it is not fully independent.
+  by("Sonnet 5.5");
+  const both = f.run([]);
+  assert.match(both.stdout, /^reviewer: claude-sonnet-5-5, since/m);
+  assert.match(both.stdout, /^note: claude-sonnet-5-5 also wrote/m);
 });
 
 test("the brief names only the checks and standards files the settings set", t => {

@@ -14,7 +14,7 @@ import { join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseAgentArgs } from "./agent-run.mjs";
 import { ghRestNoToken } from "./gh-rest.mjs";
-import { claudeModelName, coAuthorModels, inferCli, lookFamily, opencodeModelRuns, reviewerFor } from "./model-names.mjs";
+import { fullClaudeName, coAuthorModels, inferCli, lookFamily, opencodeModelRuns, reviewerFor } from "./model-names.mjs";
 import { releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
 import { reviewBrief, reviewScope, ticketReviewBrief } from "./review-brief.mjs";
 import { countsLine, findingsRecord } from "./review-findings.mjs";
@@ -46,10 +46,10 @@ function emptyScope(flags) {
   } catch { return null; }
 }
 
-/** The Claude models that wrote the commits in `scope`, oldest first (their Co-Authored-By lines). */
+/** The Claude models that wrote the commits in `scope`, oldest first (their Co-Authored-By lines), or null when Git cannot read them. */
 function scopeBuilders(root, scope) {
   const log = spawnSync("git", ["-C", root, "log", "--reverse", "--format=%B", ...(scope.commit ? ["-1", scope.commit] : [`${scope.base}..${scope.head}`])], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-  return log.status === 0 ? coAuthorModels(log.stdout) : [];
+  return log.status === 0 ? coAuthorModels(log.stdout) : null;
 }
 
 // One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
@@ -70,15 +70,18 @@ async function reviewOnce(flags, look, io) {
     label = scope.label;
     reviewedHead = scope.head;
     say(`scope: ${flags.commit ? `--commit ${flags.commit}` : `--base ${flags.base}`} (${label})`);
-    // The main reviewer is a model that did not build the change (TOOLS-597). A model or CLI named by hand stays.
-    if (!look && !env.ASE_AGENT_CLI) {
+    // The main reviewer is a model that did not build the change (TOOLS-597). A model or another CLI named by hand stays.
+    if (!look) {
       const builders = scopeBuilders(root, scope);
-      if (!env.ASE_REVIEW_MODEL) {
-        const picked = reviewerFor(builders);
-        if (picked !== reviewerFor([])) { env.ASE_REVIEW_MODEL = picked; say(`reviewer: ${picked}, since ${reviewerFor([])} wrote commits in this change`); }
+      if (!builders) say("note: could not read who wrote these commits, so the reviewer may also have built the change");
+      const wrote = builders ?? [], main = reviewerFor([]);
+      const claudeRuns = !env.ASE_AGENT_CLI || env.ASE_AGENT_CLI === "claude";
+      if (!env.ASE_REVIEW_MODEL && claudeRuns) {
+        const picked = reviewerFor(wrote);
+        if (picked !== main) { env.ASE_REVIEW_MODEL = picked; say(`reviewer: ${picked}, since ${main} wrote commits in this change`); }
       }
-      const reviewer = claudeModelName(env.ASE_REVIEW_MODEL || reviewerFor([]));
-      if (builders.includes(reviewer)) say(`note: ${reviewer} also wrote commits in this change, so this review is not fully independent`);
+      const reviewer = env.ASE_REVIEW_MODEL ? fullClaudeName(env.ASE_REVIEW_MODEL) : claudeRuns ? main : null;
+      if (wrote.includes(reviewer)) say(`note: ${reviewer} also wrote commits in this change, so this review is not fully independent`);
     }
     const artifacts = join(root, ".scratch/agent");
     mkdirSync(artifacts, { recursive: true });
