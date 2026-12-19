@@ -46,15 +46,15 @@ function emptyScope(flags) {
   } catch { return null; }
 }
 
-// One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
-// model, its CLI and any effort, so no ASE_AGENT_CLI can redirect it, and marks its evidence folder with the
-// branch and PR it looked at (one GPT second look per PR is told from these marks).
 /** The Claude models that wrote the commits in `scope`, oldest first (their Co-Authored-By lines). */
 function scopeBuilders(root, scope) {
   const log = spawnSync("git", ["-C", root, "log", "--reverse", "--format=%B", ...(scope.commit ? ["-1", scope.commit] : [`${scope.base}..${scope.head}`])], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return log.status === 0 ? coAuthorModels(log.stdout) : [];
 }
 
+// One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
+// model, its CLI and any effort, so no ASE_AGENT_CLI can redirect it, and marks its evidence folder with the
+// branch and PR it looked at (one GPT second look per PR is told from these marks).
 async function reviewOnce(flags, look, io) {
   const say = line => io.out(`${line}\n`), problem = line => io.err(`problem: ${line}\n`);
   let evidence = "none", temporary, status = 1, reason = "review failed", label, budget, env, model, effort, reviewedHead, branchName = "";
