@@ -56,15 +56,24 @@ export function skillsFamily(model, stage) {
 // The main reviewer when none is named, and the one that steps in for a change the first one wrote (TOOLS-597).
 export const defaultReviewers = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
+const shortNames = { opus: defaultReviewers[0], sonnet: defaultReviewers[1], haiku: "claude-haiku-5-5", fable: "claude-fable-5-2" };
+
+// A Claude model's full name: "opus" and "claude-opus-5-5[1m]" are both claude-opus-5-5. Other names stay as they are.
+export function fullClaudeName(model) {
+  const name = claudeModelName(model);
+  return shortNames[name.toLowerCase()] ?? name;
+}
+
 // The main reviewer for a change by `builders` (model names, oldest first): the default when it wrote none of it, else
 // the stand-in. When both wrote some, the one that did not start the change reviews.
 export function reviewerFor(builders, reviewer = defaultReviewers[0]) {
-  const wrote = new Set(builders.map(claudeModelName));
-  if (!wrote.has(reviewer)) return reviewer;
-  const others = defaultReviewers.filter(model => model !== reviewer);
+  const wrote = new Set(builders.map(fullClaudeName));
+  const main = fullClaudeName(reviewer);
+  if (!wrote.has(main)) return reviewer;
+  const others = defaultReviewers.filter(model => model !== main);
   const free = others.find(model => !wrote.has(model));
   if (free) return free;
-  return claudeModelName(builders[0]) === reviewer ? others[0] : reviewer;
+  return fullClaudeName(builders[0]) === main ? others[0] : reviewer;
 }
 
 // The Claude models named in commit messages' Co-Authored-By lines ("Claude Opus 5.5" is claude-opus-5-5), in order.

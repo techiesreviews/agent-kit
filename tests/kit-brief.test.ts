@@ -80,7 +80,7 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
     /start each feature with 3 to 5 plain lines/,
     /what Lex will see on the preview, where \(link\), and when \(after which step\)/,
     /Second look: `gpt-6\.1-sol` \(GPT through Codex\), else `grok-4\.7`, else the free `opencode\/deepseek-v4\.1-flash-free`/,
-    /GPT may review since 2026-11-09; Claude Opus stays the main reviewer/,
+    /GPT may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built/,
     // kit pr counts a helper's fix rounds from its reviews (TOOLS-287): the budget, then only blockers block.
     /`kit pr` counts your fix rounds from your reviews \(each earlier review, Claude's or a second look, that left a finding above a nit\): within the budget a blocker or should blocks; once it is used only blockers \(P0, P1\) block, for Claude's review and the second look alike/,
     /once you have used 3 fix rounds \(5 for a risky change\), hand what is left to the lead with both sides/,
@@ -199,7 +199,7 @@ test("brief: each stage has its own brief", t => {
   assert.match(second.stdout, /opencode\/deepseek-v4\.1-flash-free/);
   assert.match(second.stdout, /second look: skipped \(<reason>\)/);
   assert.match(second.stdout, /gpt-6\.1-sol/);
-  assert.match(second.stdout, /GPT may review since 2026-11-09; Claude Opus stays the main reviewer/);
+  assert.match(second.stdout, /GPT may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built/);
   assert.doesNotMatch(second.stdout, /never an OpenAI model/);
   const fix = f.run(["docs/tickets/07-panel.md", "--stage", "fix", "--note", "P1 fault: src/ui/panel.css:3 wrong token"]);
   assert.match(fix.stdout, /Fix round/);
@@ -302,6 +302,16 @@ test("brief: pins come from the rulebook (a superseded builder: sol builds on th
   assert.match(output.stdout, /builder `claude-opus-5-5`/);
   assert.match(output.stdout, /ASE_REVIEW_MODEL=claude-sonnet-5-5/);
   assert.match(output.stdout, /^- \/good-css — /m);
+  // The reviewer never built the change, however the ticket spells its builder, and a fix round remembers who built it.
+  writeFileSync(join(f.root, "docs/extras.md"), "# Extras\n");
+  const reviewer = (builder: string, ...args: string[]) => {
+    writeFileSync(path, readFileSync(path, "utf8").replace(/^builder: .*$/m, `builder: ${builder}`));
+    return /ASE_REVIEW_MODEL=(\S+?)[`\s]/.exec(f.run(["docs/tickets/07-panel.md", ...args]).stdout)?.[1];
+  };
+  assert.equal(reviewer("opus"), "claude-sonnet-5-5");
+  assert.equal(reviewer("claude ★"), "claude-sonnet-5-5");
+  assert.equal(reviewer("claude-sonnet-5-5"), "claude-opus-5-5");
+  assert.equal(reviewer("claude-opus-5-5", "--stage", "fix", "--model", "claude-sonnet-5-5"), "claude-sonnet-5-5");
   const own = f.run(["docs/tickets/07-panel.md", "--stage", "fix"], { ASE_REVIEW_MODEL: "grok-4.7" });
   assert.match(own.stdout, /ASE_REVIEW_MODEL=grok-4\.7/);
 });
@@ -736,7 +746,7 @@ test("brief: every stage carries the Review loop rule from the rulebook, the one
   return import("../kit-lib.mjs").then(({ kitReviewLoopRule }: { kitReviewLoopRule: (home: string) => { rule: string; version: number } }) => {
     const { rule, version } = kitReviewLoopRule(resolve("."));
     assert.ok(readFileSync(resolve("docs/kitchen.md"), "utf8").includes(rule), "the rule is the rulebook's own text");
-    assert.equal(version, 4);
+    assert.equal(version, 5);
     const f = fixture(t);
     for (const stage of ["build", "review", "second-look", "fix"]) {
       const output = f.run(["docs/tickets/07-panel.md", "--stage", stage]);

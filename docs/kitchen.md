@@ -29,7 +29,7 @@ detail](#the-steps-in-detail) below hold what each step uses and when it is done
    and what it printed, what it clicked on the preview), in its report and the PR text. Checks passing is
    not proof on its own; a bug fix shows its failing test first. A change to what a person sees gets
    `kit ux`, the automatic UX check, before it lands.
-5. **Land.** `kit pr`: the checks, the UX check's result for a visible change, the Opus review, the
+5. **Land.** `kit pr`: the checks, the UX check's result for a visible change, the main review, the
    second look, GitHub's checks, merge. A direct project is live here.
 6. **Lex tries it.** A desk thread with the preview link, the prototype beside it, what to click and what
    to see.
@@ -152,11 +152,11 @@ undoes a newer rule.
 
 ## Review loop
 
-<!-- review-loop:start v4 -->
+<!-- review-loop:start v5 -->
 - Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
-- One reviewer at a time: Claude Opus through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09; Claude Opus stays the main reviewer. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `second look: skipped (<reason>)`, never a silent swap. For a big or risky change, `kit review --second gpt` asks GPT on purpose.
+- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `second look: skipped (<reason>)`, never a silent swap. For a big or risky change, `kit review --second gpt` asks GPT.
 - The builder checks each finding and its severity itself (blocker, should or nit), downgrades the rare-path ones, fixes with the smallest change, and declines with evidence.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.

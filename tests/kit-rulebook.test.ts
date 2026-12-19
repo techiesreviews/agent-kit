@@ -263,7 +263,7 @@ test("the rulebook holds the Review loop rule once, versioned, with its rules an
   const rule = run.stdout.split("\n## Review loop\n")[1]?.split("\n## ")[0] ?? "";
   assert.match(rule, /<!-- review-loop:start v\d+ -->\n[\s\S]+\n<!-- review-loop:end -->/);
   for (const words of ["Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency", "Stop early: a round that returns only nits",
-    "Round 1 reviews everything", "marks every old id", "One reviewer at a time", "starts no subagents", "GPT through Codex first", "GPT may review since 2026-11-09; Claude Opus stays the main reviewer", "kit review --second gpt", "never a silent swap",
+    "Round 1 reviews everything", "marks every old id", "One reviewer at a time", "starts no subagents", "GPT through Codex first", "Claude Opus, or Claude Sonnet when Opus built the change", "GPT may review since 2026-11-09", "kit review --second gpt", "never a silent swap",
     "downgrades the rare-path ones", "The ledger (id, severity, outcome)", "never guessed", "disputed after two replies", "running out of budget is never approval",
     "Reviewed with review-loop: N rounds with <model>. Verdict: approved"])
     assert.ok(rule.replace(/\n\s*/g, " ").includes(words), `the Review loop rule lacks "${words}"`);
