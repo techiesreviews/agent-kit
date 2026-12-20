@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, resolve } from "node:path";
 import { kitSettings, kitSettingsFile } from "./kit-lib.mjs";
+import { realDate } from "./dates.mjs";
 
 // Tickets whose last `## Done (date)` is dated on or after this day are checked when closed: nothing in the Done section
 // may say a check is not met, pending or open, and every Done when item needs an evidence line (see doneProblems).
@@ -366,13 +367,6 @@ export function feedbackLine({ date, kind, afterRelease = false, text, fix = "op
 export function parseFeedbackLine(line) {
   const match = feedbackEntry.exec(line);
   return match && { date: match[1], kind: match[2], text: match[3], afterRelease: match[4], fix: match[5] };
-}
-
-function realDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  if (!match) return false;
-  const date = new Date(Date.UTC(+match[1], match[2] - 1, +match[3]));
-  return date.toISOString().slice(0, 10) === value;
 }
 
 // A fix is "open", "PR #n", a markdown link whose target exists beside the log, or a link to a card's web address

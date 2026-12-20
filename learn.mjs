@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import { feedbackHeading, feedbackKinds, parseFeedbackLine } from "./tickets.mjs";
 import { replacedIds } from "./ux-brief.mjs";
 import { composeBundle } from "./kit.d/ux";
+import { checkSince, localDate, realDate } from "./dates.mjs";
 
 const { kitHome, kitRoot, kitMainRoot, kitResult, kitSettings } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
@@ -32,11 +33,6 @@ const nothing = "learn nothing recorded yet";
 const correctionsHeading = "## Corrections";
 const slugPattern = /^[a-z0-9][a-z0-9._-]*$/;
 
-function realDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  return Boolean(match) && new Date(Date.UTC(+match[1], match[2] - 1, +match[3])).toISOString().slice(0, 10) === value;
-}
-
 export function parseArgs(args) {
   let since, project;
   for (let i = 0; i < args.length; i++) {
@@ -44,16 +40,10 @@ export function parseArgs(args) {
     else if (args[i] === "--project" && args[i + 1] !== undefined && project === undefined) project = args[++i];
     else throw new Error(`invalid argument: ${args[i]}`);
   }
-  since ??= "14d";
-  if (!/^[1-9]\d{0,2}d$/.test(since) && !realDate(since)) throw new Error(`invalid --since: ${since} (use Nd or YYYY-MM-DD)`);
+  since = checkSince(since ?? "14d");
   if (project !== undefined && !slugPattern.test(project)) throw new Error(`invalid --project: ${project}`);
   return { since, project };
 }
-
-const localDate = date => {
-  const pad = number => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
 
 /**
  * The first day in the window as a local date, the form both lists use. Nd starts N days back, so runs
