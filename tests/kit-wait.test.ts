@@ -473,6 +473,19 @@ process.kill = function (pid, signal) {
   result(output, 1, /still running, timed out after 0\.3s/);
 });
 
+test("kit wait pid takes a Git Bash pid on Windows, and leaves every other number alone", async (t) => {
+  const windows = windowsLike(t);
+  const proc = join(windows.directory, "proc");
+  mkdirSync(join(proc, "41"), { recursive: true });
+  writeFileSync(join(proc, "41/winpid"), "2147483647\n");
+  mkdirSync(join(proc, "42"));
+  writeFileSync(join(proc, "42/winpid"), "not a number\n");
+  const front = (pid: string) => collect(child(t, kit, ["wait", "pid", pid, "--timeout", "0.3s"], { ...baseEnv, KIT_PROC_DIR: proc }));
+  result(await front("41"), 0, /ok pid 2147483647 not running/);
+  result(await front("2147483646"), 0, /ok pid 2147483646 not running/);
+  assert.match((await front("42")).stdout, /pid 42\b/);
+});
+
 test("output on Windows finishes on the quiet period without /proc", async (t) => {
   const windows = windowsLike(t);
   const file = join(windows.directory, "output");

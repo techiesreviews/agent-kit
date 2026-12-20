@@ -486,6 +486,7 @@ if (( setup_missing || setup_outdated )); then
   setup_warning="$(IFS=,; printf '%s' "${parts[*]/#/ }" | sed 's/^ //; s/,/,/g') (run scripts/agents/kit init)"
 fi
 
+# The kit's modules are imported as file URLs below: Node refuses a bare Windows path (D:/...) in import().
 # Where kit pr opens PRs: origin's GitHub repo, which every kit gh call is told (GH_REPO) whatever other remotes
 # there are (a site made from the starter has an upstream gh would pick). A note, not a counted check.
 # kitGhRepo answers it (Node), so doctor and kit pr never read origin differently.
@@ -493,7 +494,7 @@ if [[ $quiet == false ]]; then
   target='' unchecked='' library=${KIT_LIB_MJS:-$(dirname -- "${KIT_LIB:-$(dirname -- "${BASH_SOURCE[0]}")/../kit-lib.sh}")/kit-lib.mjs}
   if ! node=$(kit_node_find); then
     unchecked='Node >=24 not found'
-  elif ! target=$("$node" --input-type=module -e 'const [library, root] = process.argv.slice(1); console.log((await import(library)).kitGhRepo(root));' \
+  elif ! target=$("$node" --input-type=module -e 'import url from "node:url"; const [library, root] = process.argv.slice(1); console.log((await import(url.pathToFileURL(library).href)).kitGhRepo(root));' \
     "$(realpath -m -- "$library")" "$root" 2>&1); then
     unchecked="kit-lib.mjs failed: ${target##*$'\n'}" target=''
   fi
@@ -516,7 +517,11 @@ fi
 
 # kit pr keeps browser runs one at a time with flock (ticket ke-88); without it they run unlocked: say so, never fail.
 if [[ $quiet == false ]] && ! command -v -- "${KIT_FLOCK:-flock}" > /dev/null 2>&1; then
-  printf '✗ flock: not installed, so kit pr cannot keep browser runs one at a time; fix: install util-linux (flock)\n'
+  if [[ ${KIT_BG_PLATFORM:-${OSTYPE:-}} == @(win32|msys*|cygwin*) ]]; then
+    printf '✓ flock: not on Windows; run one browser check at a time there\n'
+  else
+    printf '✗ flock: not installed, so kit pr cannot keep browser runs one at a time; fix: install util-linux (flock)\n'
+  fi
 fi
 
 # Grok is an optional second reviewer: report it, never fail on it.
@@ -579,7 +584,7 @@ fi
 # key); when off, one note outside --quiet. api-route.mjs answers it, so doctor and the runner never read the switch differently.
 if [[ -n ${KIT_API_KEY_FILE:-} || $quiet == false ]]; then
   api_library=$(dirname -- "${KIT_LIB_MJS:-$(dirname -- "${KIT_LIB:-$(dirname -- "${BASH_SOURCE[0]}")/../kit-lib.sh}")/kit-lib.mjs}")/api-route.mjs
-  if node=$(kit_node_find) && api_report=$("$node" --input-type=module -e 'const r = (await import(process.argv[1])).apiRouteReport(); console.log(r.state + "\t" + r.text);' "$(realpath -m -- "$api_library")" 2>/dev/null); then
+  if node=$(kit_node_find) && api_report=$("$node" --input-type=module -e 'import url from "node:url"; const r = (await import(url.pathToFileURL(process.argv[1]).href)).apiRouteReport(); console.log(r.state + "\t" + r.text);' "$(realpath -m -- "$api_library")" 2>/dev/null); then
     api_state=${api_report%%$'\t'*} api_text=${api_report#*$'\t'}
     case $api_state in
       off) printf 'api route: %s\n' "$api_text" ;;
@@ -602,7 +607,7 @@ if [[ $quiet == false ]]; then
   guard_common=$(git -C "$root" rev-parse --path-format=absolute --git-common-dir 2>/dev/null) || guard_common=''
   guard_library=$(dirname -- "${KIT_LIB_MJS:-$(dirname -- "${KIT_LIB:-$(dirname -- "${BASH_SOURCE[0]}")/../kit-lib.sh}")/kit-lib.mjs}")/key-guard.mjs
   # One Node asks both the key lock and the clean room for keyed steps (below), so bubblewrap's probe runs once.
-  if node=$(kit_node_find) && guard_reports=$("$node" --input-type=module -e 'const m = await import(process.argv[1]), where = { worktree: process.argv[2], common: process.argv[3] || undefined }; for (const r of [m.keyGuardReport(process.env, where), m.cleanRoomReport(process.env, where)]) console.log(r.state + "\t" + r.text);' "$(realpath -m -- "$guard_library")" "$root" "$guard_common" 2>/dev/null); then
+  if node=$(kit_node_find) && guard_reports=$("$node" --input-type=module -e 'import url from "node:url"; const m = await import(url.pathToFileURL(process.argv[1]).href), where = { worktree: process.argv[2], common: process.argv[3] || undefined }; for (const r of [m.keyGuardReport(process.env, where), m.cleanRoomReport(process.env, where)]) console.log(r.state + "\t" + r.text);' "$(realpath -m -- "$guard_library")" "$root" "$guard_common" 2>/dev/null); then
     guard_report=${guard_reports%%$'\n'*} room_report=${guard_reports#*$'\n'}
     guard_state=${guard_report%%$'\t'*} guard_text=${guard_report#*$'\t'}
     case $guard_state in
@@ -640,7 +645,7 @@ if [[ $quiet == false && $(kit_setting .tickets 2>/dev/null) == orbit ]]; then
   orbit_library=$(dirname -- "${KIT_LIB_MJS:-$(dirname -- "${KIT_LIB:-$(dirname -- "${BASH_SOURCE[0]}")/../kit-lib.sh}")/kit-lib.mjs}")/orbit-client.mjs
   orbit_answer=''
   if node=$(kit_node_find); then
-    orbit_answer=$(timeout -k 2 10 "$node" --input-type=module -e 'console.log(await (await import(process.argv[1])).orbitReport());' "$(realpath -m -- "$orbit_library")" 2>/dev/null < /dev/null) || orbit_answer=''
+    orbit_answer=$(timeout -k 2 10 "$node" --input-type=module -e 'import url from "node:url"; console.log(await (await import(url.pathToFileURL(process.argv[1]).href)).orbitReport());' "$(realpath -m -- "$orbit_library")" 2>/dev/null < /dev/null) || orbit_answer=''
   fi
   printf 'tickets: Orbit board %s: %s\n' "$(kit_setting .orbit.project 2>/dev/null)" "${orbit_answer:-not checked (the check could not run)}"
 fi

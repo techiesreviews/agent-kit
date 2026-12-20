@@ -1405,6 +1405,21 @@ test("doctor notes a machine without flock, which kit pr needs to keep browser r
   assert.ok(result.stdout.includes("✗ flock: not installed, so kit pr cannot keep browser runs one at a time; fix: install util-linux (flock)\n"), result.stdout);
   assert.match(result.stdout, /RESULT: ok doctor 11\/11 checks passed\n$/);
   assert.equal(f.run([], f.build).stdout.includes("flock"), false);
+  // Windows has no flock to install, so there it is no fault.
+  const windows = f.run([], f.build, { KIT_FLOCK: join(f.directory, "no-flock"), KIT_BG_PLATFORM: "win32" }).stdout;
+  assert.match(windows, /^✓ flock: not on Windows; run one browser check at a time there$/m);
+});
+
+// TOOLS-579: on Windows Node refuses import("D:/..."), so doctor hands it file URLs. A folder name only a file URL can
+// carry (# starts a fragment in a bare path) shows the same fault here.
+test("doctor loads the kit's modules as file URLs", (t) => {
+  const f = fixture(t);
+  const library = join(f.directory, "kit#copy");
+  mkdirSync(library);
+  for (const name of readdirSync(".").filter(name => name.endsWith(".mjs"))) copyFileSync(name, join(library, name));
+  git(f.build, "remote", "set-url", "origin", "git@github.com:acme/site.git");
+  const result = f.run([], f.build, { KIT_LIB_MJS: join(library, "kit-lib.mjs") }, true);
+  assert.match(result.stdout, /^✓ PR target: acme\/site /m);
 });
 
 test("doctor notes the skills the skills map names that are missing, counting the project's own additions", (t) => {
