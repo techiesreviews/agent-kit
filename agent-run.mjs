@@ -13,7 +13,7 @@ import { appendFileSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, 
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { writeAtomic } from "./atomic-write.mjs";
-import { durationMilliseconds, supervise } from "./sol-run.mjs";
+import { durationMilliseconds, killGroup, supervise } from "./sol-run.mjs";
 import { reviewComplete, reviewFormat, reviewScope } from "./review-brief.mjs";
 import { earlierReleaseCut } from "./review-loop.mjs";
 import { nextTalkStyle, talkStyleLine } from "./brief-lib.mjs";
@@ -462,7 +462,7 @@ export function runOutcome({ cli, code, problems = [], record = {}, log = "" }) 
 // kept. Each keeps its first 256 KiB. The helper prints how the command ended as one JSON line and exits once
 // that line is written.
 const groupRun = `
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const [limit, stdout, command, ...args] = process.argv.slice(1);
 const cap = 262144;
 let out = "", err = "", done = false;
@@ -470,7 +470,10 @@ const child = spawn(command, args, { detached: true, stdio: ["ignore", stdout ==
 const finish = end => {
   if (done) return;
   done = true;
-  if (child.pid) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+  if (child.pid) try {
+    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+    else process.kill(-child.pid, "SIGKILL");
+  } catch {}
   process.stdout.write(JSON.stringify({ out, err, ...end }) + "\\n", () => process.exit(0));
 };
 process.stdout.on("error", () => process.exit(0));
@@ -647,6 +650,8 @@ function liveRunner(pid) {
   try {
     process.kill(pid, 0);
     const command = process.platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      : process.platform === "win32" ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", windowsHide: true })
       : execFileSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
     return command.includes("agent-run.mjs");
   } catch { return false; }
@@ -850,7 +855,7 @@ async function invokeAgent(adapter, args, descriptor, context) {
         update({ pgid });
         if (adapter.startTimeout) startTimer = setTimeout(() => {
           silent = true;
-          try { process.kill(-pgid, "SIGKILL"); } catch { /* It ended on its own. */ }
+          try { killGroup(pgid); } catch { /* It ended on its own. */ }
         }, adapter.startTimeout);
       },
       onOutput: sessionObserver(adapter, session => { clearTimeout(startTimer); update({ session }); }),

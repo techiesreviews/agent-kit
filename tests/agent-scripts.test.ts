@@ -17,7 +17,7 @@ import { inferCli, reviewFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { isoWeek, releaseReviewBudget, reserveReviewBudget } from "../review-budget.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { durationMilliseconds } from "../sol-run.mjs";
+import { durationMilliseconds, killGroup } from "../sol-run.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { kitStateDir } from "../kit-lib.mjs";
 // The test environment (a temporary HOME, no lock settings from the shell): this file starts agent runs or kit doctor.
@@ -1531,6 +1531,16 @@ function descendantsGone(pidFile: string) {
     }
   }).every(Boolean);
 }
+
+test("killGroup ends the whole process tree with taskkill on Windows", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "kill-group-")), said = join(directory, "said");
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; rmSync(directory, { recursive: true, force: true }); });
+  writeFileSync(join(directory, "taskkill"), `#!/bin/sh\necho "$@" > '${said}'\n`, { mode: 0o755 });
+  process.env.PATH = `${directory}:${before}`;
+  killGroup(4321, "win32");
+  assert.equal(readFileSync(said, "utf8"), "/PID 4321 /T /F\n");
+});
 
 test("supervise with reap stops the group a finished command left behind, even one that holds the output pipes", () => {
   const scratch = mkdtempSync(join(tmpdir(), "ase-reap-"));
