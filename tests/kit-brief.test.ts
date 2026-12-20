@@ -310,6 +310,9 @@ test("brief: pins come from the rulebook (a superseded builder: sol builds on th
   };
   assert.equal(reviewer("opus"), "claude-sonnet-5-5");
   assert.equal(reviewer("claude ★"), "claude-sonnet-5-5");
+  assert.equal(reviewer("Claude"), "claude-sonnet-5-5");
+  assert.equal(reviewer("Sol"), "claude-sonnet-5-5");
+  assert.equal(reviewer("Claude-Opus-5-5"), "claude-sonnet-5-5");
   assert.equal(reviewer("claude-sonnet-5-5"), "claude-opus-5-5");
   assert.equal(reviewer("claude-opus-5-5", "--stage", "fix", "--model", "claude-sonnet-5-5"), "claude-sonnet-5-5");
   const own = f.run(["docs/tickets/07-panel.md", "--stage", "fix"], { ASE_REVIEW_MODEL: "grok-4.7" });

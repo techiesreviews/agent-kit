@@ -39,7 +39,7 @@ export function kitVersion(home) {
 /** The model a ticket's builder line names: none, claude or sol (superseded) means the rulebook's builder pin. */
 export function builderModel(builder, pin) {
   const name = builder?.trim().split(/[\s,]/)[0];
-  return !name || ["claude", "sol"].includes(name) ? pin : fullClaudeName(name);
+  return !name || ["claude", "sol"].includes(name.toLowerCase()) ? pin : fullClaudeName(name);
 }
 
 // The second look's models, first choice first: the code row of the kit's second-look table.

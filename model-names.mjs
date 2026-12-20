@@ -58,10 +58,11 @@ export const defaultReviewers = ["claude-opus-5-5", "claude-sonnet-5-5"];
 
 const shortNames = { opus: defaultReviewers[0], sonnet: defaultReviewers[1], haiku: "claude-haiku-5-5", fable: "claude-fable-5-2" };
 
-// A Claude model's full name: "opus" and "claude-opus-5-5[1m]" are both claude-opus-5-5. Other names stay as they are.
+// A Claude model's full name, in lower case: "Opus" and "claude-opus-5-5[1m]" are both claude-opus-5-5. Other names
+// stay as they are.
 export function fullClaudeName(model) {
-  const name = claudeModelName(model);
-  return shortNames[name.toLowerCase()] ?? name;
+  const name = claudeModelName(model), lower = name.toLowerCase();
+  return shortNames[lower] ?? (lower.startsWith("claude-") ? lower : name);
 }
 
 // The main reviewer for a change by `builders` (model names, oldest first): the default when it wrote none of it, else
