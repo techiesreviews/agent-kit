@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Usage: sol-run.mjs <duration> <command...>; wait for one job, kill its process group on expiry.
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { writeSync } from "node:fs";
 
 export function durationMilliseconds(duration) {
@@ -10,6 +10,14 @@ export function durationMilliseconds(duration) {
     throw new Error("agent timeout must be positive and at most 2147483 seconds");
   }
   return milliseconds;
+}
+
+// Kills what a command started with detached: true left running: its process group, or on Windows, which has none, the
+// process tree below it (taskkill /T). Once the command itself has ended, Windows no longer links the rest to it, so
+// only a tree whose top still runs is ended there. Throws as process.kill does when there is no such group.
+export function killGroup(pid, platform = process.platform) {
+  if (platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  else process.kill(-pid, "SIGKILL");
 }
 
 // reap: stop the command's whole process group once the command itself has exited (a moment later when its output is
@@ -26,7 +34,7 @@ export function supervise(duration, command, args, { cwd, input = 0, log, captur
     let result;
     function reapGroup() {
       if (!child.pid) return;
-      try { process.kill(-child.pid, "SIGKILL"); } catch (error) {
+      try { killGroup(child.pid); } catch (error) {
         if (error.code !== "ESRCH") console.error(`problem: cannot kill agent process group: ${error.message}`);
       }
     }

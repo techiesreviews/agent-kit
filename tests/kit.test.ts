@@ -933,6 +933,28 @@ test("the Node lookup never lets a project file pick the program a version manag
   assert.equal(nodeEnv(debianEnv).PATH, debianEnv.PATH, "the PATH folder that leads to nodejs is already first");
 });
 
+test("on Windows nodeEnv gives bash the Git Bash spelling of PATH and hands Node on as C:/", (t) => {
+  const directory = temp(t), seen = join(directory, "seen"), bin = join(directory, "bin");
+  mkdirSync(bin);
+  // Bash's answer on a Windows PC; the arguments after the script are kit-lib.sh, PATH, the search folder and the pin.
+  writeFileSync(join(bin, "bash"), `#!/bin/sh\nprintf '%s\\n' "$5" "$6" > '${seen}'\nprintf '%s\\n' '/c/Program Files/nodejs/node.exe' '/c/Program Files/nodejs'\n`, { mode: 0o755 });
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; });
+  process.env.PATH = `${bin}:${before}`;
+  const later = "C:\\Windows;D:\\tools\\;;C:\\Program Files\\nodejs";
+  const env = nodeEnv({ Path: later, USERPROFILE: "C:\\Users\\Lex" }, "win32");
+  assert.equal(readFileSync(seen, "utf8"), "/c/Windows:/d/tools/:/c/Program Files/nodejs\n/c/Users/Lex\n");
+  assert.equal(env.KIT_NODE, "C:/Program Files/nodejs/node.exe");
+  assert.equal(env.PATH, `C:/Program Files/nodejs;${later}`);
+  assert.equal("Path" in env, false, "one spelling of PATH is left");
+  for (const first of ["c:\\program files\\NodeJS\\;C:\\Windows", env.PATH!]) assert.equal(nodeEnv({ PATH: first }, "win32").PATH, first);
+  // With the real bash and lookup: folders split by ; are searched in order.
+  process.env.PATH = before;
+  const node = join(directory, "node24/node");
+  fakeNode(node, "v24.1.0");
+  assert.equal(nodeEnv({ PATH: `C:\\none;${dirname(node)};/usr/bin`, HOME: directory }, "win32").PATH, `${dirname(node)};C:\\none;${dirname(node)};/usr/bin`);
+});
+
 test("Node lookup clears inherited cache in nodeEnv, matches hard links in shell and JS, and skips broken PATH nodes", (t) => {
   const directory = temp(t);
   const env = fixtureEnv(directory);
