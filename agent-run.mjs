@@ -473,7 +473,7 @@ const finish = end => {
   if (child.pid) try {
     if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
     else process.kill(-child.pid, "SIGKILL");
-  } catch {}
+  } catch {} // safe to drop: the command has ended already, so nothing is left to stop
   process.stdout.write(JSON.stringify({ out, err, ...end }) + "\\n", () => process.exit(0));
 };
 process.stdout.on("error", () => process.exit(0));
