@@ -463,6 +463,7 @@ export function runOutcome({ cli, code, problems = [], record = {}, log = "" }) 
 // that line is written.
 const groupRun = `
 const { spawn, spawnSync } = require("node:child_process");
+${killGroup}
 const [limit, stdout, command, ...args] = process.argv.slice(1);
 const cap = 262144;
 let out = "", err = "", done = false;
@@ -470,10 +471,10 @@ const child = spawn(command, args, { detached: true, stdio: ["ignore", stdout ==
 const finish = end => {
   if (done) return;
   done = true;
-  if (child.pid) try {
-    if (process.platform === "win32") spawnSync("taskkill", ["/PID", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-    else process.kill(-child.pid, "SIGKILL");
-  } catch {} // safe to drop: the command has ended already, so nothing is left to stop
+  const ended = child.exitCode !== null || child.signalCode !== null;
+  if (child.pid) try { killGroup(child.pid, { ended }); } catch (error) {
+    if (!ended && error.code !== "ESRCH") err += "\\ncannot stop the command: " + error.message;
+  }
   process.stdout.write(JSON.stringify({ out, err, ...end }) + "\\n", () => process.exit(0));
 };
 process.stdout.on("error", () => process.exit(0));
@@ -645,12 +646,12 @@ function printReport(out) {
   if (existsSync(output)) print(process.stdout, readFileSync(output, "utf8"));
 }
 
-function liveRunner(pid) {
+export function liveRunner(pid, platform = process.platform) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    const command = process.platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
-      : process.platform === "win32" ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+    const command = platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      : platform === "win32" ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
         `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", windowsHide: true })
       : execFileSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
     return command.includes("agent-run.mjs");
@@ -850,12 +851,12 @@ async function invokeAgent(adapter, args, descriptor, context) {
       cwd: options.worktree, input: descriptor, log, capture: adapter.capture,
       // A review's CLI leaves nothing running: OpenCode 2's private server goes with the call (no hang to the 90-minute limit).
       reap: options.kind === "review",
-      onSpawn: pgid => {
+      onSpawn: (pgid, kill) => {
         spawned = Date.now();
         update({ pgid });
         if (adapter.startTimeout) startTimer = setTimeout(() => {
           silent = true;
-          try { killGroup(pgid); } catch { /* It ended on its own. */ }
+          kill();
         }, adapter.startTimeout);
       },
       onOutput: sessionObserver(adapter, session => { clearTimeout(startTimer); update({ session }); }),

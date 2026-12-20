@@ -11,7 +11,7 @@ import { talkStyleLine } from "../brief-lib.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { unitSummary } from "../unit-summary.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { agentInvocation, buildContract, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, modelRefusedProblem, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
+import { agentInvocation, buildContract, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, liveRunner, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, modelRefusedProblem, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { inferCli, reviewFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
@@ -1536,10 +1536,31 @@ test("killGroup ends the whole process tree with taskkill on Windows", (t) => {
   const directory = mkdtempSync(join(tmpdir(), "kill-group-")), said = join(directory, "said");
   const before = process.env.PATH;
   t.after(() => { process.env.PATH = before; rmSync(directory, { recursive: true, force: true }); });
-  writeFileSync(join(directory, "taskkill"), `#!/bin/sh\necho "$@" > '${said}'\n`, { mode: 0o755 });
+  const answer = (code: number) => writeFileSync(join(directory, "taskkill"), `#!/bin/sh\necho "$@" > '${said}'\nexit ${code}\n`, { mode: 0o755 });
+  answer(0);
   process.env.PATH = `${directory}:${before}`;
-  killGroup(4321, "win32");
+  killGroup(4321, { ended: true, platform: "win32" });
+  assert.equal(existsSync(said), false, "a command that has exited gets no taskkill: its pid may be another process by now");
+  killGroup(4321, { platform: "win32" });
   assert.equal(readFileSync(said, "utf8"), "/PID 4321 /T /F\n");
+  answer(128);
+  assert.throws(() => killGroup(4321, { platform: "win32" }), { code: "ESRCH" });
+  answer(1);
+  assert.throws(() => killGroup(4321, { platform: "win32" }), /taskkill exit 1/);
+});
+
+test("on Windows a run counts as alive only when PowerShell names agent-run.mjs in its command line", (t) => {
+  const directory = mkdtempSync(join(tmpdir(), "live-runner-"));
+  const before = process.env.PATH;
+  t.after(() => { process.env.PATH = before; rmSync(directory, { recursive: true, force: true }); });
+  process.env.PATH = `${directory}:${before}`;
+  const alive = (line: string) => {
+    writeFileSync(join(directory, "powershell.exe"), `#!/bin/sh\nprintf '%s\\n' '${line}'\n`, { mode: 0o755 });
+    return liveRunner(process.pid, "win32");
+  };
+  assert.equal(alive("node.exe C:\\kit\\agent-run.mjs review"), true);
+  assert.equal(alive("notepad.exe"), false);
+  assert.equal(alive(""), false, "Windows hides the command line of a process that is not ours");
 });
 
 test("supervise with reap stops the group a finished command left behind, even one that holds the output pipes", () => {
