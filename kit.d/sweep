@@ -9,6 +9,7 @@ import { parseFeedbackLine } from "../tickets.mjs";
 import { FLAKY_DAYS, flakyFiles } from "../browser-runs.mjs";
 import { composeBundle, cssCounts } from "./ux";
 import { learn, learnUsage } from "../learn.mjs";
+import { checkSince, localDate } from "../dates.mjs";
 
 const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
@@ -58,22 +59,13 @@ const codeExtension = /\.(ts|tsx|js|jsx|mjs|cjs|css|html|sh|py|rs|svelte|vue|swi
 const notCode = /(^|\/)(node_modules|vendor|dist)\/|\.min\.(js|css)$/;
 const emptyTree = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
-// A date must survive a round trip, so a day past its month's end is refused, not rolled over.
-function realDate(value) {
-  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
-  return Boolean(match) && new Date(Date.UTC(+match[1], match[2] - 1, +match[3])).toISOString().slice(0, 10) === value;
-}
-
 export function parseArgs(args) {
   let since;
   for (let i = 0; i < args.length; i++) {
     if (args[i] === "--since" && args[i + 1] !== undefined && since === undefined) since = args[++i];
     else throw new Error(`invalid argument: ${args[i]}`);
   }
-  since ??= "7d";
-  const days = /^[1-9]\d{0,2}d$/.test(since), date = realDate(since);
-  if (!days && !date) throw new Error(`invalid --since: ${since} (use Nd or YYYY-MM-DD)`);
-  return { since };
+  return { since: checkSince(since ?? "7d") };
 }
 
 /** The start of the window: N days before now, or local midnight of a date. */
@@ -82,10 +74,6 @@ export function windowStart(since, now = Date.now()) {
   return new Date(days ? now - Number(days[1]) * day : Date.parse(`${since}T00:00:00`));
 }
 
-const localDate = date => {
-  const pad = number => String(number).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
-};
 const signed = number => number > 0 ? `+${number}` : String(number);
 const git = (root, args, input) =>
   execFileSync("git", ["-C", root, ...args], { input, maxBuffer: 512 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] });
