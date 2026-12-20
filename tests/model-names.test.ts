@@ -78,6 +78,7 @@ test("model names: the reviewer is the model that did not build, and Co-Authored
   assert.equal(reviewerFor([opus], sonnet), sonnet);
   assert.equal(reviewerFor([sonnet], sonnet), opus);
   assert.equal(reviewerFor(["opus"]), sonnet);
+  assert.equal(reviewerFor(["Claude-Opus-5-5"]), sonnet);
   assert.equal(reviewerFor(["claude-opus-5-5[1m]"]), sonnet);
   const messages = "Fix it\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\nco-authored-by: Claude Sonnet 5 <x@y>\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nCo-Authored-By: Ann <ann@example.com>\nsaid Claude Haiku 5.5\n";
   assert.deepEqual(coAuthorModels(messages), [opus, "claude-sonnet-5"]);
