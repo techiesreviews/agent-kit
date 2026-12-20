@@ -245,8 +245,9 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   ends with `RESULT: fail pushed <branch> <sha>; PR not opened (…): open it at <compare link>, or set GH_TOKEN and run
   kit pr again`; a release or sync stops before it pushes, since it needs GitHub to land. `kit review --pr` keeps its
   review and says `review: not posted on PR #<n>: …`. On Windows `kit wait pid` asks Windows whether the process is
-  still there (the pid Git Bash shows works while that process runs, and so does the Windows pid), and `kit wait output` ends on the quiet
-  period alone, since nothing lists which process holds the file; neither needs `sleep`. Linux works as before.
+  still there. It takes the pid Git Bash shows, while that process runs, or the Windows pid; a number that is both
+  counts as the Git Bash one. `kit wait output` ends on the quiet period alone, since nothing lists which process
+  holds the file; neither needs `sleep`. Linux works as before.
 - Two hooks back this up. `brief-guard` (Claude `PreToolUse` on `mcp__t3-code__delegate_task` and `Agent|Task`)
   refuses a brief without the marker. A research task (`role: "research"`) and the read-only agent types (Explore,
   Plan, web-fetch, claude-code-guide) pass as they are; review-only and question tasks start with

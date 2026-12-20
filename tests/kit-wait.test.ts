@@ -484,6 +484,10 @@ test("kit wait pid takes a Git Bash pid on Windows, and leaves every other numbe
   result(await front("41"), 0, /ok pid 2147483647 not running/);
   result(await front("2147483646"), 0, /ok pid 2147483646 not running/);
   assert.match((await front("42")).stdout, /pid 42\b/);
+  mkdirSync(join(proc, "43/winpid"), { recursive: true });
+  const unreadable = await front("43");
+  assert.match(unreadable.stdout, /^RESULT: .*pid 43\b/m);
+  assert.doesNotMatch(unreadable.stderr, /unbound variable/);
 });
 
 test("output on Windows finishes on the quiet period without /proc", async (t) => {

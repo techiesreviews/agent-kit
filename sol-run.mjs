@@ -13,11 +13,16 @@ export function durationMilliseconds(duration) {
 }
 
 // Kills what a command started with detached: true left running: its process group, or on Windows, which has none, the
-// process tree below it (taskkill /T). Once the command itself has ended, Windows no longer links the rest to it, so
-// only a tree whose top still runs is ended there. Throws as process.kill does when there is no such group.
-export function killGroup(pid, platform = process.platform) {
-  if (platform === "win32") spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
-  else process.kill(-pid, "SIGKILL");
+// process tree below it (taskkill /T). ended: the command itself has exited. Windows then no longer links the rest to it
+// and soon gives its pid to a new process, so nothing is killed there. Throws when it cannot kill, with the code ESRCH
+// when there is nothing to kill. agent-run.mjs's helper runs this function's text, so it uses only spawnSync.
+export function killGroup(pid, { ended = false, platform = process.platform } = {}) {
+  if (platform !== "win32") { process.kill(-pid, "SIGKILL"); return; }
+  if (ended) return;
+  const { status, error } = spawnSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+  if (error) throw error;
+  // 128 is taskkill's "not found".
+  if (status !== 0) throw Object.assign(new Error(`taskkill exit ${status}`), status === 128 ? { code: "ESRCH" } : {});
 }
 
 // reap: stop the command's whole process group once the command itself has exited (a moment later when its output is
@@ -34,7 +39,7 @@ export function supervise(duration, command, args, { cwd, input = 0, log, captur
     let result;
     function reapGroup() {
       if (!child.pid) return;
-      try { killGroup(child.pid); } catch (error) {
+      try { killGroup(child.pid, { ended: child.exitCode !== null || child.signalCode !== null }); } catch (error) {
         if (error.code !== "ESRCH") console.error(`problem: cannot kill agent process group: ${error.message}`);
       }
     }
@@ -84,13 +89,14 @@ export function supervise(duration, command, args, { cwd, input = 0, log, captur
     let reaper;
     if (reap) child.once("exit", () => { reaper = setTimeout(reapGroup, 500); });
     child.once("spawn", () => {
-      try { onSpawn?.(child.pid); } catch (error) { fail(error); }
+      try { onSpawn?.(child.pid, reapGroup); } catch (error) { fail(error); }
     });
     child.once("close", (code, signal) => {
       clearTimeout(timer);
       clearTimeout(reaper);
       // The group's id could in theory have been handed to a new group after the command left nothing behind; PIDs
-      // are given out in order, so that needs the counter to wrap within this moment. Judged and accepted.
+      // are given out in order, so that needs the counter to wrap within this moment. Judged and accepted. Windows
+      // reuses PIDs sooner; killGroup kills nothing there by now.
       if (reap) reapGroup();
       process.removeListener("SIGINT", interrupt);
       process.removeListener("SIGTERM", terminate);
