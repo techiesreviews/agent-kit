@@ -637,7 +637,11 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   the branch the push guard reads). A project's own live deploy command runs it first
   (`scripts/agents/kit release-check && <deploy>`); `kit pr --release` runs `kit release-check --land` before it
   opens the release PR, so the release is cut from exactly what landed (then `origin/<release>` is merged into it, never replayed; see "Releases" below for how it lands).
-  It pushes nothing; ignored files (a built `dist/`) do not count. Only a `*-lead` owner may pass it with
+  It pushes nothing; ignored files (a built `dist/`) do not count.
+  Without `--land`, and with a GitHub origin, it also fails when the newest landing on `<release>` that is more than docs had no
+  review (TOOLS-647): it came in without a PR, or its PR lacks the review `kit pr` writes into it. It asks GitHub, and fails when
+  GitHub does not answer. It looks at that one landing only: an unreviewed one below a reviewed one passes.
+  Only a `*-lead` owner may pass it with
   `--waive "<reason>"`, which its `RESULT:` line names with what was let through; `kit pr --release --waive` hands
   its reason on, so one waiver covers both the review findings and the check.
   The findings that stop a landing (above P3; after the fix rounds only P0 and P1) are waived only by id or by count: `kit pr --waive "R1-2, SL-1: <reason>"` or `--waive "2 findings: <reason>"`;

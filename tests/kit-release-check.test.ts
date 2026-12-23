@@ -400,3 +400,78 @@ test("releaseCheck returns the check's outcome as fields: a pass, a failure with
   // A git that cannot run throws, as the command's own RESULT fail line says.
   assert.throws(() => releaseCheck({ root: f.root, env: f.env, git: join(f.dir, "no-git") }), /^Error: git status failed: /);
 });
+
+// A project whose origin is on GitHub: git reads the bare folder instead, and a stand-in gh gives `answer` (or fails) and
+// writes down what it was asked.
+function onGitHub(t: TestContext, branches?: Record<string, string>) {
+  const f = fixture(t, branches), bin = join(f.dir, "bin"), log = join(f.dir, "gh.log"), answer = join(f.dir, "answer.json");
+  f.git("remote", "set-url", "origin", "https://github.com/acme/site.git");
+  f.git("config", `url.${f.origin}.insteadOf`, "https://github.com/acme/site.git");
+  writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({ project: "site", branches: branches ?? { land: "dev", release: "main" }, paths: { docs: ["^docs/"] } }));
+  mkdirSync(bin);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$GH_REPO $*" >> "${log}"\n[ -f "${answer}" ] || { echo "HTTP 502" >&2; exit 1; }\ncat "${answer}"\n`);
+  chmodSync(join(bin, "gh"), 0o755);
+  const push = (path: string) => {
+    mkdirSync(join(f.root, path, ".."), { recursive: true }); writeFileSync(join(f.root, path), `${path}\n`);
+    f.git("add", "."); f.git("commit", "-q", "-m", path); f.git("push", "-q", "origin", "HEAD:main");
+    return f.git("rev-parse", "HEAD");
+  };
+  const say = (pulls: unknown) => writeFileSync(answer, JSON.stringify(pulls));
+  const asked = () => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } };
+  return { ...f, push, say, asked, check: (args: string[] = [], more: NodeJS.ProcessEnv = {}) => f.run(args, { PATH: `${bin}:${process.env.PATH}`, ...more }) };
+}
+const pull = (body: string | null, more = {}) => ({ number: 7, merged_at: "2026-12-23T10:00:00Z", base: { ref: "main" }, body, ...more });
+const reviewed = pull("Words\n\n<!-- review-loop -->\nReviewed\n<!-- /review-loop -->\n");
+
+test("a landing whose PR holds its review goes live, after one question to GitHub", t => {
+  const f = onGitHub(t), sha = f.push("app.js");
+  f.say([reviewed]);
+  const result = f.check();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(lastLine(result.stdout), /^RESULT: ok release-check [a-f0-9]{7} is origin\/main, nothing unsaved$/);
+  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${sha}/pulls`]);
+});
+
+test("a landing without a review is refused, and a lead's waiver names it", t => {
+  const f = onGitHub(t); f.push("app.js");
+  const cases: [unknown[], RegExp][] = [
+    [[pull("Only words")], /PR #7 put [a-f0-9]{7} on main without a review: land what is missing on dev with kit pr, then kit pr --release/],
+    [[pull(null)], /PR #7 put /],
+    [[], /[a-f0-9]{7} is on main without a PR, so without a review: /],
+    // A PR that never merged, or one into another branch, is not what put it on main.
+    [[{ ...reviewed, merged_at: null }, { ...reviewed, base: { ref: "dev" } }], /without a PR/],
+  ];
+  for (const [pulls, words] of cases) {
+    f.say(pulls);
+    const result = f.check();
+    assert.equal(result.status, 1, result.stdout); assert.match(lastLine(result.stdout), words);
+  }
+  const waived = f.check(["--waive", "hotfix tonight"], { ASE_OWNER: "ke-lead" });
+  assert.equal(waived.status, 0, waived.stdout);
+  assert.match(lastLine(waived.stdout), /^RESULT: ok release-check waived by ke-lead \(hotfix tonight\): .*without a PR/);
+});
+
+test("where one branch is live, the advice names kit pr alone", t => {
+  const f = onGitHub(t, { land: "main", release: "main" }); f.push("app.js"); f.say([]);
+  assert.match(lastLine(f.check().stdout), /without a review: land a fix or a revert with kit pr, which reviews it$/);
+});
+
+test("docs-only landings are passed over, down to the newest one that is more", t => {
+  const f = onGitHub(t), code = f.push("app.js"); f.push("docs/one.md"); f.push("docs/two.md");
+  f.say([]);
+  assert.equal(f.check().status, 1);
+  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${code}/pulls`]);
+});
+
+test("GitHub not answering is refused with try again; --land and an origin elsewhere never ask", t => {
+  const f = onGitHub(t); f.push("app.js");
+  const failed = f.check();
+  assert.equal(failed.status, 1);
+  assert.match(lastLine(failed.stdout), /could not ask GitHub whether [a-f0-9]{7} was reviewed \(HTTP 502\): try again once GitHub answers$/);
+  const before = f.asked().length;
+  f.git("push", "-q", "origin", "HEAD:dev");
+  assert.equal(f.check(["--land"]).status, 0);
+  f.git("remote", "set-url", "origin", f.origin);
+  assert.equal(f.check().status, 0);
+  assert.equal(f.asked().length, before);
+});
