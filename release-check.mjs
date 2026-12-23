@@ -1,12 +1,13 @@
 // The release check (kit release-check, and kit pr --release in its own process): nothing unsaved, and HEAD exactly
-// origin/<release> (or origin/<land> with `land`) after a fetch. It returns its outcome; kit.d/release-check prints it.
+// origin/<release> (or origin/<land> with `land`) after a fetch, and that what goes live had its review. It returns its outcome; kit.d/release-check prints it.
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { classify, parseChanges } from "./pr-tier.mjs";
 
-const { kitBranch, kitHideUserInfo, kitOwner, kitSettings, kitSettingsFile } = await import(
+const { kitBranch, kitGhCommand, kitGhEnv, kitGhRepo, kitHideUserInfo, kitOwner, kitSettings, kitSettingsFile } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
 );
 
@@ -97,7 +98,50 @@ function problems(root, { land, env: given, git: [program, ...before] }) {
   if (ahead && behind) found.push({ what: `HEAD ${short} and origin/${branch} have split (${plural(ahead, "commit")} ahead, ${behind} behind)`, advice: land ? update : unlanded });
   else if (ahead) found.push({ what: `HEAD ${short} is ${plural(ahead, "commit")} ahead of origin/${branch}`, advice: unlanded });
   else if (behind) found.push({ what: `HEAD ${short} is ${plural(behind, "commit")} behind origin/${branch}`, advice: update });
+  // kit pr --release (--land) reviews the release itself; a live deploy is where a landing made around it shows.
+  if (!land && !ahead && !behind) {
+    const missing = unreviewed(root, { release, landing, settings, env: given, git });
+    if (missing) found.push(missing);
+  }
   return { found, passed: `${short} is origin/${branch}, nothing unsaved`, warnings: one ? [] : outside(root, { landing, release, branch, env, git, run }) };
+}
+
+/**
+ * What says the newest landing on <release> had no review, as { what, advice }, or undefined when it had one. kit pr writes its
+ * review into the PR's text, so a landing without a PR, or whose PR has no such block, went around kit pr. Docs-only landings get
+ * no review and are passed over, down to the newest one that changed anything else. An older landing is not looked at: its own
+ * deploy was the time to stop it. An origin that is not on GitHub has no PRs to ask about.
+ */
+function unreviewed(root, { release, landing, settings, env, git }) {
+  const repo = kitGhRepo(root, env);
+  if (!repo) return undefined;
+  const listed = git("rev-list", "--first-parent", "HEAD");
+  if (listed.status !== 0) throw new Error(`git rev-list failed: ${listed.stderr.trim()}`);
+  // A commit whose parent is not here (a shallow clone, the first commit) cannot be read, so GitHub is asked about it.
+  const commit = listed.stdout.split(/\r?\n/).filter(Boolean).find(sha => {
+    const diff = git("-c", "core.quotepath=false", "diff", "--name-status", "--no-renames", `${sha}^1`, sha);
+    return diff.status !== 0 || (diff.stdout.trim() && classify(parseChanges(diff.stdout), { settings }).tier !== "docs");
+  });
+  if (!commit) return undefined;
+  const short = git("rev-parse", "--short", commit).stdout.trim();
+  const ghEnv = kitGhEnv(env, root), program = kitGhCommand(ghEnv);
+  const seconds = Number(env.KIT_RELEASE_CHECK_TIMEOUT) > 0 ? Number(env.KIT_RELEASE_CHECK_TIMEOUT) : 120;
+  const asked = spawnSync(program.command, [...program.args, "api", `repos/${repo.split("/").slice(-2).join("/")}/commits/${commit}/pulls`],
+    { cwd: root, env: ghEnv, encoding: "utf8", timeout: seconds * 1000 });
+  let pulls;
+  try { pulls = asked.status === 0 ? JSON.parse(asked.stdout) : undefined; } catch { /* Not an answer. */ }
+  if (!Array.isArray(pulls)) {
+    const reason = kitHideUserInfo(asked.error?.code === "ETIMEDOUT" ? `no answer within ${seconds} seconds`
+      : asked.error?.message || asked.stderr.trim().split(/\r?\n/).at(-1) || "its answer could not be read");
+    return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: "try again once GitHub answers" };
+  }
+  const landed = pulls.filter(pull => pull.merged_at && pull.base?.ref === release);
+  if (landed.some(pull => pull.body?.includes("<!-- review-loop -->"))) return undefined;
+  const advice = landing === release ? "land a fix or a revert with kit pr, which reviews it"
+    : `land what is missing on ${landing} with kit pr, then kit pr --release, which reviews the release`;
+  return landed.length
+    ? { what: `PR #${landed[0].number} put ${short} on ${release} without a review`, advice }
+    : { what: `${short} is on ${release} without a PR, so without a review`, advice };
 }
 
 /**
