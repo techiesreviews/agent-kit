@@ -295,7 +295,7 @@ test("a writer that waited while the record moved to its card goes on with that 
   mkdirSync(`${old}.lock`); writeFileSync(join(`${old}.lock`, "owner"), `${process.pid} ${Date.now()}\n`);
   const child = spawn(process.execPath, ["--input-type=module", "-e", `const { kitScore } = await import(${JSON.stringify(pathToFileURL(resolve("kit-lib.mjs")).href)});
 process.stdout.write("ready"); kitScore({ branch: "fix/names", root: ${JSON.stringify(f.root)} }, record => { record.rounds += 1; });`],
-    { env: { ...process.env, KIT_MAIN_ROOT: f.main }, stdio: ["ignore", "pipe", "inherit"] });
+    { env: { ...kitEnv(), KIT_MAIN_ROOT: f.main }, stdio: ["ignore", "pipe", "inherit"] });
   await once(child.stdout, "data");
   await new Promise(done => setTimeout(done, 300));
   renameSync(old, moved); rmSync(`${old}.lock`, { recursive: true });
