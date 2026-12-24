@@ -118,7 +118,7 @@ const noSkills = resolve(import.meta.dirname, "../fixtures/no-skill-home");
 // KIT_TALK_STYLE=plain keeps briefs in plain English, and KIT_BG_SCOPE=off keeps kit bg jobs out of the user's
 // systemd; the tests of those two unset them.
 export function kitEnv(): NodeJS.ProcessEnv {
-  const { KIT_HOME: _home, KIT_HOME_DEFAULT: _default, KIT_NODE_PIN: _nodePin, KIT_NODE_FOUND_FOR: _nodeFoundFor, GH_REPO: _repo, GH_HOST: _host, KIT_API_KEY_FILE: _key, KIT_API_CONFIG_DIR: _config, ASE_KEY_GUARD: _guard, KIT_KEY_PATHS: _paths, ...env } = process.env;
+  const { KIT_LIB: _lib, KIT_LIB_MJS: _libMjs, KIT_HOME: _home, KIT_HOME_DEFAULT: _default, KIT_NODE_PIN: _nodePin, KIT_NODE_FOUND_FOR: _nodeFoundFor, GH_REPO: _repo, GH_HOST: _host, KIT_API_KEY_FILE: _key, KIT_API_CONFIG_DIR: _config, ASE_KEY_GUARD: _guard, KIT_KEY_PATHS: _paths, ...env } = process.env;
   return { ...env, KIT_SKILL_DIRS: "", GH_CONFIG_DIR: ghConfig, XDG_STATE_HOME: testState(), KIT_TALK_STYLE: "plain", KIT_BG_SCOPE: "off", KIT_SKILL_HOME: noSkills };
 }
 
