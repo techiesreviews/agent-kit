@@ -186,6 +186,14 @@ test("a missing, broken or incomplete settings file fails doctor with what to ad
   assert.match(output.stdout, /^✓ node_modules: skipped \(no sharedNodeModules in scripts\/agents\/kit\.json\)$/m);
 });
 
+test("a change to the kit's settings is never docs, whatever the settings say", () => {
+  const settings = { project: "wide", paths: { docs: [".*"] } };
+  assert.equal(classify([{ status: "M", path: "README.md" }], { settings }).tier, "docs");
+  const made = classify([{ status: "M", path: "README.md" }, { status: "M", path: "scripts/agents/kit.json" }], { settings });
+  assert.equal(made.tier, "full");
+  assert.equal(made.reason, "2 files, scripts/agents/kit.json is code");
+});
+
 test("a missing optional key turns its feature off with a plain line", t => {
   const f = repo(t, { project: "kit-land", branches: { land: "main" } });
   const unit = f.run(["unit", "tests/a.test.ts"]);

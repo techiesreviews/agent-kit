@@ -8,6 +8,8 @@ import test, { type TestContext } from "node:test";
 import { kitEnv } from "./support/kit-env.ts";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
 import { releaseCheck } from "../release-check.mjs";
+// @ts-expect-error The kit's helpers are plain JavaScript without declarations.
+import { reviewGate } from "../review-gate.mjs";
 
 const check = resolve("kit.d/release-check");
 const kit = resolve("kit");
@@ -463,7 +465,9 @@ test("a review that never finished, or that saw another commit, does not count",
   const block = (text: string) => pull(`Words\n\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`, { headRefOid: head });
   const cases: [string, RegExp | null][] = [
     ["Verdict: pending (the new head is not reviewed yet)", /PR #7 put [a-f0-9]{7} on main before its review passed: /],
-    ["Verdict: not approved (2 open findings at the new head)", /before its review passed: /],
+    ["Verdict: pending (the new head abc1234 is being reviewed)", /before its review passed: /],
+    ["Verdict: not approved (open findings at the new head abc1234; see the review comments)", /before its review passed: /],
+    ["Review: Claude's review skipped (docs tier).", /PR #7 put [a-f0-9]{7} on main with only a docs check: /],
     [`Reviewed with review-loop: 1 round.\n\nReviewed head: ${other}`, /PR #7 put [a-f0-9]{7} on main with commits its review never saw: /],
     // GitHub's web editor saves a PR's text with Windows line endings.
     [`Reviewed with review-loop: 1 round.\r\n\r\nReviewed head: ${other}\r`, /with commits its review never saw: /],
@@ -561,20 +565,62 @@ test("a commit cannot call code docs: the settings before it count, and changing
   assert.equal(f.asked().at(-1), repaired);
 });
 
-test("a shallow clone that ends at docs is refused until its history is there", t => {
-  const f = onGitHub(t), code = f.push("app.js"); f.push("docs/one.md"); f.say([]);
+// A clone of origin with only its newest commit, as a CI checkout has it.
+function shallow(f: ReturnType<typeof onGitHub>) {
   const clone = join(f.dir, "shallow");
   f.git("clone", "-q", "--depth=1", `file://${f.origin}`, clone);
-  const at = (...args: string[]) => f.git("-C", clone, ...args);
-  at("remote", "set-url", "origin", "https://github.com/acme/site.git");
-  at("config", `url.file://${f.origin}.insteadOf`, "https://github.com/acme/site.git");
+  f.git("-C", clone, "remote", "set-url", "origin", "https://github.com/acme/site.git");
+  f.git("-C", clone, "config", `url.file://${f.origin}.insteadOf`, "https://github.com/acme/site.git");
+  return clone;
+}
+
+test("a shallow clone fetches the history it lacks, down to the landing that is more than docs", t => {
+  const f = onGitHub(t), code = f.push("app.js");
+  for (const name of ["one", "two", "three", "four", "five"]) f.push(`docs/${name}.md`);
+  f.say([]);
+  assert.match(lastLine(f.check([], { KIT_ROOT: shallow(f) }).stdout), /is on main without a PR/);
+  assert.deepEqual(f.asked(), [code]);
+});
+
+test("a shallow clone whose origin does not send the history is refused, and GitHub is not asked", t => {
+  const f = onGitHub(t); f.push("app.js"); f.push("docs/one.md"); f.push("docs/two.md"); f.say([reviewed]);
+  const clone = shallow(f), real = spawnSync("sh", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
+  writeFileSync(join(f.dir, "bin/git"), `#!/bin/sh\ncase "$*" in *--deepen*) echo "no route" >&2; exit 128;; esac\nexec "${real}" "$@"\n`);
+  chmodSync(join(f.dir, "bin/git"), 0o755);
   const refused = f.check([], { KIT_ROOT: clone });
   assert.equal(refused.status, 1);
-  assert.match(lastLine(refused.stdout), /this clone stops at [a-f0-9]{7}, before the newest landing that is more than docs: fetch the full history \(git fetch --unshallow origin\)/);
+  assert.match(lastLine(refused.stdout), /this clone does not hold the commit before [a-f0-9]{7}, and origin did not send it: fetch the full history \(git fetch --unshallow origin\)/);
   assert.deepEqual(f.asked(), []);
-  at("fetch", "-q", "--unshallow", "origin");
-  assert.match(lastLine(f.check([], { KIT_ROOT: clone }).stdout), /is on main without a PR/);
-  assert.deepEqual(f.asked(), [code]);
+});
+
+test("the block kit pr writes is the one the check reads: a review passes, a docs-only check does not", t => {
+  const f = onGitHub(t), head = "a".repeat(40); f.push("app.js");
+  const gate = () => { const made = reviewGate({ waives: [], risky: false, seen: new Set(), reviewedHeads: 0 }); made.newHead(); return made; };
+  const clean = gate();
+  clean.weigh({ second: false, findings: [], chain: [{ head: "head1", model: "claude-opus-5-5", marks: new Map(), declined: [], findings: [] }], rounds: () => 0 });
+  f.say([pull(`Words\n\n${clean.verdict({ review: true, tier: "full", base: "dev", head }).block}\n`, { headRefOid: head })]);
+  const passed = f.check();
+  assert.equal(passed.status, 0, passed.stdout);
+  const docs = gate();
+  docs.secondLookModel("gpt-6.1-sol");
+  docs.weigh({ second: true, findings: [], chain: [], rounds: () => 0 });
+  f.say([pull(`Words\n\n${docs.verdict({ review: false, tier: "docs", base: "dev" }).block}\n`, { headRefOid: head })]);
+  const refused = f.check();
+  assert.equal(refused.status, 1);
+  assert.match(lastLine(refused.stdout), /with only a docs check: /);
+});
+
+test("on GitHub Enterprise the question goes to origin's own host", t => {
+  // tests/fixtures/gh-config lists ghe.example as a host gh knows.
+  const f = onGitHub(t), log = join(f.dir, "args.log"); f.push("app.js"); f.say([reviewed]);
+  f.git("remote", "set-url", "origin", "https://ghe.example/acme/site.git");
+  f.git("config", `url.${f.origin}.insteadOf`, "https://ghe.example/acme/site.git");
+  writeFileSync(join(f.dir, "bin/gh"), `#!/bin/sh\necho "$GH_HOST $*" >> "${log}"\ncat "${join(f.dir, "answer.json")}"\n`);
+  const result = f.check();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const said = readFileSync(log, "utf8");
+  assert.match(said, /^ghe\.example api graphql /);
+  assert.match(said, / owner=acme /); assert.match(said, / name=site /);
 });
 
 test("without the gh program, the check's limit holds for the kit's own call too", async t => {

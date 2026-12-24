@@ -5,7 +5,7 @@
 // It also names the second look's review kind and its model from second-look.json beside it.
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { kitSettings } from "./kit-lib.mjs";
+import { kitSettings, kitSettingsFile } from "./kit-lib.mjs";
 import { lookFamily } from "./model-names.mjs";
 
 const order = ["docs", "css", "tests", "full"];
@@ -77,7 +77,8 @@ export function classify(changes, { full = false, settings } = {}) {
   const { kit } = rules(settings);
   const cleanGuard = changes.some(({ path }) => matches(kit, path)) ? { cleanGuard: true } : {};
   if (!changes.length) return { tier: "full", reason: full ? `${count}, --full` : "no changed files", docs: false };
-  const tiers = changes.map(change => pathTier(change, settings));
+  // The settings say what counts as docs, so a change to them always gets the full review.
+  const tiers = changes.map(change => change.path === kitSettingsFile ? "full" : pathTier(change, settings));
   // --full keeps whether docs changed, so a ticket the PR closes still gets the ticket check.
   if (full) return { tier: "full", reason: `${count}, --full`, docs: tiers.includes("docs"), ...cleanGuard };
   const tier = order[Math.max(...tiers.map(name => order.indexOf(name)))];
