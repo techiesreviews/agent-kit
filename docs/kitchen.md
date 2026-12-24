@@ -59,7 +59,7 @@ says where its job went.
   he must act on them. What a message to him holds and how it reads: [Messages to
   Lex](#messages-to-lex), which wins over every other line of this rulebook for what a message to him
   holds and how it reads.
-- **Plain English** (Lex, 2026-10-30): every ticket, doc, code comment, commit message, PR text,
+- **Plain English** (Lex, 2026-12-24): every ticket, doc, code comment, commit message, PR text,
   and review finding is in plain English, since Lex reads them; a message to Lex follows [Messages to
   Lex](#messages-to-lex) (short, full sentences). Talk between agents
   (a brief, a child's report to its lead) is plain English too; `KIT_TALK_STYLE=en` sets
