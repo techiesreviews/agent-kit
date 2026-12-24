@@ -234,7 +234,7 @@ async function reviewOnce(flags, look, io) {
       if (cleanup) problem(`removing ${temporary} failed: ${cleanup}`);
       if (record) {
         say(countsLine(record));
-        kitScore({ ticket, about }, score => scoreReview(score, evidence));
+        kitScore({ ticket, card: flags.card, about }, score => scoreReview(score, evidence));
       }
       if (look && status === 0 && !outOfCredit) mark(true);
     } catch (error) {

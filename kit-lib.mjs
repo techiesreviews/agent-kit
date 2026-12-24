@@ -949,24 +949,30 @@ function takeLock(lock) {
   }
 }
 
-/** The one Orbit card a text names, as KEY-<n> in capitals; "" when it names none, or several (which one it means is a guess). */
-export function cardNamed(text) {
-  const keys = new Set([...String(text ?? "").matchAll(/(?<![a-z0-9])(tools|idea|vid|websi)-([1-9]\d*)(?![a-z0-9])/gi)].map(([, board, number]) => `${board.toUpperCase()}-${number}`));
+/**
+ * The one Orbit card a text names, as KEY-<n> in capitals; "" when it names none, or several (which one it means is a guess).
+ * Read are Lex's four boards and the project's own (orbit.project), never any word with a number: x-01 and vr-2026 are no cards.
+ */
+export function cardNamed(text, own) {
+  const boards = ["tools", "idea", "vid", "websi", ...(own ? [own] : [])].join("|");
+  const keys = new Set([...String(text ?? "").matchAll(new RegExp(`(?<![a-z0-9])(${boards})-([1-9]\\d*)(?![a-z0-9])`, "gi"))].map(([, board, number]) => `${board.toUpperCase()}-${number}`));
   return keys.size === 1 ? [...keys][0] : "";
 }
 
 /**
- * The scoreboard folder of a piece that is in no map: the card its name or else its PR text names, then the card an earlier
- * record of it is under, else _untracked. A record saved before its card was known moves to that card's folder.
+ * The scoreboard folder of a piece that is in no map: its card (`card`, else the one its name or PR text names), then the
+ * card an earlier record of it is under, else _untracked. A record saved before its card was known moves to that card's
+ * folder. A piece without a name of its own ("unknown", a detached HEAD) neither moves nor finds an earlier record.
  */
-function cardFolder(board, name, about) {
+function cardFolder(board, name, { card, about, own }) {
   const file = `${name}.json`;
-  let key = cardNamed(name.replace(/%[0-9A-F]{2}/g, " "));
-  for (const text of [about].flat()) key ||= cardNamed(text);
+  let key = card ? card.toUpperCase() : cardNamed(name.replace(/%[0-9A-F]{2}/g, " "), own);
+  for (const text of [about].flat()) key ||= cardNamed(text, own);
+  if (name === "unknown") return key || "_untracked";
   if (!key) {
     let folders = [];
     try { folders = readdirSync(board); } catch { /* No record yet. */ }
-    return folders.find(folder => cardNamed(folder) === folder && existsSync(join(board, folder, file))) || "_untracked";
+    return folders.find(folder => /^[A-Z][A-Z0-9_]*-\d+$/.test(folder) && existsSync(join(board, folder, file))) || "_untracked";
   }
   const old = join(board, "_untracked", file), path = join(board, key, file);
   if (existsSync(old) && !existsSync(path)) {
@@ -981,21 +987,32 @@ function cardFolder(board, name, about) {
 
 /**
  * Update one piece's scoreboard record in the main root .scratch/scoreboard/<map>/<ticket-slug>.json
- * (in no map: <card KEY>/<branch or ticket>.json, with the card read from that name or from `about`, the PR's title and body;
- * no card: _untracked/) with change(record), written atomically. Never throws: a
+ * (in no map: <card KEY>/<branch or ticket>.json, where the card is `card`, or is read from that name or from `about`, the
+ * PR's title and body; no card: _untracked/) with change(record), written atomically. Never throws: a
  * failure prints one `problem: scoreboard …` line per command, so recording cannot fail the command it rides on.
  */
-export function kitScore({ ticket, branch, about, root = kitRoot() }, change) {
+export function kitScore({ ticket, branch, card, about, root = kitRoot() }, change) {
   try {
     const file = ticket && resolve(root, ticket);
     const name = file ? basename(file, ".md") : encodeURIComponent(branch || git(["-C", root, "branch", "--show-current"]) || "unknown");
     let maps = null;
     try { maps = kitMaps(kitSettings(root)); } catch { /* No maps: the record is _untracked. */ }
     const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(file && relative(root, file), maps);
-    const path = join(board, map === "_untracked" ? cardFolder(board, name, about) : map, `${name}.json`);
-    mkdirSync(dirname(path), { recursive: true });
-    // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename.
-    const release = takeLock(`${path}.lock`);
+    let own;
+    try { own = kitSettings(root).orbit?.project; } catch { /* No settings: Lex's four boards only. */ }
+    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, about, own }) : map, `${name}.json`);
+    // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename. While this one waited,
+    // that writer may have moved the record to its card, so the place is looked up again under the lock.
+    let path = place(), release;
+    for (;;) {
+      mkdirSync(dirname(path), { recursive: true });
+      release = takeLock(`${path}.lock`);
+      let now;
+      try { now = place(); } catch (error) { release(); throw error; }
+      if (now === path) break;
+      release();
+      path = now;
+    }
     try {
       let saved = {};
       try { saved = JSON.parse(readFileSync(path, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -279,6 +280,40 @@ test("cardNamed reads the one card a text names, and nothing that only looks lik
   for (const [text, key] of [["release/tools-580-labels-panels", "TOOLS-580"], ["build/VID-7", "VID-7"], ["File it (TOOLS-646), then TOOLS-646 again", "TOOLS-646"], ["t3/lookup_idea-44", "IDEA-44"],
     ["build/x-01", ""], ["release/vr-2026-11-26", ""], ["release/kit-2026-12-24", ""], ["mytools-12", ""], ["tools-12b", ""], ["tools-0", ""], ["TOOLS-1 and IDEA-2", ""], ["", ""], [undefined, ""]] as const)
     assert.equal(cardNamed(text), key, String(text));
+});
+
+test("cardNamed also reads the project's own board, and no other", () => {
+  assert.equal(cardNamed("build/kit-12-names", "KIT"), "KIT-12");
+  assert.equal(cardNamed("build/kit-12-names"), "");
+  assert.equal(cardNamed("KIT-12 after TOOLS-3", "KIT"), "");
+});
+
+test("a writer that waited while the record moved to its card goes on with that record", async t => {
+  const f = fixture(t), board = join(f.main, ".scratch/scoreboard"), old = join(board, "_untracked/fix%2Fnames.json"), moved = join(board, "TOOLS-7/fix%2Fnames.json");
+  mkdirSync(join(board, "_untracked"), { recursive: true }); mkdirSync(join(board, "TOOLS-7"));
+  writeFileSync(old, JSON.stringify({ rounds: 1 }));
+  mkdirSync(`${old}.lock`); writeFileSync(join(`${old}.lock`, "owner"), `${process.pid} ${Date.now()}\n`);
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `const { kitScore } = await import(${JSON.stringify(pathToFileURL(resolve("kit-lib.mjs")).href)});
+process.stdout.write("ready"); kitScore({ branch: "fix/names", root: ${JSON.stringify(f.root)} }, record => { record.rounds += 1; });`],
+    { env: { ...process.env, KIT_MAIN_ROOT: f.main }, stdio: ["ignore", "pipe", "inherit"] });
+  await once(child.stdout, "data");
+  await new Promise(done => setTimeout(done, 300));
+  renameSync(old, moved); rmSync(`${old}.lock`, { recursive: true });
+  assert.equal((await once(child, "exit"))[0], 0);
+  assert.equal(JSON.parse(readFileSync(moved, "utf8")).rounds, 2);
+  assert.equal(existsSync(old), false);
+});
+
+test("pieces without a name of their own never pile up on one card", t => {
+  const f = fixture(t), previous = process.env.KIT_MAIN_ROOT, board = join(f.main, ".scratch/scoreboard");
+  process.env.KIT_MAIN_ROOT = f.main;
+  t.after(() => { if (previous === undefined) delete process.env.KIT_MAIN_ROOT; else process.env.KIT_MAIN_ROOT = previous; });
+  const add = (record: ScoreRecord) => { record.rounds += 1; };
+  kitScore({ branch: "unknown", root: f.root }, add);
+  kitScore({ branch: "unknown", about: ["TOOLS-5"], root: f.root }, add);
+  kitScore({ branch: "unknown", root: f.root }, add);
+  assert.equal(JSON.parse(readFileSync(join(board, "_untracked/unknown.json"), "utf8")).rounds, 2);
+  assert.equal(JSON.parse(readFileSync(join(board, "TOOLS-5/unknown.json"), "utf8")).rounds, 1);
 });
 
 test("a piece in no map is filed under the card its branch or PR names, and its earlier record moves with it", t => {
