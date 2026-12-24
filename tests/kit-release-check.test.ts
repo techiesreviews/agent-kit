@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -402,25 +403,25 @@ test("releaseCheck returns the check's outcome as fields: a pass, a failure with
 });
 
 // A project whose origin is on GitHub: git reads the bare folder instead, and a stand-in gh gives `answer` (or fails) and
-// writes down what it was asked.
+// writes down which commit it was asked about.
 function onGitHub(t: TestContext, branches?: Record<string, string>) {
   const f = fixture(t, branches), bin = join(f.dir, "bin"), log = join(f.dir, "gh.log"), answer = join(f.dir, "answer.json");
   f.git("remote", "set-url", "origin", "https://github.com/acme/site.git");
   f.git("config", `url.${f.origin}.insteadOf`, "https://github.com/acme/site.git");
   writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({ project: "site", branches: branches ?? { land: "dev", release: "main" }, paths: { docs: ["^docs/"] } }));
   mkdirSync(bin);
-  writeFileSync(join(bin, "gh"), `#!/bin/sh\necho "$GH_REPO $*" >> "${log}"\n[ -f "${answer}" ] || { echo "HTTP 502" >&2; exit 1; }\ncat "${answer}"\n`);
+  writeFileSync(join(bin, "gh"), `#!/bin/sh\nfor last; do :; done; echo "$GH_REPO $1 $2 $last" >> "${log}"\n[ -f "${answer}" ] || { echo "HTTP 502" >&2; exit 1; }\ncat "${answer}"\n`);
   chmodSync(join(bin, "gh"), 0o755);
   const push = (path: string) => {
     mkdirSync(join(f.root, path, ".."), { recursive: true }); writeFileSync(join(f.root, path), `${path}\n`);
     f.git("add", "."); f.git("commit", "-q", "-m", path); f.git("push", "-q", "origin", "HEAD:main");
     return f.git("rev-parse", "HEAD");
   };
-  const say = (pulls: unknown) => writeFileSync(answer, JSON.stringify(pulls));
-  const asked = () => { try { return readFileSync(log, "utf8").trim().split("\n"); } catch { return []; } };
+  const say = (pulls: unknown) => writeFileSync(answer, JSON.stringify({ data: { repository: { object: { associatedPullRequests: { nodes: pulls } } } } }));
+  const asked = () => { try { return readFileSync(log, "utf8").trim().split("\n").map(line => /^acme\/site api graphql oid=(\w+)$/.exec(line)?.[1] ?? line); } catch { return []; } };
   return { ...f, push, say, asked, check: (args: string[] = [], more: NodeJS.ProcessEnv = {}) => f.run(args, { PATH: `${bin}:${process.env.PATH}`, ...more }) };
 }
-const pull = (body: string | null, more = {}) => ({ number: 7, merged_at: "2026-12-23T10:00:00Z", base: { ref: "main" }, body, ...more });
+const pull = (body: string | null, more = {}) => ({ number: 7, merged: true, baseRefName: "main", body, ...more });
 const reviewed = pull("Words\n\n<!-- review-loop -->\nReviewed\n<!-- /review-loop -->\n");
 
 test("a landing whose PR holds its review goes live, after one question to GitHub", t => {
@@ -429,7 +430,7 @@ test("a landing whose PR holds its review goes live, after one question to GitHu
   const result = f.check();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(lastLine(result.stdout), /^RESULT: ok release-check [a-f0-9]{7} is origin\/main, nothing unsaved$/);
-  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${sha}/pulls`]);
+  assert.deepEqual(f.asked(), [sha]);
 });
 
 test("a landing without a review is refused, and a lead's waiver names it", t => {
@@ -439,7 +440,7 @@ test("a landing without a review is refused, and a lead's waiver names it", t =>
     [[pull(null)], /PR #7 put /],
     [[], /[a-f0-9]{7} is on main without a PR, so without a review: /],
     // A PR that never merged, or one into another branch, is not what put it on main.
-    [[{ ...reviewed, merged_at: null }, { ...reviewed, base: { ref: "dev" } }], /without a PR/],
+    [[{ ...reviewed, merged: false }, { ...reviewed, baseRefName: "dev" }], /without a PR/],
   ];
   for (const [pulls, words] of cases) {
     f.say(pulls);
@@ -459,7 +460,7 @@ test("where one branch is live, the advice names kit pr alone", t => {
 test("a review that never finished, or that saw another commit, does not count", t => {
   const f = onGitHub(t); f.push("app.js");
   const head = "a".repeat(40), other = "b".repeat(40);
-  const block = (text: string) => pull(`Words\n\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`, { head: { sha: head } });
+  const block = (text: string) => pull(`Words\n\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`, { headRefOid: head });
   const cases: [string, RegExp | null][] = [
     ["Verdict: pending (the new head is not reviewed yet)", /PR #7 put [a-f0-9]{7} on main before its review passed: /],
     ["Verdict: not approved (2 open findings at the new head)", /before its review passed: /],
@@ -483,21 +484,21 @@ test("a landing that changes nothing is passed over, and one whose parent is mis
   f.git("reset", "-q", "--hard", f.git("commit-tree", tree, "-p", "HEAD", "-p", code, "-m", "merge of nothing"));
   f.git("push", "-q", "origin", "HEAD:main"); f.say([]);
   assert.equal(f.check().status, 1);
-  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${code}/pulls`]);
+  assert.deepEqual(f.asked(), [code]);
   // The first commit of a history has no parent to compare with.
   const root = f.git("commit-tree", tree, "-m", "first");
   f.git("reset", "-q", "--hard", root); f.git("push", "-q", "-f", "origin", "HEAD:main");
   const result = f.check();
   assert.equal(result.status, 1);
   assert.match(lastLine(result.stdout), /is on main without a PR/);
-  assert.equal(f.asked().at(-1), `acme/site api repos/acme/site/commits/${root}/pulls`);
+  assert.equal(f.asked().at(-1), root);
 });
 
 test("docs-only landings are passed over, down to the newest one that is more", t => {
   const f = onGitHub(t), code = f.push("app.js"); f.push("docs/one.md"); f.push("docs/two.md");
   f.say([]);
   assert.equal(f.check().status, 1);
-  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${code}/pulls`]);
+  assert.deepEqual(f.asked(), [code]);
 });
 
 test("GitHub not answering is refused with try again; --land and an origin elsewhere never ask", t => {
@@ -520,7 +521,9 @@ test("a slow or garbled GitHub says to try again; a machine without access is to
   assert.match(answers("exec sleep 5"), /\(no answer within 1 second\): try again once GitHub answers$/);
   assert.ok(Date.now() - started < 4500, `took ${Date.now() - started} ms`);
   assert.match(answers("echo oops"), /\(its answer could not be read\): try again once GitHub answers$/);
-  for (const words of ["To get started with GitHub CLI, please run:  gh auth login", "gh: Bad credentials (HTTP 401)", "gh: Not Found (HTTP 404)"])
+  assert.match(answers(`echo '{"data":{"repository":{"object":null}}}'`), /\(its answer could not be read\): try again once GitHub answers$/);
+  for (const words of ["To get started with GitHub CLI, please run:  gh auth login", "gh: Bad credentials (HTTP 401)", "gh: Not Found (HTTP 404)",
+    "gh: Could not resolve to a Repository with the name 'acme/site'.", "gh: Resource not accessible by personal access token"])
     assert.match(answers(`echo "${words}" >&2; exit 4`), /: give this machine GitHub access \(gh auth login or GH_TOKEN\), or a lead passes it with --waive$/);
   for (const words of ["gh: API rate limit exceeded (HTTP 403)", "error connecting to api.github.com", "something new"])
     assert.match(answers(`echo "${words}" >&2; exit 1`), /: try again once GitHub answers$/);
@@ -532,4 +535,57 @@ test("without the gh program, no token asks for access and an unreachable GitHub
   const rest = (token: string) => lastLine(f.check([], { KIT_GH: "rest", KIT_GH_API: "http://127.0.0.1:9", GH_TOKEN: token, GITHUB_TOKEN: "" }).stdout);
   assert.match(rest("x"), /could not ask GitHub .*: try again once GitHub answers$/);
   assert.match(rest(""), /no GitHub token on this machine.*: give this machine GitHub access \(gh auth login or GH_TOKEN\)/);
+});
+
+test("a merge commit whose PR's reviewed head is the merged branch's own tip goes live", t => {
+  const f = onGitHub(t); f.push("app.js");
+  const base = f.git("rev-parse", "HEAD"); f.push("more.js");
+  const head = f.git("rev-parse", "HEAD"), merge = f.git("commit-tree", "HEAD^{tree}", "-p", base, "-p", head, "-m", "merge");
+  f.git("reset", "-q", "--hard", merge); f.git("push", "-q", "-f", "origin", "HEAD:main");
+  f.say([pull(`<!-- review-loop -->\nReviewed\n\nReviewed head: ${head}\n<!-- /review-loop -->`, { headRefOid: head })]);
+  assert.equal(f.check().status, 0);
+  assert.deepEqual(f.asked(), [merge]);
+});
+
+test("a commit cannot call code docs: the settings before it count, and changing them is never docs", t => {
+  const f = onGitHub(t); f.push("app.js"); f.push("docs/one.md"); f.say([]);
+  const settings = (docs: string[]) => writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({ project: "site", branches: { land: "dev", release: "main" }, paths: { docs } }));
+  f.push("server.js"); settings([".*"]);
+  const widened = f.push("docs/two.md");
+  assert.equal(f.check().status, 1);
+  assert.deepEqual(f.asked(), [widened]);
+  // Settings from before the kit, or ones that cannot be read, make nothing docs.
+  settings(["("]); f.push("docs/three.md"); settings(["^docs/"]);
+  const repaired = f.push("docs/four.md");
+  assert.equal(f.check().status, 1);
+  assert.equal(f.asked().at(-1), repaired);
+});
+
+test("a shallow clone that ends at docs is refused until its history is there", t => {
+  const f = onGitHub(t), code = f.push("app.js"); f.push("docs/one.md"); f.say([]);
+  const clone = join(f.dir, "shallow");
+  f.git("clone", "-q", "--depth=1", `file://${f.origin}`, clone);
+  const at = (...args: string[]) => f.git("-C", clone, ...args);
+  at("remote", "set-url", "origin", "https://github.com/acme/site.git");
+  at("config", `url.file://${f.origin}.insteadOf`, "https://github.com/acme/site.git");
+  const refused = f.check([], { KIT_ROOT: clone });
+  assert.equal(refused.status, 1);
+  assert.match(lastLine(refused.stdout), /this clone stops at [a-f0-9]{7}, before the newest landing that is more than docs: fetch the full history \(git fetch --unshallow origin\)/);
+  assert.deepEqual(f.asked(), []);
+  at("fetch", "-q", "--unshallow", "origin");
+  assert.match(lastLine(f.check([], { KIT_ROOT: clone }).stdout), /is on main without a PR/);
+  assert.deepEqual(f.asked(), [code]);
+});
+
+test("without the gh program, the check's limit holds for the kit's own call too", async t => {
+  const f = onGitHub(t); f.push("app.js");
+  // Its own process: the check runs while this one waits.
+  const script = `require("node:http").createServer((q, r) => { q.resume(); setTimeout(() => r.end(${JSON.stringify(JSON.stringify({ data: { repository: { object: { associatedPullRequests: { nodes: [reviewed] } } } } }))}), 1500); })
+    .listen(0, "127.0.0.1", function () { console.log(this.address().port); });`;
+  const server = spawn(process.execPath, ["-e", script], { stdio: ["ignore", "pipe", "inherit"] });
+  t.after(() => { server.kill(); });
+  const [port] = await once(server.stdout, "data");
+  const rest = (seconds: string) => lastLine(f.check([], { KIT_GH: "rest", KIT_GH_API: `http://127.0.0.1:${String(port).trim()}`, GH_TOKEN: "x", KIT_RELEASE_CHECK_TIMEOUT: seconds }).stdout);
+  assert.match(rest("10"), /^RESULT: ok release-check /);
+  assert.match(rest("1"), /\(no answer within 1 second\): try again once GitHub answers$/);
 });
