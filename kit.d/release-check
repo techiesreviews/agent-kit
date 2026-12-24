@@ -13,8 +13,10 @@ Run first by a project's live deploy command, and by kit pr --release. Fails unl
 clean (no changed or untracked files outside .scratch/) and HEAD is exactly origin/<release> after a
 fetch (branches.release in ${kitSettingsFile}, the same branch the push guard reads). Pushes nothing.
 With a GitHub origin it also fails when the newest landing on <release> that is more than docs came in
-without a review: no PR, or a PR without the review kit pr writes into it. It asks GitHub, and fails when
-GitHub does not answer. --land leaves this out: kit pr --release reviews the release itself.
+without a finished review of what landed: no PR, a PR without the review kit pr writes into it, a review
+still pending or one that stopped the landing, or a review of other commits than the PR landed. What counts
+as docs is what ${kitSettingsFile} said before each landing. It asks GitHub, and fails when
+GitHub does not answer, or when a shallow clone ends before that landing (git fetch --unshallow origin). --land leaves this out: kit pr --release reviews the release itself.
 --land compares HEAD with origin/<land> instead: kit pr --release checks that the release is cut exactly
 from what landed, before origin/<release> is merged into the cut. --waive requires a *-lead owner;
 the RESULT line names the reason and what it let through. KIT_RELEASE_CHECK_TIMEOUT: the limit

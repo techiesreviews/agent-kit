@@ -10,7 +10,8 @@
  * The repo is --repo, else GH_REPO (OWNER/NAME or HOST/OWNER/NAME), else origin's. The token is GH_TOKEN or
  * GITHUB_TOKEN (GH_ENTERPRISE_TOKEN or GITHUB_ENTERPRISE_TOKEN off github.com), else the one git's credential helper
  * keeps for that host: the one git pushes with. The token is never printed. With no token it says so and exits 4.
- * KIT_GH_API sets the API's address (tests); graphql is under it at /graphql.
+ * KIT_GH_API sets the API's address (tests); graphql is under it at /graphql. KIT_GH_TIMEOUT: the limit in seconds
+ * for each request (default 60).
  */
 import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
@@ -96,6 +97,7 @@ function fail(message, code = 1) {
 function client(env, repoName) {
   const repo = ghRestRepo(env, repoName);
   const urls = ghRestUrls(env, repo.host);
+  const limit = Number(env.KIT_GH_TIMEOUT) > 0 ? Number(env.KIT_GH_TIMEOUT) : 60;
   let token;
   const headers = () => {
     token ??= ghRestToken(env, repo.host);
@@ -107,7 +109,7 @@ function client(env, repoName) {
   async function call(method, path, body, { raw = false } = {}) {
     const response = await fetch(address(path), {
       method, headers: { ...headers(), ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(60_000), redirect: "follow",
+      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(limit * 1000), redirect: "follow",
     });
     const text = await response.text();
     let data = null;

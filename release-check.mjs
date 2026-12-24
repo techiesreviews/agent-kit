@@ -101,11 +101,15 @@ function problems(root, { land, env: given, git: [program, ...before] }) {
   else if (behind) found.push({ what: `HEAD ${short} is ${plural(behind, "commit")} behind origin/${branch}`, advice: update });
   // kit pr --release (--land) reviews the release itself; a live deploy is where a landing made around it shows.
   if (!land && !ahead && !behind) {
-    const missing = unreviewed(root, { release, landing, settings, env: given, git });
+    const missing = unreviewed(root, { release, landing, env: given, git });
     if (missing) found.push(missing);
   }
   return { found, passed: `${short} is origin/${branch}, nothing unsaved`, warnings: one ? [] : outside(root, { landing, release, branch, env, git, run }) };
 }
+
+/** The PRs GitHub ties to one commit, with what reviewMissing reads. REST promises merged ones for the default branch's commits only. */
+const pullsOf = `query($owner: String!, $name: String!, $oid: GitObjectID!) { repository(owner: $owner, name: $name) { object(oid: $oid) {
+  ... on Commit { associatedPullRequests(first: 50) { nodes { number merged baseRefName headRefOid body } } } } } }`;
 
 /**
  * What says the newest landing on <release> had no review, as { what, advice }, or undefined when it had one. kit pr writes its
@@ -113,35 +117,35 @@ function problems(root, { land, env: given, git: [program, ...before] }) {
  * no review and are passed over, down to the newest one that changed anything else. An older landing is not looked at: its own
  * deploy was the time to stop it. An origin that is not on GitHub has no PRs to ask about.
  */
-function unreviewed(root, { release, landing, settings, env, git }) {
+function unreviewed(root, { release, landing, env, git }) {
   const repo = kitGhRepo(root, env);
   if (!repo) return undefined;
-  const listed = git("rev-list", "--first-parent", "HEAD");
-  if (listed.status !== 0) throw new Error(`git rev-list failed: ${listed.stderr.trim()}`);
-  // A commit whose parent is not here (a shallow clone, the first commit) cannot be read, so GitHub is asked about it.
-  const commit = listed.stdout.split(/\r?\n/).filter(Boolean).find(sha => {
-    const diff = git("-c", "core.quotepath=false", "diff", "--name-status", "--no-renames", `${sha}^1`, sha);
-    return diff.status !== 0 || (diff.stdout.trim() && classify(parseChanges(diff.stdout), { settings }).tier !== "docs");
-  });
+  const { commit, cut } = newestCode(git);
+  if (cut) {
+    return { what: `this clone stops at ${git("rev-parse", "--short", cut).stdout.trim()}, before the newest landing that is more than docs`,
+      advice: "fetch the full history (git fetch --unshallow origin), then try again" };
+  }
   if (!commit) return undefined;
   const short = git("rev-parse", "--short", commit).stdout.trim();
-  const ghEnv = kitGhEnv(env, root), program = kitGhCommand(ghEnv);
   const seconds = Number(env.KIT_RELEASE_CHECK_TIMEOUT) > 0 ? Number(env.KIT_RELEASE_CHECK_TIMEOUT) : 120;
-  const asked = spawnSync(program.command, [...program.args, "api", `repos/${repo.split("/").slice(-2).join("/")}/commits/${commit}/pulls`],
+  // The kit's own GitHub calls stop by themselves too; a little later, so this limit is the one that speaks.
+  const ghEnv = { ...kitGhEnv(env, root), KIT_GH_TIMEOUT: String(seconds + 5) }, program = kitGhCommand(ghEnv);
+  const [owner, name] = repo.split("/").slice(-2);
+  const asked = spawnSync(program.command, [...program.args, "api", "graphql", "-f", `query=${pullsOf}`, "-f", `owner=${owner}`, "-f", `name=${name}`, "-f", `oid=${commit}`],
     { cwd: root, env: ghEnv, encoding: "utf8", timeout: seconds * 1000 });
   let pulls;
-  try { pulls = asked.status === 0 ? JSON.parse(asked.stdout) : undefined; } catch { /* Not an answer. */ }
+  try { pulls = asked.status === 0 ? JSON.parse(asked.stdout).data.repository.object.associatedPullRequests.nodes : undefined; } catch { /* Not an answer. */ }
   if (!Array.isArray(pulls)) {
     const reason = kitHideUserInfo(asked.error?.code === "ETIMEDOUT" ? `no answer within ${plural(seconds, "second")}`
       : asked.error?.message || asked.stderr.trim().split(/\r?\n/).at(-1) || "its answer could not be read");
     // Trying again helps only where GitHub was slow or broken; a machine without access needs the access first.
     // GitHub also answers 403 to a machine that asked too often, which waiting does solve.
     const words = asked.stderr ?? "";
-    const access = (program.rest && asked.status === ghRestNoToken) || (/\bHTTP 40[134]\b|gh auth login/.test(words) && !/rate limit/i.test(words));
+    const access = (program.rest && asked.status === ghRestNoToken) || (/\bHTTP 40[134]\b|gh auth login|Could not resolve to a Repository|not accessible by|required scopes/.test(words) && !/rate limit/i.test(words));
     return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: access
       ? "give this machine GitHub access (gh auth login or GH_TOKEN), or a lead passes it with --waive" : "try again once GitHub answers" };
   }
-  const landed = pulls.filter(pull => pull.merged_at && pull.base?.ref === release);
+  const landed = pulls.filter(pull => pull.merged && pull.baseRefName === release);
   const states = landed.map(pull => ({ number: pull.number, missing: reviewMissing(pull) }));
   if (states.some(state => !state.missing)) return undefined;
   const advice = landing === release ? "revert it with kit pr, then land it again through kit pr, which reviews it"
@@ -149,6 +153,34 @@ function unreviewed(root, { release, landing, settings, env, git }) {
   return states.length
     ? { what: `PR #${states[0].number} put ${short} on ${release} ${states[0].missing}`, advice }
     : { what: `${short} is on ${release} without a PR, so without a review`, advice };
+}
+
+/**
+ * The newest commit on HEAD's first-parent line that changed more than docs, as { commit }; {} when there is none; { cut } names
+ * the commit where a shallow clone stops first. What counts as docs is what the settings said before the commit, so no commit
+ * can call its own code docs, and a change to those settings is never docs.
+ */
+function newestCode(git) {
+  const read = (...args) => {
+    const result = git(...args);
+    if (result.status !== 0) throw new Error(`git ${args.find(arg => /^[a-z]+-?[a-z]+$/.test(arg))} failed: ${result.stderr.trim()}`);
+    return result.stdout;
+  };
+  for (const sha of read("rev-list", "--first-parent", "HEAD").split(/\r?\n/).filter(Boolean)) {
+    // The commit itself names its parents, also the ones a shallow clone left out; git's own walks hide those.
+    const parent = /^parent ([a-f0-9]+)$/m.exec(read("cat-file", "-p", sha).split("\n\n")[0])?.[1];
+    if (!parent) return { commit: sha };
+    if (git("cat-file", "-e", `${parent}^{commit}`).status !== 0) return { cut: sha };
+    const changes = parseChanges(read("-c", "core.quotepath=false", "diff", "--name-status", "--no-renames", parent, sha));
+    if (changes.length && !onlyDocs(changes, git("show", `${parent}:${kitSettingsFile}`))) return { commit: sha };
+  }
+  return {};
+}
+
+/** Whether every change is docs by the settings git showed. Settings that are missing or broken make nothing docs. */
+function onlyDocs(changes, shown) {
+  if (shown.status !== 0 || changes.some(({ path }) => path === kitSettingsFile)) return false;
+  try { return classify(changes, { settings: JSON.parse(shown.stdout) }).tier === "docs"; } catch { return false; }
 }
 
 /**
@@ -161,7 +193,7 @@ function reviewMissing(pull) {
   if (block === undefined) return "without a review";
   if (block.startsWith("Verdict:")) return "before its review passed";
   const head = /^Reviewed head: ([a-f0-9]{40,64})$/m.exec(block)?.[1];
-  return head && head !== pull.head?.sha ? "with commits its review never saw" : undefined;
+  return head && head !== pull.headRefOid ? "with commits its review never saw" : undefined;
 }
 
 /**
