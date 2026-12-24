@@ -110,7 +110,8 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
     /**
      * Rule: the PR says how it was reviewed. The line and the block (between review-loop markers) for this head, or null when
      * there is nothing to say. `review` is whether the tier has Claude's review, `tier` the PR's tier, `base` the landing branch,
-     * `head` the reviewed commit: kit release-check compares it with the commit that landed.
+     * `head` the commit the PR lands with, which the review covered apart from kit's own ticket commits on top: kit
+     * release-check compares it with the commit that landed.
      */
     verdict({ review, tier, base, head }) {
       // A tier with no Claude review (docs) still says what the second look did; with nothing to say, no block.

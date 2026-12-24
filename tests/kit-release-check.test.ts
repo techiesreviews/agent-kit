@@ -464,6 +464,8 @@ test("a review that never finished, or that saw another commit, does not count",
     ["Verdict: pending (the new head is not reviewed yet)", /PR #7 put [a-f0-9]{7} on main before its review passed: /],
     ["Verdict: not approved (2 open findings at the new head)", /before its review passed: /],
     [`Reviewed with review-loop: 1 round.\n\nReviewed head: ${other}`, /PR #7 put [a-f0-9]{7} on main with commits its review never saw: /],
+    // GitHub's web editor saves a PR's text with Windows line endings.
+    [`Reviewed with review-loop: 1 round.\r\n\r\nReviewed head: ${other}\r`, /with commits its review never saw: /],
     [`Reviewed with review-loop: 1 round.\n\nReviewed head: ${head}`, null],
   ];
   for (const [text, words] of cases) {
@@ -520,4 +522,14 @@ test("a slow or garbled GitHub says to try again; a machine without access is to
   assert.match(answers("echo oops"), /\(its answer could not be read\): try again once GitHub answers$/);
   for (const words of ["To get started with GitHub CLI, please run:  gh auth login", "gh: Bad credentials (HTTP 401)", "gh: Not Found (HTTP 404)"])
     assert.match(answers(`echo "${words}" >&2; exit 4`), /: give this machine GitHub access \(gh auth login or GH_TOKEN\), or a lead passes it with --waive$/);
+  for (const words of ["gh: API rate limit exceeded (HTTP 403)", "error connecting to api.github.com", "something new"])
+    assert.match(answers(`echo "${words}" >&2; exit 1`), /: try again once GitHub answers$/);
+});
+
+test("without the gh program, no token asks for access and an unreachable GitHub says to try again", t => {
+  const f = onGitHub(t); f.push("app.js");
+  // Port 9 on this machine: nothing listens, so the call fails at once.
+  const rest = (token: string) => lastLine(f.check([], { KIT_GH: "rest", KIT_GH_API: "http://127.0.0.1:9", GH_TOKEN: token, GITHUB_TOKEN: "" }).stdout);
+  assert.match(rest("x"), /could not ask GitHub .*: try again once GitHub answers$/);
+  assert.match(rest(""), /no GitHub token on this machine.*: give this machine GitHub access \(gh auth login or GH_TOKEN\)/);
 });

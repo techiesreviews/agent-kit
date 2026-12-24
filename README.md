@@ -639,8 +639,9 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   opens the release PR, so the release is cut from exactly what landed (then `origin/<release>` is merged into it, never replayed; see "Releases" below for how it lands).
   It pushes nothing; ignored files (a built `dist/`) do not count.
   Without `--land`, and with a GitHub origin, it also fails when the newest landing on `<release>` that is more than docs had no
-  review (TOOLS-647): it came in without a PR, or its PR lacks the review `kit pr` writes into it. It asks GitHub, and fails when
-  GitHub does not answer. It looks at that one landing only: an unreviewed one below a reviewed one passes.
+  review (TOOLS-647): it came in without a PR, or its PR lacks the review `kit pr` writes into it, or that review
+  is still pending, was stopped, or saw another head than the one that landed. It asks GitHub, and fails when GitHub does not
+  answer; a machine without GitHub access is told to get it. It looks at that one landing only: an unreviewed one below a reviewed one passes.
   Only a `*-lead` owner may pass it with
   `--waive "<reason>"`, which its `RESULT:` line names with what was let through; `kit pr --release --waive` hands
   its reason on, so one waiver covers both the review findings and the check.

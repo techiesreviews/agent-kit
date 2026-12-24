@@ -3392,6 +3392,19 @@ if (mine()) test("a docs-only PR runs only doc guards, skips Claude's review but
   assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
+if (mine()) test("the review block names the commit that lands, kit's own follow-ups commit included (TOOLS-647)", t => {
+  const f = fixture(t), reviewed = f.git("rev-parse", "HEAD"), path = f.saveReview(gapReview);
+  writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: reviewed, findings: [] }));
+  const result = f.run(["--ticket", "ticket.md"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
+  const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").filter(text => text.includes("<!-- review-loop -->")).at(-1)!;
+  const merges = f.ghCalls("merge");
+  assert.equal(merges.length, 1);
+  assert.equal(/^Reviewed head: ([a-f0-9]{40})$/m.exec(block)?.[1], merges[0].args[merges[0].args.indexOf("--match-head-commit") + 1]);
+  assert.equal(merges[0].args[merges[0].args.indexOf("--match-head-commit") + 1], f.git("rev-parse", "HEAD"));
+});
+
 if (mine()) test("a docs-only PR whose second look no model can take says so in its review block", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n", "AGENTS.md": "# Agents\n" }), result = f.run([], { FAKE_SECOND: "skip" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
