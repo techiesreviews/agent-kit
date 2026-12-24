@@ -15,18 +15,18 @@ export const STAGES = ["build", "review", "second-look", "fix"];
 // One shell word, as written: single quotes, so a title's $ or backtick is never run.
 const shellQuote = value => `'${value.replace(/'/g, "'\\''")}'`;
 
-const peopleText = "Everything written to a file or GitHub (code, comments, docs, tickets, commits, PR text) stays plain full English, and so do the report keywords the kit reads (Declined:, RESULT:, REVIEW_STATUS:) with each declined finding's reason. Messages for Lex follow the Messages to Lex rule (`scripts/agents/kit rulebook`, section \"Messages to Lex\"): short bullets in plain English (caveman style, no jargon).";
+const peopleText = "Everything written to a file or GitHub (code, comments, docs, tickets, commits, PR text) stays plain full English, and so do the report keywords the kit reads (Declined:, RESULT:, REVIEW_STATUS:) with each declined finding's reason. Messages for Lex follow the Messages to Lex rule (`scripts/agents/kit rulebook`, section \"Messages to Lex\"): short, plain, full sentences (no jargon).";
 /** The talk-style line: short English (the trial of ticket 83 ended with TOOLS-235), or plain (the house rule's plain English line). */
 export function talkStyleLine(style) {
   if (style === "en") return `Talk style: very short English for your messages and report to the agent that started you (Claude: /${map.talk} ultra): drop articles and filler; keep paths, commands, numbers and quoted rules exact. ${peopleText}`;
-  return `${plainEnglish}\nMessages for Lex follow the Messages to Lex rule (\`scripts/agents/kit rulebook\`, section \"Messages to Lex\"): short bullets in plain English (caveman style, no jargon).`;
+  return `${plainEnglish}\nMessages for Lex follow the Messages to Lex rule (\`scripts/agents/kit rulebook\`, section \"Messages to Lex\"): short, plain, full sentences (no jargon).`;
 }
 
-/** The style for the next agent start: short English, or plain when KIT_TALK_STYLE=plain. */
+/** The style for the next agent start: plain English, or very short English when KIT_TALK_STYLE=en. */
 export function nextTalkStyle(env = process.env) {
   const forced = env.KIT_TALK_STYLE;
   if (forced && !["en", "plain"].includes(forced)) throw new Error(`KIT_TALK_STYLE must be en or plain, not ${forced}`);
-  return forced || "en";
+  return forced || "plain";
 }
 
 /** The kit's short commit: a machine copy's folder name, else its checkout's HEAD; "unknown" outside both. */

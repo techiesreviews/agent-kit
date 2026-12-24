@@ -616,7 +616,7 @@ Run focused unit files for the change (scripts/agents/kit unit --affected; if un
 Final report: at most 15 lines; changed files, behavior, validation and unresolved risks.
 `;
 
-/** The build contract with the talk style for this start: short English, or plain with KIT_TALK_STYLE=plain. */
+/** The build contract with the talk style for this start: plain English, or very short English with KIT_TALK_STYLE=en. */
 export function buildContractWithStyle(env = process.env) {
   return `${buildContract}${talkStyleLine(nextTalkStyle(env))}\n`;
 }

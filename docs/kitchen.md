@@ -61,9 +61,9 @@ says where its job went.
   holds and how it reads.
 - **Plain English** (Lex, 2026-10-30): every ticket, doc, code comment, commit message, PR text,
   and review finding is in plain English, since Lex reads them; a message to Lex follows [Messages to
-  Lex](#messages-to-lex) (caveman bullets in plain words). Talk between agents
-  (a brief, a child's report to its lead) is the short English `kit brief` sets (`KIT_TALK_STYLE=plain`
-  turns it off), never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
+  Lex](#messages-to-lex) (short, full sentences). Talk between agents
+  (a brief, a child's report to its lead) is plain English too; `KIT_TALK_STYLE=en` sets
+  very short English there, never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
 - **Every card takes [the road](#the-road-seven-steps)** (Lex, 2026-11-14): a grill for Lex in
   its own desk thread before any helper starts, a prototype he tries first for anything he sees or clicks,
   and proof lines per "Done when" item in every helper's report and PR.
@@ -84,7 +84,7 @@ says where its job went.
   line is run again in the foreground until the job's RESULT line. The `stop-guard` hook refuses a
   turn end while such a job runs (it gives way past the job's time limit, after six refusals in a
   row, or with `KIT_ALLOW_STOP=1`).
-- **Messages to Lex** (Lex, 2026-11-05): only what matters to him, question first, caveman bullets;
+- **Messages to Lex** (Lex, 2026-11-05): only what matters to him, question first, full sentences;
   the rule is under [Messages to Lex](#messages-to-lex) below.
 - **Private repos land directly on main** (Lex, 2026-11-05): a project in a private GitHub repo sets
   `"branches": { "land": "main", "release": "main", "direct": true }`; its PRs then go straight into main
@@ -136,12 +136,12 @@ says where its job went.
 
 ## Messages to Lex
 
-<!-- messages-to-lex:start v1 -->
+<!-- messages-to-lex:start v2 -->
 - Only what matters to him. Start with the question, or what he must do (test, do or answer).
-- Add a recommendation when it fits.
-- Caveman style, short bullets, plain words (he is not technical). He asks if he wants more context.
+- Number the choices. Add a recommendation when it fits.
+- Short, plain, full sentences (he is not technical), under 120 words. He asks if he wants more context.
 - Leave out internal process (review rounds, waivers, SHAs, file paths) unless he must act on it.
-- Example: "Keep the old export button or remove it?" / "Both do the same." / "Recommend: remove it."
+- Example: "Shall I remove the old export button? Both buttons do the same. I recommend removing it."
 <!-- messages-to-lex:end -->
 
 The two-line status notes (the after-merge note, the Board drive's check-in) keep their two-line shape (done, then running/next); when the lead passes them on, anything he must answer or do goes first.
@@ -374,7 +374,7 @@ Claude gets `/name`, Codex `$name`, and a model without skills (OpenCode, Grok) 
 skill advice:** where a skill suggests what a house rule forbids (a toast, say, against "no toasts, feedback in
 place"), the house rule wins.
 
-- **Talk style** (the style line): caveman.
+- **Talk style** (only with `KIT_TALK_STYLE=en`): caveman.
 - **Any UI build or styling** (CSS, UI and component files, or styling words in the card): good-css,
   emil-design-foundations, emil-ui-polish; by topic, only when the change touches UI: forms, inputs and buttons
   (emil-forms-and-inputs), type (emil-typography), colour and tokens (emil-color), menus, popovers, panels and dialogs

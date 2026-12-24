@@ -56,7 +56,7 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
   const output = f.run(["docs/tickets/07-panel.md"]);
   assert.equal(output.status, 0, output.stderr + output.stdout);
   const lines = output.stdout.trimEnd().split("\n");
-  assert.match(lines.at(-1)!, /^RESULT: ok brief docs\/tickets\/07-panel\.md build \(talk en\) \.scratch\/kit-briefs\/07-panel-build\.md$/);
+  assert.match(lines.at(-1)!, /^RESULT: ok brief docs\/tickets\/07-panel\.md build \(talk plain\) \.scratch\/kit-briefs\/07-panel-build\.md$/);
   // The marker is the brief's own last line, just above the RESULT line.
   assert.match(lines.at(-2)!, /^kit-brief: \S+ docs\/tickets\/07-panel\.md build$/);
   const text = body(output.stdout);
@@ -143,9 +143,12 @@ test("brief: the UX check line names kit shots where the project has it, and is 
   for (const stage of ["review", "second-look"]) assert.doesNotMatch(body(f.run(["docs/tickets/07-panel.md", "--stage", stage]).stdout), /UX check:/);
 });
 
-test("brief: the talk style is short English (the trial is over), KIT_TALK_STYLE=plain turns it off", t => {
+test("brief: the talk style is plain English, KIT_TALK_STYLE=en sets very short English", t => {
   const f = fixture(t);
-  const first = f.run(["docs/tickets/07-panel.md"]), second = f.run(["docs/tickets/07-panel.md"]);
+  const plain = f.run(["docs/tickets/07-panel.md"]);
+  assert.doesNotMatch(plain.stdout, /Talk style:/);
+  assert.match(plain.stdout, /Write in plain English/);
+  const first = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: "en" }), second = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: "en" });
   for (const output of [first, second]) {
     assert.match(output.stdout, /Talk style: very short English/);
     assert.match(output.stdout, /plain full English/);
@@ -154,9 +157,6 @@ test("brief: the talk style is short English (the trial is over), KIT_TALK_STYLE
   }
   // No counter is kept any more.
   assert.equal(existsSync(join(f.state, "agent-kit/talk-style.json")), false);
-  const plain = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: "plain" });
-  assert.doesNotMatch(plain.stdout, /Talk style:/);
-  assert.match(plain.stdout, /Write in plain English/);
   for (const style of ["wenyan", "loud"]) {
     const bad = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: style });
     assert.equal(bad.status, 1, style);
@@ -741,7 +741,7 @@ test("brief: a rulebook without the Messages to Lex rule fails with a RESULT lin
 });
 
 test("brief: the talk-style line tells a headless builder where the Messages to Lex rule is", () => {
-  for (const style of ["en", "plain"]) assert.match(talkStyleLine(style), /Messages for Lex follow the Messages to Lex rule \(`scripts\/agents\/kit rulebook`, section "Messages to Lex"\): short bullets in plain English/, style);
+  for (const style of ["en", "plain"]) assert.match(talkStyleLine(style), /Messages for Lex follow the Messages to Lex rule \(`scripts\/agents\/kit rulebook`, section "Messages to Lex"\): short, plain, full sentences/, style);
 });
 
 test("brief: every stage carries the Review loop rule from the rulebook, the one source", t => {
