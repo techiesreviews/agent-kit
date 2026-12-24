@@ -129,9 +129,9 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       const skipped = secondSkipped ? `${secondSkipped}\n\n` : "";
       // The model that took the second look, in plain words, so the PR says who looked after Claude.
       const looked = secondModel ? `Second look by ${secondModel} (${lookFamilyWords(secondModel)}).\n\n` : "";
-      const seen = head ? `\n\nReviewed head: ${head}` : "";
-      const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}${seen}\n<!-- /review-loop -->`
-        : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}${seen}\n<!-- /review-loop -->`;
+      const headLine = head ? `\n\nReviewed head: ${head}` : "";
+      const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}${headLine}\n<!-- /review-loop -->`
+        : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}${headLine}\n<!-- /review-loop -->`;
       return { line, block };
     },
   };

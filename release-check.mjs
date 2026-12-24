@@ -127,7 +127,6 @@ function unreviewed(root, { release, landing, env, git, deepen }) {
     return { what: `this clone does not hold the commit before ${git("rev-parse", "--short", cut).stdout.trim()}, and origin did not send it`,
       advice: "fetch the full history (git fetch --unshallow origin), then try again" };
   }
-  if (!commit) return undefined;
   const short = git("rev-parse", "--short", commit).stdout.trim();
   // The kit's own GitHub calls stop by themselves too; a little later, so this limit is the one that speaks.
   const ghEnv = { ...kitGhEnv(env, root), KIT_GH_TIMEOUT: String(seconds + 5) }, program = kitGhCommand(ghEnv);
@@ -157,7 +156,7 @@ function unreviewed(root, { release, landing, env, git, deepen }) {
 }
 
 /**
- * The newest commit on HEAD's first-parent line that changed more than docs, as { commit }; {} when there is none; { cut } names
+ * The newest commit on HEAD's first-parent line that changed more than docs, as { commit }; when all of them are docs, the first commit; { cut } names
  * the commit whose parent a shallow clone lacks and origin did not send within the time limit. What counts as docs is what the settings said before the commit, so no commit
  * can call its own code docs, and a change to those settings is never docs.
  */
