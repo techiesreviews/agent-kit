@@ -7,11 +7,11 @@ import { dirname, join, resolve } from "node:path";
 import test from "node:test";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { plainEnglish, reviewBrief, reviewComplete, reviewFormat } from "../review-brief.mjs";
-import { talkStyleLine } from "../brief-lib.mjs";
+import { nextTalkStyle, talkStyleLine } from "../brief-lib.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { unitSummary } from "../unit-summary.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { agentInvocation, buildContract, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, liveRunner, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, modelRefusedProblem, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
+import { agentInvocation, buildContract, buildContractWithStyle, claudeResult, codexModelMatches, grokOutOfCredit, grokResult, liveRunner, opencodeAdapter, opencodeCommands, opencodeErrorProblem, opencodeExport, opencodeExportTimeout, opencodeReviewEnv, opencodeRunHelp, opencodeOutOfCredit, opencodeResult, opencodeReviewAgent, opencodeStartTimeout, opencodeReviewConfig, opencodeUsageLimit, modelRefusedProblem, outOfCreditProblem, parseAgentArgs, plainCode, refusedOutright, sessionObserver, reviewBase, usageLimitProblem } from "../agent-run.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { inferCli, reviewFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
@@ -1167,11 +1167,14 @@ process.exitCode = Number(process.env.ASE_FAKE_EXIT || 0);
     assert.match(readFileSync(join(out, "run.log"), "utf8"), new RegExp(model));
     assert.deepEqual(readFileSync(brief, "utf8"), "tiny brief\n");
   }
-  // The build contract carries the talk style (short English since TOOLS-235) in place of the plain-English line.
+  // The build contract carries the talk style (very short English with KIT_TALK_STYLE=en) in place of the plain-English line.
   assert.equal(invoke("agent.sh", ["build", wt, brief, "--model", "claude-haiku-5-5"], { KIT_TALK_STYLE: "en" }).status, 0);
   const styled: { input: string } = JSON.parse(readFileSync(capture, "utf8"));
   assert.equal(styled.input, "tiny brief\n" + buildContract + talkStyleLine("en") + "\n");
   assert.ok(!styled.input.includes(plainEnglish));
+  // With nothing set, a build is told to write plain English.
+  assert.equal(nextTalkStyle({}), "plain");
+  assert.equal(buildContractWithStyle({}), buildContract + talkStyleLine("plain") + "\n");
   // kit fix reads the fixer's "Declined:" list, so the styled line keeps those keywords in English.
   // A mistyped style stops the build with the plain reason, as kit brief does.
   const mistyped = invoke("agent.sh", ["build", wt, brief, "--model", "claude-haiku-5-5"], { KIT_TALK_STYLE: "wenyan" });

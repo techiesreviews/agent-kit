@@ -148,6 +148,9 @@ test("brief: the talk style is plain English, KIT_TALK_STYLE=en sets very short 
   const plain = f.run(["docs/tickets/07-panel.md"]);
   assert.doesNotMatch(plain.stdout, /Talk style:/);
   assert.match(plain.stdout, /Write in plain English/);
+  const fix = f.run(["docs/tickets/07-panel.md", "--stage", "fix"]);
+  assert.match(fix.stdout.trimEnd().split("\n").at(-1)!, /\(talk plain\)/);
+  assert.doesNotMatch(fix.stdout, /Talk style:/);
   const first = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: "en" }), second = f.run(["docs/tickets/07-panel.md"], { KIT_TALK_STYLE: "en" });
   for (const output of [first, second]) {
     assert.match(output.stdout, /Talk style: very short English/);

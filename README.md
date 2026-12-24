@@ -111,8 +111,8 @@ failed. The weekly `kit sweep` bundle names a file flaky 3 or more times in 7 da
 
 ## Messages to Lex
 
-One short rule for every message to Lex (question or what he must do first, a recommendation, short full sentences,
-no internal process): the "Messages to Lex" section of `docs/kitchen.md` is its only text. `kit rulebook` prints it,
+One short rule for every message to Lex (question or what he must do first, numbered choices, a recommendation, short
+full sentences, under 120 words, no internal process): the "Messages to Lex" section of `docs/kitchen.md` is its only text. `kit rulebook` prints it,
 every `kit brief` carries it, and `kit init` copies it into a project's `AGENTS.md` between markers. A later change
 to the rule reaches those copies the same way: the rule carries a version (`v2` in its start marker, raised with
 every text change); `kit doctor` and `kit init --check` report a marked section with a lower version as outdated (not missing), and `kit init`
@@ -166,7 +166,7 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
 - `kit brief <ticket> [--stage build|review|second-look|fix] [--note "<text>"]` prints the whole brief for a
   delegated child from the ticket, the project's settings and the rules: owner, worktree setup, pins, commands and
   evidence, the house rules, the wait rule, the skills for the ticket's files (the skills map, `skills.json`), the
-  talk style (short English) and the report's last line. A build brief also carries the grill and prototype step and
+  talk style (plain English; very short English with `KIT_TALK_STYLE=en`) and the report's last line. A build brief also carries the grill and prototype step and
   asks for proof lines: per "Done when" item, what the builder really tried on the real thing, in its report and the
   PR text. It ends with a marker line, `kit-brief: <kit version> <ticket> <stage>`.
   A lead passes it to `delegate_task`; a rule changes once, here. The ticket may be an Orbit card key in any project; in
