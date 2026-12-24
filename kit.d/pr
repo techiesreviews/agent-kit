@@ -548,7 +548,7 @@ async function main(args) {
     flags.ticket = ticket.path;
     // The scoreboard's landing record for this piece.
     // A new PR number starts a fresh landing, so an earlier PR's merge never carries over.
-    land = changes => kitScore({ ticket: flags.ticket, branch, root, about: flags.about }, record => {
+    land = changes => kitScore({ ticket: flags.ticket, branch, root, card: flags.card, about: flags.about }, record => {
       record.landed = { ...(changes.pr === undefined || record.landed?.pr === changes.pr ? record.landed : {}), ...changes };
     });
     if (flags.release && settings.branches.direct === true) throw new Error("--release has no step in a direct project (branches.direct): its PRs land on its one branch as they are");
@@ -1272,7 +1272,9 @@ async function main(args) {
     const prTitle = flags.title || title || subjects.at(-1);
     if (!prTitle) throw new Error("no title or commits ahead of base");
     // The scoreboard files this landing and its reviews under the card the title, or else the commits, name.
-    flags.about = [ticket.cardKey, prTitle, subjects.join("\n")];
+    // A release or a sync carries many pieces, so the last commit's card says nothing about it: only its branch may name one.
+    flags.card = ticket.cardKey;
+    flags.about = flags.release || flags.syncMain ? [] : [prTitle, subjects.join("\n")];
     // A sync joins old work and is no new work: its Summary says so, with the count of what it joins and never their subjects (TOOLS-380).
     const syncSummary = async () => {
       // The count and the files come from the merge on the branch, which a hand-made merge may have made on an older origin/<release>.
@@ -1503,7 +1505,7 @@ async function main(args) {
         await gh("review", ["pr", "comment", number, "--body-file", comment]);
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: `origin/${flags.base}`, pr: number, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+        const look = { base: `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
           ...(ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);
