@@ -1462,7 +1462,7 @@ async function main(args) {
     // Rule: the PR says how it was reviewed. The block sits between markers, so a later run (a "behind" merge, a new head)
     // replaces it instead of adding a second line and ledger.
     async function recordReviewLoop() {
-      const said = gate.verdict({ review, tier: plan.tier, base: flags.base });
+      const said = gate.verdict({ review, tier: plan.tier, base: flags.base, head });
       if (!said) { await replaceBlock(null); return; }
       const { line, block } = said;
       const current = readFileSync(body, "utf8");

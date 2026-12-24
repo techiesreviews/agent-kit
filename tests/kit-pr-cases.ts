@@ -3389,7 +3389,20 @@ if (mine()) test("a docs-only PR runs only doc guards, skips Claude's review but
   assert.match(f.body(), /skipped for the docs tier \(CI still runs check, unit tests, lint and browser tests\): npm run check, npm test \(all unit tests\), npm run lint, kit specs --affected, kit review/);
   // The PR text names the second look's model, and says plainly that Claude's review did not run.
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look by grok-4\.7 \(Grok\)\.\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
+});
+
+if (mine()) test("the review block names the commit that lands, kit's own follow-ups commit included (TOOLS-647)", t => {
+  const f = fixture(t), reviewed = f.git("rev-parse", "HEAD"), path = f.saveReview(gapReview);
+  writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: reviewed, findings: [] }));
+  const result = f.run(["--ticket", "ticket.md"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
+  const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").filter(text => text.includes("<!-- review-loop -->")).at(-1)!;
+  const merges = f.ghCalls("merge");
+  assert.equal(merges.length, 1);
+  assert.equal(/^Reviewed head: ([a-f0-9]{40})$/m.exec(block)?.[1], merges[0].args[merges[0].args.indexOf("--match-head-commit") + 1]);
+  assert.equal(merges[0].args[merges[0].args.indexOf("--match-head-commit") + 1], f.git("rev-parse", "HEAD"));
 });
 
 if (mine()) test("a docs-only PR whose second look no model can take says so in its review block", t => {
@@ -3397,7 +3410,7 @@ if (mine()) test("a docs-only PR whose second look no model can take says so in 
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
   assert.doesNotMatch(block, /Verdict:/);
-  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nsecond look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nsecond look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
 if (mine()) test("a docs-only PR's review block carries the second look's ledger rows and the verdict when it found something", t => {
@@ -3458,6 +3471,8 @@ if (mine()) test("docs-only for GPT: paths.docs, else a prose file that paths.te
   const own = { paths: { docs: ["^docs/"] } };
   assert.equal(docsOnly(change("docs/guide.txt", "notes/x.md"), own), true);
   assert.equal(docsOnly(change("notes/x.md", "src/x.ts"), own), false);
+  // The settings say what counts as docs, so they are never docs themselves.
+  assert.equal(docsOnly(change("scripts/agents/kit.json"), { paths: { docs: [".*"] } }), false);
 });
 
 if (mine()) test("a tests-only PR runs check, the affected unit files, lint, specs and the review", t => {
@@ -4408,7 +4423,7 @@ if (mine()) test("a no-code PR whose diff is empty lands: kit review skips as no
   assert.match(result.stdout, /^second look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)$/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /<!-- review-loop -->\nReview: nothing to review \(the diff against dev is empty\)\.\n\nsecond look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReview: nothing to review \(the diff against dev is empty\)\.\n\nsecond look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
 if (mine()) test("review-run.mjs's own review and second look, called in kit pr's process, skip a no-code change and the PR lands", t => {
@@ -5006,7 +5021,7 @@ if (mine()) test("the PR's review block is replaced between markers on a later r
   const bodies = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "");
   const block = bodies.find(text => text.includes("<!-- review-loop -->"))!;
   assert.equal((block.match(/<!-- review-loop -->/g) ?? []).length, 1);
-  assert.match(block, /<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nFindings ledger: none\.\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nFindings ledger: none\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
 if (mine()) test("the PR's verdict counts the second look too: a second-look P2 after the budget is used, or a second-look P1 under --waive, is never approved", t => {

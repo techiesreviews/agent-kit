@@ -5,7 +5,7 @@
 // It also names the second look's review kind and its model from second-look.json beside it.
 import { readFileSync } from "node:fs";
 import { join, posix } from "node:path";
-import { kitSettings } from "./kit-lib.mjs";
+import { kitSettings, kitSettingsFile } from "./kit-lib.mjs";
 import { lookFamily } from "./model-names.mjs";
 
 const order = ["docs", "css", "tests", "full"];
@@ -33,9 +33,11 @@ const matches = (patterns, path) => patterns.some(pattern => pattern.test(path))
 /** A unit test file (`paths.unitTests`); with no patterns, no file is one. */
 export const unitTestFile = (path, settings) => matches(rules(settings).unitTests, path);
 
-/** Tier of one changed path; a deleted stylesheet may still be imported, so it counts as code. */
+/** Tier of one changed path; a deleted stylesheet may still be imported, so it counts as code. The kit settings say what
+ * counts as docs, so a change to them is always code. */
 export function pathTier({ status, path }, settings) {
   const { docs, tests, css } = rules(settings);
+  if (path === kitSettingsFile) return "full";
   if (matches(tests, path)) return "tests";
   if (matches(docs, path)) return "docs";
   if (matches(css, path) && status !== "D") return "css";

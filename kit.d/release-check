@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// kit: before going live: nothing unsaved, and HEAD exactly the release branch on origin
+// kit: before going live: nothing unsaved, HEAD exactly the release branch on origin, and its newest landing reviewed
 // The check itself is release-check.mjs, which kit pr --release calls in its own process.
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -12,10 +12,16 @@ const usage = `Usage: kit release-check [--land] [--waive "<reason>"]
 Run first by a project's live deploy command, and by kit pr --release. Fails unless the working tree is
 clean (no changed or untracked files outside .scratch/) and HEAD is exactly origin/<release> after a
 fetch (branches.release in ${kitSettingsFile}, the same branch the push guard reads). Pushes nothing.
+With a GitHub origin it also fails when the newest landing on <release> that is more than docs came in
+without a finished review of what landed: no PR, a PR without the review kit pr writes into it, a review
+still pending or one that stopped the landing, only a docs check, or a review of other commits than the PR
+landed. What counts as docs is what ${kitSettingsFile} said before each landing. It asks GitHub, and fails
+when GitHub does not answer. A shallow clone fetches the history it lacks, and fails when origin does not send
+it. --land leaves this out: kit pr --release reviews the release itself.
 --land compares HEAD with origin/<land> instead: kit pr --release checks that the release is cut exactly
 from what landed, before origin/<release> is merged into the cut. --waive requires a *-lead owner;
-the RESULT line names the reason and what it let through. KIT_RELEASE_CHECK_TIMEOUT: the fetch's limit
-in seconds (default 120).
+the RESULT line names the reason and what it let through. KIT_RELEASE_CHECK_TIMEOUT: the limit
+in seconds (default 120) for the fetch, and for GitHub's answer.
 Where land and release are two branches, a warning (never a failure) names the commits origin/<release>
 holds outside origin/<land>'s history, merges left out: copies a rebase or squash merge made, or work made
 straight on <release>; kit pr --sync-main joins them, or names the merge to make by hand and then lands

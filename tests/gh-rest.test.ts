@@ -158,6 +158,14 @@ test("gh api fills {owner}/{repo}, reads -F name=@file, types -F values, and pos
   assert.deepEqual(requests[1].body, { query: "query($o:String!){x}", variables: { o: "test", n: 7, b: true } });
 });
 
+test("gh api graphql without --jq prints GitHub's whole answer, data and all, as gh does", async t => {
+  const body = { data: { repository: { object: { associatedPullRequests: { nodes: [] } } } } };
+  const stub = await githubStub(t, { "POST /graphql": { body } });
+  const answer = await gh(["api", "graphql", "-f", "query={x}"], env(stub.url));
+  assert.equal(answer.status, 0, answer.stderr);
+  assert.deepEqual(JSON.parse(answer.stdout), body);
+});
+
 test("pr merge merges the reviewed head by the method named, deletes the branch, and says when GitHub refuses", async t => {
   const stub = await githubStub(t, {
     "GET /repos/test/repo/pulls/8": { body: { number: 8, node_id: "PR_8", head: { ref: "feature", sha: "b".repeat(40), repo: { full_name: "test/repo" } } } },
