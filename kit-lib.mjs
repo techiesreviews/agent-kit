@@ -949,18 +949,50 @@ function takeLock(lock) {
   }
 }
 
+/** The one Orbit card a text names, as KEY-<n> in capitals; "" when it names none, or several (which one it means is a guess). */
+export function cardNamed(text) {
+  const keys = new Set([...String(text ?? "").matchAll(/(?<![a-z0-9])(tools|idea|vid|websi)-([1-9]\d*)(?![a-z0-9])/gi)].map(([, board, number]) => `${board.toUpperCase()}-${number}`));
+  return keys.size === 1 ? [...keys][0] : "";
+}
+
+/**
+ * The scoreboard folder of a piece that is in no map: the card its name or else its PR text names, then the card an earlier
+ * record of it is under, else _untracked. A record saved before its card was known moves to that card's folder.
+ */
+function cardFolder(board, name, about) {
+  const file = `${name}.json`;
+  let key = cardNamed(name.replace(/%[0-9A-F]{2}/g, " "));
+  for (const text of [about].flat()) key ||= cardNamed(text);
+  if (!key) {
+    let folders = [];
+    try { folders = readdirSync(board); } catch { /* No record yet. */ }
+    return folders.find(folder => cardNamed(folder) === folder && existsSync(join(board, folder, file))) || "_untracked";
+  }
+  const old = join(board, "_untracked", file), path = join(board, key, file);
+  if (existsSync(old) && !existsSync(path)) {
+    const release = takeLock(`${old}.lock`);
+    try {
+      mkdirSync(dirname(path), { recursive: true });
+      if (existsSync(old) && !existsSync(path)) renameSync(old, path);
+    } finally { release(); }
+  }
+  return key;
+}
+
 /**
  * Update one piece's scoreboard record in the main root .scratch/scoreboard/<map>/<ticket-slug>.json
- * (no ticket: _untracked/<branch>.json) with change(record), written atomically. Never throws: a
+ * (in no map: <card KEY>/<branch or ticket>.json, with the card read from that name or from `about`, the PR's title and body;
+ * no card: _untracked/) with change(record), written atomically. Never throws: a
  * failure prints one `problem: scoreboard …` line per command, so recording cannot fail the command it rides on.
  */
-export function kitScore({ ticket, branch, root = kitRoot() }, change) {
+export function kitScore({ ticket, branch, about, root = kitRoot() }, change) {
   try {
     const file = ticket && resolve(root, ticket);
     const name = file ? basename(file, ".md") : encodeURIComponent(branch || git(["-C", root, "branch", "--show-current"]) || "unknown");
     let maps = null;
     try { maps = kitMaps(kitSettings(root)); } catch { /* No maps: the record is _untracked. */ }
-    const path = join(kitMainRoot(), ".scratch/scoreboard", scoreMap(file && relative(root, file), maps), `${name}.json`);
+    const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(file && relative(root, file), maps);
+    const path = join(board, map === "_untracked" ? cardFolder(board, name, about) : map, `${name}.json`);
     mkdirSync(dirname(path), { recursive: true });
     // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename.
     const release = takeLock(`${path}.lock`);

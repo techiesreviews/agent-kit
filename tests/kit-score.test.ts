@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
-import { costTotal, kitScore, runCost, scoreMap, scoreReview } from "../kit-lib.mjs";
+import { cardNamed, costTotal, kitScore, runCost, scoreMap, scoreReview } from "../kit-lib.mjs";
 import { allProjectsPage, ladder, scorePage } from "../score-page.mjs";
 import { kitEnv } from "./support/kit-env.ts";
 
@@ -273,6 +273,35 @@ test("kitScore writes one record per ticket atomically with title, kind and size
   assert.equal(JSON.parse(readFileSync(join(f.main, ".scratch/scoreboard/_untracked/build%2Fx-01.json"), "utf8")).rounds, 3);
   assert.equal(scoreMap("docs/work/04-other.md"), "_untracked");
   assert.equal(existsSync(join(f.main, ".scratch/scoreboard/_untracked")), true);
+});
+
+test("cardNamed reads the one card a text names, and nothing that only looks like one", () => {
+  for (const [text, key] of [["release/tools-580-labels-panels", "TOOLS-580"], ["build/VID-7", "VID-7"], ["File it (TOOLS-646), then TOOLS-646 again", "TOOLS-646"], ["t3/lookup_idea-44", "IDEA-44"],
+    ["build/x-01", ""], ["release/vr-2026-11-26", ""], ["release/kit-2026-12-24", ""], ["mytools-12", ""], ["tools-12b", ""], ["tools-0", ""], ["TOOLS-1 and IDEA-2", ""], ["", ""], [undefined, ""]] as const)
+    assert.equal(cardNamed(text), key, String(text));
+});
+
+test("a piece in no map is filed under the card its branch or PR names, and its earlier record moves with it", t => {
+  const f = fixture(t), previous = process.env.KIT_MAIN_ROOT, board = join(f.main, ".scratch/scoreboard");
+  process.env.KIT_MAIN_ROOT = f.main;
+  t.after(() => { if (previous === undefined) delete process.env.KIT_MAIN_ROOT; else process.env.KIT_MAIN_ROOT = previous; });
+  const rounds = (path: string) => JSON.parse(readFileSync(join(board, path), "utf8")).rounds;
+  const add = (record: ScoreRecord) => { record.rounds += 1; };
+  // The branch names it, and wins from the PR text.
+  kitScore({ branch: "fix/tools-646-names", about: ["IDEA-3"], root: f.root }, add);
+  assert.equal(rounds("TOOLS-646/fix%2Ftools-646-names.json"), 1);
+  // First unknown, then the PR's title names the card: one record goes on, in the card's folder.
+  kitScore({ branch: "fix/names", root: f.root }, add);
+  assert.equal(rounds("_untracked/fix%2Fnames.json"), 1);
+  kitScore({ branch: "fix/names", about: ["File reviews", "- First\n- Second (IDEA-9)"], root: f.root }, add);
+  assert.equal(rounds("IDEA-9/fix%2Fnames.json"), 2);
+  assert.equal(existsSync(join(board, "_untracked/fix%2Fnames.json")), false);
+  // A later writer without the PR text (kit ux) finds the same record.
+  kitScore({ branch: "fix/names", root: f.root }, add);
+  assert.equal(rounds("IDEA-9/fix%2Fnames.json"), 3);
+  // A text that names two cards names none.
+  kitScore({ branch: "fix/both", about: ["TOOLS-1 and TOOLS-2"], root: f.root }, add);
+  assert.equal(rounds("_untracked/fix%2Fboth.json"), 1);
 });
 
 test("scoreReview reads a notes-only result.md without findings.json as zero counts, not unreadable", t => {

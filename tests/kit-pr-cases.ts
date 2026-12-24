@@ -2986,6 +2986,10 @@ if (mine()) test("the scoreboard record gets the PR, tier, CI result, merge SHA 
   const lead = fixture(t), waived = lead.run(["--waive", "1 finding: accepted for ticket 02."], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report });
   assert.equal(waived.status, 0, waived.stderr);
   assert.equal(JSON.parse(readFileSync(join(lead.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8")).landed.waived, "1 finding: accepted for ticket 02.");
+  const titled = fixture(t), carded = titled.run(["--title", "File reviews under their card (TOOLS-646)"]);
+  assert.equal(carded.status, 0, carded.stderr);
+  const filed = JSON.parse(readFileSync(join(titled.main, ".scratch/scoreboard/TOOLS-646/feature%2Fkit-pr.json"), "utf8"));
+  assert.equal(filed.landed.ci, "pass");
   const failed = fixture(t), ci = failed.run([], { FAKE_FAIL: "wait" });
   assert.equal(ci.status, 1);
   const { landed: failedLanding } = JSON.parse(readFileSync(join(failed.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8"));

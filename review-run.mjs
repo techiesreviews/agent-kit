@@ -23,7 +23,7 @@ import { branchRisk, loopBriefSection, loopReviewerNote, parseMarks, roundLimit,
 import { docsOnly as docsOnlyChange, parseChanges, reviewKinds, secondLookEffort, secondLookPick, secondLookTable } from "./pr-tier.mjs";
 import { durationMilliseconds } from "./sol-run.mjs";
 
-const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
+const { cardNamed, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
 );
 
@@ -52,6 +52,15 @@ function scopeBuilders(root, scope) {
   return log.status === 0 ? coAuthorModels(log.stdout) : null;
 }
 
+// The title and body of the PR under review, which may name its card. The scoreboard is a side record: without an answer it goes without.
+function prText(pr, program, root, env) {
+  try {
+    const seen = spawnSync(program.command, [...program.args, "pr", "view", pr, "--json", "title,body"], { cwd: root, env, encoding: "utf8", timeout: 20_000 });
+    const { title, body } = JSON.parse(seen.stdout);
+    return [title, body];
+  } catch { return []; }
+}
+
 // One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
 // model, its CLI and any effort, so no ASE_AGENT_CLI can redirect it, and marks its evidence folder with the
 // branch and PR it looked at (one GPT second look per PR is told from these marks).
@@ -60,6 +69,8 @@ async function reviewOnce(flags, look, io) {
   let evidence = "none", temporary, status = 1, reason = "review failed", label, budget, env, model, effort, reviewedHead, branchName = "";
   let previous = null, round = 1, loopMeta = {}, sinceHead = null, ledger, outOfCredit = false, kept = false, spawned = false, unavailable = false, stderr = "", timedOut = false;
   const ticket = flags.ticket;
+  // What may name the card this review is filed under: kit pr hands it over (flags.about), a review of a PR reads the PR.
+  let about = flags.about;
   try {
     // The default base comes from the settings file; a settings problem is a failure, not a usage error.
     if (flags.base === undefined && flags.commit === undefined) flags.base = `origin/${kitBranch()}`;
@@ -185,6 +196,7 @@ async function reviewOnce(flags, look, io) {
       // Without gh (Windows), gh-rest.mjs posts through GitHub's API; with no token either, the review stands unposted.
       // kit pr hands its in-process review the token it found (flags.ghEnv), for this call only.
       const ghEnv = { ...kitGhEnv(env, root), ...flags.ghEnv }, program = kitGhCommand(ghEnv);
+      if (!ticket && !cardNamed(branchName)) about ??= prText(flags.pr, program, root, ghEnv);
       const posted = spawnSync(program.command, [...program.args, "pr", "comment", flags.pr, "--body-file", body], { cwd: root, env: ghEnv, encoding: "utf8" });
       if (program.rest && posted.status === ghRestNoToken) say(`review: not posted on PR #${flags.pr}: ${posted.stderr.trim()}`);
       else if (posted.error || posted.status !== 0) throw new Error(`gh pr comment failed: ${posted.error?.message || posted.stderr.trim() || posted.status}`);
@@ -222,7 +234,7 @@ async function reviewOnce(flags, look, io) {
       if (cleanup) problem(`removing ${temporary} failed: ${cleanup}`);
       if (record) {
         say(countsLine(record));
-        kitScore({ ticket }, score => scoreReview(score, evidence));
+        kitScore({ ticket, about }, score => scoreReview(score, evidence));
       }
       if (look && status === 0 && !outOfCredit) mark(true);
     } catch (error) {
