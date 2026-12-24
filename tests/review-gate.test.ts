@@ -23,6 +23,12 @@ test("a clean review passes with nothing said, and the verdict is approved with 
   assert.match(verdict.line, /^Reviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved$/);
   assert.match(verdict.block, /^<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved\n\n/);
   assert.match(verdict.block, /<!-- \/review-loop -->$/);
+  // The reviewed commit goes last, where kit release-check reads it.
+  const head = "a".repeat(40);
+  assert.ok(g.verdict({ review: true, tier: "full", base: "dev", head })!.block.endsWith(`\n\nReviewed head: ${head}\n<!-- /review-loop -->`));
+  const empty = gate();
+  empty.nothingToReview();
+  assert.ok(empty.verdict({ review: true, tier: "full", base: "dev", head })!.block.endsWith(`is empty).\n\nReviewed head: ${head}\n<!-- /review-loop -->`));
 });
 
 test("a blocker with no waiver stops the landing; nits alone go to follow-ups", () => {

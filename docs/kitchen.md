@@ -357,8 +357,8 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   exactly `origin/<land>` before `origin/<release>` is merged into it), and a project's own live
   deploy command starts with `scripts/agents/kit release-check` (a clean tree outside `.scratch/`,
   HEAD exactly `origin/<release>` after a fetch, its newest landing beyond docs reviewed by
-  `kit pr`), so nothing unsaved or unreviewed goes live. A preview deploy from a landing branch that is not live runs no check. Only a
-  lead may pass it with `--waive "<reason>"`, which its `RESULT:` line names; `kit pr --release
+  `kit pr`), so nothing unsaved or unreviewed goes live (a rerun after kit pr merged main into the
+  cut says to cut it again from `origin/<land>`). A preview deploy runs no check. Only a lead may pass it with `--waive "<reason>"`, which its `RESULT:` line names; `kit pr --release
   --waive` hands the reason on, so one waiver covers both the review findings and the check.
   The release joins `origin/<release>` by one merge into the cut and lands once CI passes as a merge commit,
   never a rebase or squash; `kit pr --sync-main` lands a merge of main into dev, kit's or one made by hand (README, "Releases").

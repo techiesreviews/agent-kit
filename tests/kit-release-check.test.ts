@@ -156,7 +156,7 @@ test("an origin that does not answer fails after KIT_RELEASE_CHECK_TIMEOUT secon
   const started = Date.now(), result = f.run([], { KIT_RELEASE_CHECK_TIMEOUT: "1" });
   assert.ok(Date.now() - started < 5000, `took ${Date.now() - started} ms`);
   assert.equal(result.status, 1);
-  assert.equal(lastLine(result.stdout), "RESULT: fail could not fetch origin (no answer within 1 seconds): try again once origin answers");
+  assert.equal(lastLine(result.stdout), "RESULT: fail could not fetch origin (no answer within 1 second): try again once origin answers");
   // A limit that is no positive number keeps the 120-second default: a helper that answers nothing within 2 seconds
   // fails as git's own error, not as a timeout.
   writeFileSync(stall, "#!/bin/sh\nsleep 2\n");
@@ -453,7 +453,42 @@ test("a landing without a review is refused, and a lead's waiver names it", t =>
 
 test("where one branch is live, the advice names kit pr alone", t => {
   const f = onGitHub(t, { land: "main", release: "main" }); f.push("app.js"); f.say([]);
-  assert.match(lastLine(f.check().stdout), /without a review: land a fix or a revert with kit pr, which reviews it$/);
+  assert.match(lastLine(f.check().stdout), /without a review: revert it with kit pr, then land it again through kit pr, which reviews it$/);
+});
+
+test("a review that never finished, or that saw another commit, does not count", t => {
+  const f = onGitHub(t); f.push("app.js");
+  const head = "a".repeat(40), other = "b".repeat(40);
+  const block = (text: string) => pull(`Words\n\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`, { head: { sha: head } });
+  const cases: [string, RegExp | null][] = [
+    ["Verdict: pending (the new head is not reviewed yet)", /PR #7 put [a-f0-9]{7} on main before its review passed: /],
+    ["Verdict: not approved (2 open findings at the new head)", /before its review passed: /],
+    [`Reviewed with review-loop: 1 round.\n\nReviewed head: ${other}`, /PR #7 put [a-f0-9]{7} on main with commits its review never saw: /],
+    [`Reviewed with review-loop: 1 round.\n\nReviewed head: ${head}`, null],
+  ];
+  for (const [text, words] of cases) {
+    f.say([block(text)]);
+    const result = f.check();
+    assert.equal(result.status, words ? 1 : 0, result.stdout);
+    if (words) assert.match(lastLine(result.stdout), words);
+  }
+});
+
+test("a landing that changes nothing is passed over, and one whose parent is missing is asked about", t => {
+  const f = onGitHub(t), code = f.push("app.js");
+  f.git("commit", "-q", "--allow-empty", "-m", "nothing");
+  const tree = f.git("rev-parse", "HEAD^{tree}");
+  f.git("reset", "-q", "--hard", f.git("commit-tree", tree, "-p", "HEAD", "-p", code, "-m", "merge of nothing"));
+  f.git("push", "-q", "origin", "HEAD:main"); f.say([]);
+  assert.equal(f.check().status, 1);
+  assert.deepEqual(f.asked(), [`acme/site api repos/acme/site/commits/${code}/pulls`]);
+  // The first commit of a history has no parent to compare with.
+  const root = f.git("commit-tree", tree, "-m", "first");
+  f.git("reset", "-q", "--hard", root); f.git("push", "-q", "-f", "origin", "HEAD:main");
+  const result = f.check();
+  assert.equal(result.status, 1);
+  assert.match(lastLine(result.stdout), /is on main without a PR/);
+  assert.equal(f.asked().at(-1), `acme/site api repos/acme/site/commits/${root}/pulls`);
 });
 
 test("docs-only landings are passed over, down to the newest one that is more", t => {
@@ -474,4 +509,15 @@ test("GitHub not answering is refused with try again; --land and an origin elsew
   f.git("remote", "set-url", "origin", f.origin);
   assert.equal(f.check().status, 0);
   assert.equal(f.asked().length, before);
+});
+
+test("a slow or garbled GitHub says to try again; a machine without access is told to get it", t => {
+  const f = onGitHub(t), gh = join(f.dir, "bin/gh"); f.push("app.js");
+  const answers = (script: string) => { writeFileSync(gh, `#!/bin/sh\n${script}\n`); return lastLine(f.check([], { KIT_RELEASE_CHECK_TIMEOUT: "1" }).stdout); };
+  const started = Date.now();
+  assert.match(answers("exec sleep 5"), /\(no answer within 1 second\): try again once GitHub answers$/);
+  assert.ok(Date.now() - started < 4500, `took ${Date.now() - started} ms`);
+  assert.match(answers("echo oops"), /\(its answer could not be read\): try again once GitHub answers$/);
+  for (const words of ["To get started with GitHub CLI, please run:  gh auth login", "gh: Bad credentials (HTTP 401)", "gh: Not Found (HTTP 404)"])
+    assert.match(answers(`echo "${words}" >&2; exit 4`), /: give this machine GitHub access \(gh auth login or GH_TOKEN\), or a lead passes it with --waive$/);
 });

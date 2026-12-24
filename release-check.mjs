@@ -65,7 +65,7 @@ function problems(root, { land, env: given, git: [program, ...before] }) {
     return { found };
   }
   if (fetch.status !== 0) {
-    const reason = kitHideUserInfo(fetch.error?.code === "ETIMEDOUT" ? `no answer within ${fetch.seconds} seconds`
+    const reason = kitHideUserInfo(fetch.error?.code === "ETIMEDOUT" ? `no answer within ${plural(fetch.seconds, "second")}`
       : fetch.error ? fetch.error.message : fetch.stderr.trim().split(/\r?\n/).at(-1) || `git fetch exited ${fetch.status}`);
     found.push({ what: `could not fetch origin (${reason})`, advice: "try again once origin answers" });
     return { found };
@@ -131,17 +131,34 @@ function unreviewed(root, { release, landing, settings, env, git }) {
   let pulls;
   try { pulls = asked.status === 0 ? JSON.parse(asked.stdout) : undefined; } catch { /* Not an answer. */ }
   if (!Array.isArray(pulls)) {
-    const reason = kitHideUserInfo(asked.error?.code === "ETIMEDOUT" ? `no answer within ${seconds} seconds`
+    const reason = kitHideUserInfo(asked.error?.code === "ETIMEDOUT" ? `no answer within ${plural(seconds, "second")}`
       : asked.error?.message || asked.stderr.trim().split(/\r?\n/).at(-1) || "its answer could not be read");
-    return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: "try again once GitHub answers" };
+    // Trying again helps only where GitHub was slow or broken; a machine without access needs the access first.
+    const later = asked.status === 0 || asked.error?.code === "ETIMEDOUT" || /\bHTTP 5\d\d\b|error connecting to|dial tcp/i.test(asked.stderr ?? "");
+    return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: later ? "try again once GitHub answers"
+      : "give this machine GitHub access (gh auth login or GH_TOKEN), or a lead passes it with --waive" };
   }
   const landed = pulls.filter(pull => pull.merged_at && pull.base?.ref === release);
-  if (landed.some(pull => pull.body?.includes("<!-- review-loop -->"))) return undefined;
-  const advice = landing === release ? "land a fix or a revert with kit pr, which reviews it"
+  const states = landed.map(pull => ({ number: pull.number, missing: reviewMissing(pull) }));
+  if (states.some(state => !state.missing)) return undefined;
+  const advice = landing === release ? "revert it with kit pr, then land it again through kit pr, which reviews it"
     : `land what is missing on ${landing} with kit pr, then kit pr --release, which reviews the release`;
-  return landed.length
-    ? { what: `PR #${landed[0].number} put ${short} on ${release} without a review`, advice }
+  return states.length
+    ? { what: `PR #${states[0].number} put ${short} on ${release} ${states[0].missing}`, advice }
     : { what: `${short} is on ${release} without a PR, so without a review`, advice };
+}
+
+/**
+ * What is wrong with the review in a merged PR's text, in words that follow "put <commit> on <branch>", or undefined when the
+ * review covers what landed. kit pr starts the block with "Verdict:" only while a new head waits for its review or after that
+ * review stopped the landing. A block without "Reviewed head" is from before kit pr wrote it, so its verdict alone counts.
+ */
+function reviewMissing(pull) {
+  const block = /<!-- review-loop -->\s*([\s\S]*?)(?:<!-- \/review-loop -->|$)/.exec(pull.body ?? "")?.[1];
+  if (block === undefined) return "without a review";
+  if (block.startsWith("Verdict:")) return "before its review passed";
+  const head = /^Reviewed head: ([a-f0-9]{40,64})$/m.exec(block)?.[1];
+  return head && head !== pull.head?.sha ? "with commits its review never saw" : undefined;
 }
 
 /**

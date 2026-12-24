@@ -109,9 +109,10 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
     },
     /**
      * Rule: the PR says how it was reviewed. The line and the block (between review-loop markers) for this head, or null when
-     * there is nothing to say. `review` is whether the tier has Claude's review, `tier` the PR's tier, `base` the landing branch.
+     * there is nothing to say. `review` is whether the tier has Claude's review, `tier` the PR's tier, `base` the landing branch,
+     * `head` the reviewed commit: kit release-check compares it with the commit that landed.
      */
-    verdict({ review, tier, base }) {
+    verdict({ review, tier, base, head }) {
       // A tier with no Claude review (docs) still says what the second look did; with nothing to say, no block.
       const skippedTier = !review && !summary && !nothing && Boolean(secondModel || secondSkipped);
       if (!summary && !nothing && !skippedTier) return null;
@@ -127,8 +128,9 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       const skipped = secondSkipped ? `${secondSkipped}\n\n` : "";
       // The model that took the second look, in plain words, so the PR says who looked after Claude.
       const looked = secondModel ? `Second look by ${secondModel} (${lookFamilyWords(secondModel)}).\n\n` : "";
-      const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}\n<!-- /review-loop -->`
-        : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}\n<!-- /review-loop -->`;
+      const seen = head ? `\n\nReviewed head: ${head}` : "";
+      const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}${seen}\n<!-- /review-loop -->`
+        : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}${seen}\n<!-- /review-loop -->`;
       return { line, block };
     },
   };
