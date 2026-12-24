@@ -1067,7 +1067,9 @@ if (mine()) test("explicit title wins; latest subject is the fallback; existing 
 });
 
 if (mine()) test("a release with --no-merge opens but never waits or merges", t => {
-  const f = fixture(t), result = f.run(["--base", "main", "--release", "--no-merge"]);
+  const f = fixture(t), result = f.run(["--base", "main", "--release", "--no-merge", "--title", "Release, last with TOOLS-646"]);
+  // A release carries many pieces: the one card its title names does not get its record.
+  assert.ok(!existsSync(join(f.main, ".scratch/scoreboard/TOOLS-646")));
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok opened #73/);
   assert.equal(f.ghCalls("merge").length, 0); assert.equal(f.calls().some(call => call.args[0] === "wait"), false);
   assert.ok(f.ghCalls("create")[0].args.includes("main"));
@@ -2986,6 +2988,10 @@ if (mine()) test("the scoreboard record gets the PR, tier, CI result, merge SHA 
   const lead = fixture(t), waived = lead.run(["--waive", "1 finding: accepted for ticket 02."], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report });
   assert.equal(waived.status, 0, waived.stderr);
   assert.equal(JSON.parse(readFileSync(join(lead.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8")).landed.waived, "1 finding: accepted for ticket 02.");
+  const titled = fixture(t), carded = titled.run(["--title", "File reviews under their card (TOOLS-646)"]);
+  assert.equal(carded.status, 0, carded.stderr);
+  const filed = JSON.parse(readFileSync(join(titled.main, ".scratch/scoreboard/TOOLS-646/feature%2Fkit-pr.json"), "utf8"));
+  assert.equal(filed.landed.ci, "pass"); assert.ok(!existsSync(join(titled.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json")));
   const failed = fixture(t), ci = failed.run([], { FAKE_FAIL: "wait" });
   assert.equal(ci.status, 1);
   const { landed: failedLanding } = JSON.parse(readFileSync(join(failed.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8"));
@@ -5079,7 +5085,7 @@ const finalLine = (output: Run) => output.stdout.trim().split("\n").at(-1)!;
 const landedNote = /Landed in https:\/\/github\.com\/test\/repo\/pull\/73 \(merge commit abcdef0123456789abcdef0123456789abcdef01\)/;
 
 if (mine()) test("on Orbit, a landed PR closes its card: Done, a note with the PR link and merge SHA, no claim; the brief enters no commit", async t => {
-  const { card, pr, brief, orbit, git, log, body } = await orbitPr(t);
+  const { card, pr, brief, orbit, git, log, body, main } = await orbitPr(t);
   const task = card({ title: "Card title", description: "Claimed by: ak-14\n\n## Files\n\n- `feature.txt`\n\n## Done when\n\n- done" }, "In Progress");
   const output = await pr(["--ticket", brief()]);
   assert.equal(output.status, 0, output.all);
@@ -5092,6 +5098,7 @@ if (mine()) test("on Orbit, a landed PR closes its card: Done, a note with the P
   assert.match(log(), /card=KIT-1 action=close fields=status_id,description who=ak-14 result=ok/);
   assert.match(body(), /^Ticket: Card title \(\.scratch\/kit-tickets\/KIT-1\.md\)$/m);
   assert.doesNotMatch(git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
+  assert.equal(JSON.parse(readFileSync(join(main, ".scratch/scoreboard/KIT-1/KIT-1.json"), "utf8")).landed.ci, "pass");
 });
 
 if (mine()) test("on Orbit, a landing comment Orbit refuses after the card is Done leaves the card Done and says only the comment is missing", async t => {

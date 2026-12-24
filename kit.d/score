@@ -12,7 +12,8 @@ const { kitRoot, kitMainRoot, kitMaps, kitProjects, kitResult, kitSettings, kitS
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const usage = "Usage: kit score [map] [--json] [--snapshot] [--html [--out FILE]]\n       kit score --all [--json] [--html [--out FILE]]\n" +
-  "Records: main root .scratch/scoreboard/<map>/<ticket-slug>.json (no map: every map with records).\n" +
+  "Records: main root .scratch/scoreboard/<map>/<ticket-slug>.json (no map: every map with records);\n" +
+  "a piece in no map is under the Orbit card its branch or PR names, else under _untracked; each card is listed as a map is.\n" +
   "--json prints the merged data; --snapshot writes <maps>/<map>/build/scoreboard.json for the lead to commit.\n" +
   "--html writes the build's page (one self-contained HTML file) to main root .scratch/scoreboard/<map>/page.html or FILE and prints its path.\n" +
   "--all reads every project in the machine's projects.json where its records are (its main folder's .scratch/scoreboard/ and\n" +

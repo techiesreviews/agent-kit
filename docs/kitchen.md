@@ -327,8 +327,8 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   extras), then a two-line plain note to Lex (see [Messages to Lex](#messages-to-lex)): what was done, and whether he
   would notice anything; a screenshot contact sheet through `html_render` only when something visible changed. Lex's
   corrections go to the chat memory, which the weekly learning reads.
-- **Scoreboard:** `kit score [map]` prints what the kit recorded per piece (builder, time, review rounds, findings by
-  kind, cost where known, landing); `--html` makes the build page the lead shows with T3 `html_render`.
+- **Scoreboard:** `kit score [map]` prints the record per piece, under its map or card (builder, time, review
+  rounds, findings by kind, cost where known, landing); `--html` makes the build page the lead shows with T3 `html_render`.
 - **The desk:** the lead tells Lex the change is ready to try in a desk thread, with the prototype beside it (where to
   try it: extras) and a plain what-to-test list (what a user could notice, where to look, what to try). First the lead
   runs the project's whole user-level check on the landing branch, where it has one (extras), and sends its summary
