@@ -238,8 +238,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   starts as given, as before.
 - A machine without `gh` (LexTop's Windows) still runs `kit pr`, `kit review --pr` and `kit wait ci`: when `PATH` has
   no `gh` (on Windows no `gh.exe` or `gh.com`), or with `KIT_GH=rest`, the kit does the few gh commands it uses
-  itself through GitHub's API (`gh-rest.mjs`; `KIT_GH_API` points it elsewhere, for tests; `KIT_GH_TIMEOUT` limits each request, in seconds, 60 by default). Its token is `GH_TOKEN` or
-  `GITHUB_TOKEN` (`GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` off github.com), else the one git's credential
+  itself through GitHub's API (`gh-rest.mjs`; `KIT_GH_API` points it elsewhere, for tests;
+  `KIT_GH_TIMEOUT` limits each request, in seconds, 60 by default). Its token is `GH_TOKEN` or `GITHUB_TOKEN` (`GH_ENTERPRISE_TOKEN` or `GITHUB_ENTERPRISE_TOKEN` off github.com), else the one git's credential
   helper keeps for the host (`git credential fill`, never asking). The token goes only to those calls and is never
   printed or written down. With no token at all, `kit pr` still pushes the branch, prints the PR's title and body and
   ends with `RESULT: fail pushed <branch> <sha>; PR not opened (…): open it at <compare link>, or set GH_TOKEN and run
@@ -638,12 +638,14 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   (`scripts/agents/kit release-check && <deploy>`); `kit pr --release` runs `kit release-check --land` before it
   opens the release PR, so the release is cut from exactly what landed (then `origin/<release>` is merged into it, never replayed; see "Releases" below for how it lands).
   It pushes nothing; ignored files (a built `dist/`) do not count.
-  Without `--land`, and with a GitHub origin, it also fails when the newest landing on `<release>` that is more than docs had no
-  review (TOOLS-647): it came in without a PR, or its PR lacks the review `kit pr` writes into it, or that review
-  is still pending, was stopped, or saw another head than the one that landed. It asks GitHub, and fails when GitHub does not
-  answer; a machine without GitHub access is told to get it. It looks at that one landing only: an unreviewed one below a reviewed one passes.
-  What counts as docs is what the project's settings said before each landing, and a change to those settings is never docs.
-  A shallow clone that ends before that landing fails until it has the full history (`git fetch --unshallow origin`).
+  Without `--land`, and with a GitHub origin, it also fails when the newest landing on `<release>` that is more than
+  docs had no review (TOOLS-647): it came in without a PR, or its PR lacks the review `kit pr` writes into it, or got
+  only a docs check, or that review is still pending, was stopped, or saw another head than the one that landed. It
+  asks GitHub, and fails when GitHub does not answer; a machine without GitHub access is told to get it. It looks at
+  that one landing only: an unreviewed one below a reviewed one passes.
+  What counts as docs is what the project's settings said before each landing, and a change to those settings is never
+  docs, here and in `kit pr`. A shallow clone (a CI checkout) fetches the history it lacks, and fails only when origin
+  does not send it.
   Only a `*-lead` owner may pass it with
   `--waive "<reason>"`, which its `RESULT:` line names with what was let through; `kit pr --release --waive` hands
   its reason on, so one waiver covers both the review findings and the check.
