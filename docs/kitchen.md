@@ -29,7 +29,7 @@ detail](#the-steps-in-detail) below hold what each step uses and when it is done
    and what it printed, what it clicked on the preview), in its report and the PR text. Checks passing is
    not proof on its own; a bug fix shows its failing test first. A change to what a person sees gets
    `kit ux`, the automatic UX check, before it lands.
-5. **Land.** `kit pr`: the checks, the UX check's result for a visible change, the Opus review, the
+5. **Land.** `kit pr`: the checks, the UX check's result for a visible change, the main review, the
    second look, GitHub's checks, merge. A direct project is live here.
 6. **Lex tries it.** A desk thread with the preview link, the prototype beside it, what to click and what
    to see.
@@ -59,19 +59,19 @@ says where its job went.
   he must act on them. What a message to him holds and how it reads: [Messages to
   Lex](#messages-to-lex), which wins over every other line of this rulebook for what a message to him
   holds and how it reads.
-- **Plain English** (Lex, 2026-10-30): every ticket, doc, code comment, commit message, PR text,
+- **Plain English** (Lex, 2026-12-24): every ticket, doc, code comment, commit message, PR text,
   and review finding is in plain English, since Lex reads them; a message to Lex follows [Messages to
-  Lex](#messages-to-lex) (caveman bullets in plain words). Talk between agents
-  (a brief, a child's report to its lead) is the short English `kit brief` sets (`KIT_TALK_STYLE=plain`
-  turns it off), never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
+  Lex](#messages-to-lex) (short, full sentences). Talk between agents
+  (a brief, a child's report to its lead) is plain English too; `KIT_TALK_STYLE=en` sets
+  very short English there, never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
 - **Every card takes [the road](#the-road-seven-steps)** (Lex, 2026-11-14): a grill for Lex in
   its own desk thread before any helper starts, a prototype he tries first for anything he sees or clicks,
   and proof lines per "Done when" item in every helper's report and PR.
 - **Briefs come from the kit** (Lex, 2026-10-31): every child's brief is the output of
   `scripts/agents/kit brief <ticket> [--stage build|review|second-look|fix] [--note "<text>"]`, never
   retyped, so a rule changes once, in the kit. The `brief-guard` hook refuses a `delegate_task` or
-  `Agent` brief without its `kit-brief:` marker line; a research, review-only or question task starts
-  with `kit-brief: none (<reason>)`.
+  `Agent` brief without its `kit-brief:` marker line; a review-only or question
+  task starts with `kit-brief: none (<reason>)`, and `role: "research"` needs none.
 - **Builds run as T3 helper threads** (Lex, 2026-11-13): in a T3 session every build runs as its own
   helper thread, a `delegate_task` with `isolation: "worktree"` and the `kit brief` output as its task,
   and work on LexTop goes through T3's environment link (`t3_environment_links`, then `delegate_task`
@@ -84,7 +84,7 @@ says where its job went.
   line is run again in the foreground until the job's RESULT line. The `stop-guard` hook refuses a
   turn end while such a job runs (it gives way past the job's time limit, after six refusals in a
   row, or with `KIT_ALLOW_STOP=1`).
-- **Messages to Lex** (Lex, 2026-11-05): only what matters to him, question first, caveman bullets;
+- **Messages to Lex** (Lex, 2026-11-05): only what matters to him, question first, full sentences;
   the rule is under [Messages to Lex](#messages-to-lex) below.
 - **Private repos land directly on main** (Lex, 2026-11-05): a project in a private GitHub repo sets
   `"branches": { "land": "main", "release": "main", "direct": true }`; its PRs then go straight into main
@@ -136,12 +136,12 @@ says where its job went.
 
 ## Messages to Lex
 
-<!-- messages-to-lex:start v1 -->
+<!-- messages-to-lex:start v2 -->
 - Only what matters to him. Start with the question, or what he must do (test, do or answer).
-- Add a recommendation when it fits.
-- Caveman style, short bullets, plain words (he is not technical). He asks if he wants more context.
+- Number the choices. Add a recommendation when it fits.
+- Short, plain, full sentences (he is not technical), under 120 words. He asks if he wants more context.
 - Leave out internal process (review rounds, waivers, SHAs, file paths) unless he must act on it.
-- Example: "Keep the old export button or remove it?" / "Both do the same." / "Recommend: remove it."
+- Example: "Shall I remove the old export button? Both buttons do the same. I recommend removing it."
 <!-- messages-to-lex:end -->
 
 The two-line status notes (the after-merge note, the Board drive's check-in) keep their two-line shape (done, then running/next); when the lead passes them on, anything he must answer or do goes first.
@@ -152,11 +152,11 @@ undoes a newer rule.
 
 ## Review loop
 
-<!-- review-loop:start v4 -->
+<!-- review-loop:start v5 -->
 - Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
-- One reviewer at a time: Claude Opus through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09; Claude Opus stays the main reviewer. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `second look: skipped (<reason>)`, never a silent swap. For a big or risky change, `kit review --second gpt` asks GPT on purpose.
+- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `second look: skipped (<reason>)`, never a silent swap. For a big or risky change, `kit review --second gpt` asks GPT.
 - The builder checks each finding and its severity itself (blocker, should or nit), downgrades the rare-path ones, fixes with the smallest change, and declines with evidence.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
@@ -179,8 +179,8 @@ tells Lex both sides by hand.
 
 ## Who cooks (pins from 2026-10-22)
 
-`kit review` defaults to these pins (`kit review --help`), so a review needs `ASE_REVIEW_MODEL` only for the second
-opinions below. `kit brief` names the builder and reviewer from the "Builder, every build" and "Review, every change"
+`kit review` defaults to these pins (`kit review --help`), so set `ASE_REVIEW_MODEL` only for second
+opinions. `kit brief` reads the "Builder, every build" and "Review, every change"
 rows here (a row with the same role in the project's extras wins). The shared `lex-coding` skill holds the same table
 for all of Lex's projects.
 
@@ -189,8 +189,8 @@ for all of Lex's projects.
 | Role | Model | How |
 | --- | --- | --- |
 | Lead | the selected model | runs the road; never builds and reviews the same change |
-| Builder, every build | `claude-opus-5-5`, high | a T3 helper thread with the `kit brief` output (Lex, 2026-11-13: Opus builds everything; the free-model chores were dropped) |
-| Review, every change | `claude-opus-5-5`, high | default (`kit review`, Lex 2026-11-13; `ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
+| Builder, every build | `claude-opus-5-5`, high; medium for small docs/CSS (TOOLS-514) | a T3 helper thread with the `kit brief` output (Lex, 2026-11-13: Opus builds everything) |
+| Review, every change | `claude-opus-5-5`, high | `claude-sonnet-5-5` when Opus co-authored the commits (Lex, 2026-12-12); `kit review` (`ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
 | Second opinion: a big or risky change, on purpose | `gpt-6.1-sol`, high, through Codex (GPT may review since 2026-11-09, Lex) | `kit review --second gpt [--pr N]`: the kind's GPT model from [`second-look.json`](../second-look.json), even when the PR already had its GPT look (never for a docs-only change), and no other model in its place; it is the PR's second look, which `kit pr` reuses on the same HEAD |
 | Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block and get fix rounds like Claude's, and the PR says which model looked. Cost guard: GPT never for a docs-only change (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`, even when the project sets `paths.docs`) and once per PR, except as the last resort after the free OpenCode model fails (Lex, 2026-11-12); a model that cannot run hands over to the next; none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`): `second look: skipped (<reason>)`. The whole order and its limits: `kit review --help`. The lead updates the table when new models appear |
 | UX and design review | `claude-opus-5-5`, medium | `kit ux` (step 4) |
@@ -374,7 +374,7 @@ Claude gets `/name`, Codex `$name`, and a model without skills (OpenCode, Grok) 
 skill advice:** where a skill suggests what a house rule forbids (a toast, say, against "no toasts, feedback in
 place"), the house rule wins.
 
-- **Talk style** (the style line): caveman.
+- **Talk style** (only with `KIT_TALK_STYLE=en`): caveman.
 - **Any UI build or styling** (CSS, UI and component files, or styling words in the card): good-css,
   emil-design-foundations, emil-ui-polish; by topic, only when the change touches UI: forms, inputs and buttons
   (emil-forms-and-inputs), type (emil-typography), colour and tokens (emil-color), menus, popovers, panels and dialogs

@@ -223,6 +223,13 @@ if [[ -n $playwright ]]; then
 fi
 export KIT_LIB="$KIT_HOME/kit-lib.sh" KIT_LIB_MJS="$KIT_HOME/kit-lib.mjs"
 
+# Git Bash numbers processes its own way, and Windows knows only the number in winpid (no other system has that file).
+if [[ $command == wait && ${1-} == pid && ${2-} =~ ^[0-9]+$ && -r ${KIT_PROC_DIR:-/proc}/$2/winpid ]]; then
+  windows_pid=''
+  IFS= read -r windows_pid < "${KIT_PROC_DIR:-/proc}/$2/winpid" || true
+  [[ ! $windows_pid =~ ^[0-9]+$ ]] || set -- pid "$windows_pid" "${@:3}"
+fi
+
 # A coprocess lets the parent remember the last line without buffering stdout.
 # Preserve stdin explicitly: a coprocess otherwise replaces it with a pipe.
 exec {input_fd}<&0

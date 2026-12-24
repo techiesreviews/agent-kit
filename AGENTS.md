@@ -3,7 +3,7 @@
 Kitchen rulebook: `scripts/agents/kit rulebook` (the road, who decides, builder and reviewer pins).
 Agent commands: `scripts/agents/kit --help`; `scripts/agents/kit <command> --help` for one.
 Review loop: `scripts/agents/kit rulebook`, section "Review loop" (3 fix rounds, 5 only for risk; stop when only nits are left; one reviewer; a findings ledger in the PR).
-Reviewers: GPT may review since 2026-11-09 (Lex): the second look tries GPT through Codex first, and `kit review --second gpt` asks it on purpose; Claude Opus stays the main reviewer.
+Reviewers: GPT may review since 2026-11-09 (Lex): the second look tries GPT through Codex first, and `kit review --second gpt` asks it on purpose; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built.
 Glossary and decisions: [GLOSSARY.md](GLOSSARY.md) (the kit's words) and [docs/adr/](docs/adr/) (hard-to-undo decisions and why).
 
 ## This repo is the kit
@@ -22,10 +22,10 @@ Glossary and decisions: [GLOSSARY.md](GLOSSARY.md) (the kit's words) and [docs/a
 - **Paid skills never go in this repo** (Lex, 2026-10-29): the skills map (`skills.json`) names skills and gives the kit's own one-line fallback, never a skill's text; no `SKILL.md`, nothing under a `skills/` folder, and no text from a local skill, in any file, commit or test fixture. `.gitignore` keeps them out; `skill-guard.mjs` runs in CI (paths) and in `kit pr` (paths and, on a machine with skill folders, changed lines; licence texts are never compared, see the README). This repo never sets `skillGuard.allow` (a private project's own skills only). Tests use made-up skill text only.
 
 ## Messages to Lex
-<!-- messages-to-lex:start v1 -->
+<!-- messages-to-lex:start v2 -->
 - Only what matters to him. Start with the question, or what he must do (test, do or answer).
-- Add a recommendation when it fits.
-- Caveman style, short bullets, plain words (he is not technical). He asks if he wants more context.
+- Number the choices. Add a recommendation when it fits.
+- Short, plain, full sentences (he is not technical), under 120 words. He asks if he wants more context.
 - Leave out internal process (review rounds, waivers, SHAs, file paths) unless he must act on it.
-- Example: "Keep the old export button or remove it?" / "Both do the same." / "Recommend: remove it."
+- Example: "Shall I remove the old export button? Both buttons do the same. I recommend removing it."
 <!-- messages-to-lex:end -->

@@ -18,8 +18,8 @@ stayed unchanged for the quiet period (default 5s); a writer never seen holding 
 only by the quiet period. CI branch: branches.ci in scripts/agents/kit.json, else branches.land.
 --sha takes a full or short SHA (7+ characters); a short one is expanded through this project's git, else GitHub,
 and one neither knows fails at once. Without gh, ci asks GitHub's API itself with the token git uses for it.
-On Windows (no /proc) a pid wait asks Windows whether the process is still there, so pass its Windows pid
-(in Git Bash: cat /proc/<pid>/winpid), and an output wait finishes on the quiet period alone.`;
+On Windows (no /proc) a pid wait asks Windows whether the process is still there. It takes a Git Bash pid ($!)
+or a Windows pid; a number that is both counts as the Git Bash one. An output wait finishes on the quiet period alone.`;
 const args = process.argv.slice(2);
 const execute = promisify(execFile);
 const controller = new AbortController();

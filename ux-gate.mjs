@@ -2,8 +2,9 @@
 // checked them, and kit pr reads it. Every screen change gets the automatic UX check (Lex, TOOLS-235, 2026-11-14).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, matchesGlob } from "node:path";
+import { writeAtomic } from "./atomic-write.mjs";
 import { visiblePath } from "./pr-tier.mjs";
 
 /** The feature list kit ux reads; a project without it has nothing kit ux can try. */
@@ -88,7 +89,7 @@ export function coverageHash(root, base) {
  * null when the new one was saved.
  */
 export function saveUxResult(mainRoot, record) {
-  const file = resultFile(mainRoot, record.branch), temporary = `${file}.${process.pid}.tmp`;
+  const file = resultFile(mainRoot, record.branch);
   // Only a whole run that finishes speaks for a change. A run without the review, of named features only, or one that
   // did not finish leaves in place, for the very same change, a whole finished result (pass or fail) and any result
   // that did not pass on what it tried: so no later half run wipes a verdict.
@@ -96,8 +97,7 @@ export function saveUxResult(mainRoot, record) {
   const verdict = before && !before.unfinished && (!before.partial || before.ok !== true);
   if (verdict && (before.list ?? null) === (record.list ?? null) && sameFiles(before.files, record.files)) return before;
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(temporary, `${JSON.stringify({ ...record, at: new Date().toISOString() }, null, 2)}\n`);
-  renameSync(temporary, file);
+  writeAtomic(file, `${JSON.stringify({ ...record, at: new Date().toISOString() }, null, 2)}\n`);
   return null;
 }
 /** Whether two visible changes (visibleFiles) are the same paths with the same text. */

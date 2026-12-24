@@ -12,7 +12,8 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { constants, homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { durationMilliseconds, supervise } from "./sol-run.mjs";
+import { writeAtomic } from "./atomic-write.mjs";
+import { durationMilliseconds, killGroup, supervise } from "./sol-run.mjs";
 import { reviewComplete, reviewFormat, reviewScope } from "./review-brief.mjs";
 import { earlierReleaseCut } from "./review-loop.mjs";
 import { nextTalkStyle, talkStyleLine } from "./brief-lib.mjs";
@@ -461,7 +462,8 @@ export function runOutcome({ cli, code, problems = [], record = {}, log = "" }) 
 // kept. Each keeps its first 256 KiB. The helper prints how the command ended as one JSON line and exits once
 // that line is written.
 const groupRun = `
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
+${killGroup}
 const [limit, stdout, command, ...args] = process.argv.slice(1);
 const cap = 262144;
 let out = "", err = "", done = false;
@@ -469,7 +471,10 @@ const child = spawn(command, args, { detached: true, stdio: ["ignore", stdout ==
 const finish = end => {
   if (done) return;
   done = true;
-  if (child.pid) try { process.kill(-child.pid, "SIGKILL"); } catch {}
+  const ended = child.exitCode !== null || child.signalCode !== null;
+  if (child.pid) try { killGroup(child.pid, { ended }); } catch (error) {
+    if (!ended && error.code !== "ESRCH") err += "\\ncannot stop the command: " + error.message;
+  }
   process.stdout.write(JSON.stringify({ out, err, ...end }) + "\\n", () => process.exit(0));
 };
 process.stdout.on("error", () => process.exit(0));
@@ -611,18 +616,14 @@ Run focused unit files for the change (scripts/agents/kit unit --affected; if un
 Final report: at most 15 lines; changed files, behavior, validation and unresolved risks.
 `;
 
-/** The build contract with the talk style for this start: short English, or plain with KIT_TALK_STYLE=plain. */
+/** The build contract with the talk style for this start: plain English, or very short English with KIT_TALK_STYLE=en. */
 export function buildContractWithStyle(env = process.env) {
   return `${buildContract}${talkStyleLine(nextTalkStyle(env))}\n`;
 }
 
 function writeStatus(path, status, changes = {}) {
   Object.assign(status, changes, { updated: new Date().toISOString() });
-  const temporary = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporary, JSON.stringify(status, null, 2) + "\n", { flag: "wx" });
-    renameSync(temporary, path);
-  } finally { rmSync(temporary, { force: true }); }
+  writeAtomic(path, JSON.stringify(status, null, 2) + "\n");
 }
 
 function finalState(code) {
@@ -645,11 +646,13 @@ function printReport(out) {
   if (existsSync(output)) print(process.stdout, readFileSync(output, "utf8"));
 }
 
-function liveRunner(pid) {
+export function liveRunner(pid, platform = process.platform) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
-    const command = process.platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
+    const command = platform === "linux" ? readFileSync(`/proc/${pid}/cmdline`, "utf8")
+      : platform === "win32" ? execFileSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command",
+        `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`], { encoding: "utf8", windowsHide: true })
       : execFileSync("ps", ["-p", String(pid), "-o", "args="], { encoding: "utf8" });
     return command.includes("agent-run.mjs");
   } catch { return false; }
@@ -848,12 +851,12 @@ async function invokeAgent(adapter, args, descriptor, context) {
       cwd: options.worktree, input: descriptor, log, capture: adapter.capture,
       // A review's CLI leaves nothing running: OpenCode 2's private server goes with the call (no hang to the 90-minute limit).
       reap: options.kind === "review",
-      onSpawn: pgid => {
+      onSpawn: (pgid, kill) => {
         spawned = Date.now();
         update({ pgid });
         if (adapter.startTimeout) startTimer = setTimeout(() => {
           silent = true;
-          try { process.kill(-pgid, "SIGKILL"); } catch { /* It ended on its own. */ }
+          kill();
         }, adapter.startTimeout);
       },
       onOutput: sessionObserver(adapter, session => { clearTimeout(startTimer); update({ session }); }),

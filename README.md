@@ -111,10 +111,10 @@ failed. The weekly `kit sweep` bundle names a file flaky 3 or more times in 7 da
 
 ## Messages to Lex
 
-One short rule for every message to Lex (question or what he must do first, a recommendation, caveman bullets,
-no internal process): the "Messages to Lex" section of `docs/kitchen.md` is its only text. `kit rulebook` prints it,
+One short rule for every message to Lex (question or what he must do first, numbered choices, a recommendation, short
+full sentences, under 120 words, no internal process): the "Messages to Lex" section of `docs/kitchen.md` is its only text. `kit rulebook` prints it,
 every `kit brief` carries it, and `kit init` copies it into a project's `AGENTS.md` between markers. A later change
-to the rule reaches those copies the same way: the rule carries a version (`v1` in its start marker, raised with
+to the rule reaches those copies the same way: the rule carries a version (`v2` in its start marker, raised with
 every text change); `kit doctor` and `kit init --check` report a marked section with a lower version as outdated (not missing), and `kit init`
 updates it in place. A machine with an older kit never undoes a newer copy. A project whose "Messages to Lex" heading has no
 markers keeps its own words. A project set up before the rule gets the section like any new piece: `kit doctor`
@@ -166,7 +166,7 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
 - `kit brief <ticket> [--stage build|review|second-look|fix] [--note "<text>"]` prints the whole brief for a
   delegated child from the ticket, the project's settings and the rules: owner, worktree setup, pins, commands and
   evidence, the house rules, the wait rule, the skills for the ticket's files (the skills map, `skills.json`), the
-  talk style (short English) and the report's last line. A build brief also carries the grill and prototype step and
+  talk style (plain English; very short English with `KIT_TALK_STYLE=en`) and the report's last line. A build brief also carries the grill and prototype step and
   asks for proof lines: per "Done when" item, what the builder really tried on the real thing, in its report and the
   PR text. It ends with a marker line, `kit-brief: <kit version> <ticket> <stage>`.
   A lead passes it to `delegate_task`; a rule changes once, here. The ticket may be an Orbit card key in any project; in
@@ -178,6 +178,12 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   `RUNNING: <job> (…). Run again: scripts/agents/kit go <job>` and exit 75; once the job ends it prints the job's
   RESULT line and exits with the job's code (1 for a job's own 75, or for a job whose RESULT line says fail
   although it exited 0).
+- `kit share -- <command>` shows the worktree's app on a temporary private Cloudflare link, so Lex can try a branch
+  before it merges. `{port}` in the command and `PORT` in its environment name the port to listen on. A project can set
+  `"share": { "run": "npm run dev", "port": 5178 }` in `scripts/agents/kit.json` and then needs only `kit share`;
+  `kit share --port N` shares an app that already runs. The link holds a random key (other visitors get a 404) and
+  search engines are told to stay out. It closes on `kit share --stop`, when the app or the tunnel ends, when the
+  worktree is removed, or after `--max` (4 hours unless set, 24 at most). It needs `cloudflared` on `PATH`.
 - `kit bg` and `kit go` take one lock per job name while they start or stop it. Linux and macOS use `flock`.
   Windows has no `flock`, so there the lock is a file, `<worktree>/.scratch/kit-jobs/.<name>.lock`, made in one
   step with the create-only flag and holding `<pid> <token>`. A second start or stop of the same name is refused
@@ -239,11 +245,13 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   ends with `RESULT: fail pushed <branch> <sha>; PR not opened (…): open it at <compare link>, or set GH_TOKEN and run
   kit pr again`; a release or sync stops before it pushes, since it needs GitHub to land. `kit review --pr` keeps its
   review and says `review: not posted on PR #<n>: …`. On Windows `kit wait pid` asks Windows whether the process is
-  still there (give it the Windows pid: `cat /proc/<pid>/winpid` in Git Bash), and `kit wait output` ends on the quiet
-  period alone, since nothing lists which process holds the file; neither needs `sleep`. Linux works as before.
+  still there. It takes the pid Git Bash shows, while that process runs, or the Windows pid; a number that is both
+  counts as the Git Bash one. `kit wait output` ends on the quiet period alone, since nothing lists which process
+  holds the file; neither needs `sleep`. Linux works as before.
 - Two hooks back this up. `brief-guard` (Claude `PreToolUse` on `mcp__t3-code__delegate_task` and `Agent|Task`)
-  refuses a brief without the marker; research, review-only and question tasks start with
-  `kit-brief: none (<reason>)`, and the read-only agent types (Explore, Plan) pass. `stop-guard` (Claude and Codex
+  refuses a brief without the marker. A research task (`role: "research"`) and the read-only agent types (Explore,
+  Plan, web-fetch, claude-code-guide) pass as they are; review-only and question tasks start with
+  `kit-brief: none (<reason>)`. `stop-guard` (Claude and Codex
   `Stop`) refuses to end a turn while a `kit go` job of the worktree, or a `kit-*` systemd unit working in it, still
   runs; it lets the turn end for a job past its time limit, after six refusals in a row, or with
   `KIT_ALLOW_STOP=1`.
@@ -283,6 +291,11 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   after a yes. `kit ticket setup --help` gives the steps.
 - Only leads write, so an agent the kit starts never inherits `ORBIT_ROLE` (`agent-run.mjs`): a lead sets it in
   its own shell for its own `kit ticket` calls.
+- `kit doc` (`kit doc --help`, TOOLS-633): Orbit Docs pages. `list [--project ID]` (Orbit's project id), `get ID`, `create --title T
+  [--markdown-file F|-] [--icon I] [--parent ID | --private]`, `update ID [--title] [--markdown-file] [--icon|--clear-icon]`
+  and `upload ID FILE` (prints the file's url and a ready `![alt](url)` line, or a plain link for a file that is not an image). Same rules as `kit ticket`: writes need
+  `ORBIT_ROLE=lead`, every write takes `--dry-run`, update sends the version it read and retries once (never over a field someone else changed), text that holds a
+  secret is refused and each write is logged. It has no delete of any kind. `docs/public-api.md` lists the routes.
 - **The key lock** (`key-guard.mjs`, TOOLS-285, Lex 2026-11-15): an agent the kit starts through `agent-run.mjs` (a
   `kit go` build, a `kit review` or `kit ux` reviewer, a second look) cannot read the machine's key files:
   `~/.config/fleet` (the Orbit secrets), `~/.config/gh`, the Cloudflare/wrangler folders, `~/.ssh`, `~/.netrc`, `~/.npmrc`,
@@ -763,9 +776,10 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
 | `kit.d/` | one file per shared command, each with a `# kit:` summary line (an inside helper such as `version` says `# kit-inside:` and stays out of the list) |
 | `hooks/` | the guard hooks (`bash-guard`, `agent-cap`, `session-env`, `brief-guard`, `stop-guard`, and the opt-in `status-nudge`) and their `run.sh` |
 | `context-card.mjs`, `learn.mjs`, `worktree.sh`, `tickets.mjs`, `unit.sh`, `review-findings.mjs`, `second-look.json`, … | helpers beside `kit` that commands and a project's forwarders run through `kit --home` |
-| `orbit-client.mjs`, `ticket-store.mjs`, `orbit-setup.mjs`, `ticket-import.mjs` | the Orbit API client and its secrets file, the ticket store's rules and guards, `kit ticket setup`, and moving a project's ticket files to cards |
+| `orbit-client.mjs`, `ticket-store.mjs`, `doc-store.mjs`, `orbit-setup.mjs`, `ticket-import.mjs` | the Orbit API client and its secrets file, the ticket store's rules and guards, the doc store behind `kit doc`, `kit ticket setup`, and moving a project's ticket files to cards |
 | `ticket.mjs`, `ticket-cards.mjs` | the one seam `kit brief` and `kit pr` ask about the ticket a run works on, with its files adapter, and its Orbit adapter (reading, claiming and closing a card) |
 | `skills.json`, `skills.mjs`, `brief-lib.mjs` | the skills map (names and the kit's own one-line fallbacks, never a skill's text), and the brief `kit brief` writes |
+| `share-proxy.mjs`, `share-name.mjs` | the locked door in front of an app that `kit share` shows, and the checks that its link opens (both tested in `tests/kit-share.test.ts`) |
 | `launcher/` | the two launchers `kit init` copies into a project |
 | `systemd/` | the update timer and service `kit update --install-timer` writes into `~/.config/systemd/user/` |
 | `docs/` | the shared kitchen rulebook, the template for a project's extras, and the flow chart (`flow-chart.html`) |

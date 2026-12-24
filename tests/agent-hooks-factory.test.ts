@@ -16,12 +16,15 @@ function hook(name: string, payload: unknown, env: NodeJS.ProcessEnv = {}) {
 }
 
 const delegate = (task: string) => ({ hook_event_name: "PreToolUse", tool_name: "mcp__t3-code__delegate_task", tool_input: { task } });
+const withRole = (task: string, role: string) => ({ ...delegate(task), tool_input: { task, role } });
 const agent = (prompt: string, type?: string) => ({ hook_event_name: "PreToolUse", tool_name: "Agent", tool_input: { prompt, ...(type ? { subagent_type: type } : {}) } });
 
 test("brief-guard refuses a hand-written coding brief and names kit brief", () => {
   for (const payload of [delegate("Build ticket 84 in the kit repo. Run kit pr."), agent("Fix the failing test in tests/x.test.ts"),
     { ...agent("Do it"), tool_name: "Task" }, delegate("Research it.\nkit-brief: none ()"), delegate("Build it.\nkit-brief: none (research)"),
-    delegate("Build it; the marker looks like kit-brief: abc docs/x.md build"), delegate("kit-brief: abc docs/x.md ship")]) {
+    delegate("Build it; the marker looks like kit-brief: abc docs/x.md build"), delegate("kit-brief: abc docs/x.md ship"),
+    { ...agent("Compare two libraries."), tool_input: { prompt: "Compare two libraries.", role: "research" } },
+    withRole("Build ticket 84.", "implementation"), withRole("Build ticket 84.", "general")]) {
     const output = hook("brief-guard", payload);
     assert.equal(output.status, 2, JSON.stringify(payload));
     assert.match(output.stderr, /scripts\/agents\/kit brief <ticket>/);
@@ -37,6 +40,9 @@ test("brief-guard allows a kit brief, a first line kit-brief: none (reason), rea
     delegate("\n  kit-brief: none (a question for the lead)\nWhat is the land branch?"),
     agent("Where is kitRoot defined?", "Explore"),
     agent("Plan the change", "Plan"),
+    agent("Read https://example.com and say what it costs.", "web-fetch"),
+    agent("How do hooks work?", "claude-code-guide"),
+    withRole("Compare two libraries and say which is smaller.", "research"),
     agent("kit-brief: none (review only)\nReview the diff."),
     { hook_event_name: "PreToolUse", tool_name: "Bash", tool_input: { command: "ls" } },
     "not json",

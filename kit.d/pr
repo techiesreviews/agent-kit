@@ -3,7 +3,7 @@
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { completedFixRounds, openFindings } from "../review-findings.mjs";
 import { branchRisk, fixRoundsDone, isAncestorOf, isNit, roundLimit } from "../review-loop.mjs";
@@ -17,7 +17,7 @@ import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
-const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
+const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
@@ -272,7 +272,8 @@ async function main(args) {
     // The programs this process and the kit commands it starts find by their bare names (git, node, gh, bash, sh) are
     // found once, past any link a PATH folder elsewhere holds into the worktree or its Git folder, and stand first on
     // PATH through a private folder of links; KIT_NODE and KIT_NODE_PIN are this very Node so kit_node_find never runs
-    // another node on PATH.
+    // another node on PATH. On Windows there is no such folder: making a link needs a right people do not have there
+    // (EPERM). Only this Node's own folder goes first; the PATH folders a build can write are still dropped.
     const guarded = keyGuardOn(process.env);
     const top = gitTop(process.env.KIT_ROOT || process.cwd());
     // The start-up files they name are still locked for the checks (checkLock reads these).
@@ -282,15 +283,17 @@ async function main(args) {
       const topCommon = gitCommonDir(top) ?? undefined;
       const path = runPath(process.env, { worktree: top, common: topCommon });
       if (path !== undefined) process.env.PATH = path;
-      programs = mkdtempSync(join(tmpdir(), "kit-pr-programs-"));
-      process.once("exit", () => rmSync(programs, { recursive: true, force: true }));
-      linked.node = process.execPath;
-      for (const name of ["git", "gh", "bash", "sh"]) {
-        const found = runProgram(name, process.env, { worktree: top, common: topCommon, kind: "kit pr" });
-        if (found.includes("/")) linked[name] = found;
+      if (kitJobPlatform() !== "win32") {
+        programs = mkdtempSync(join(tmpdir(), "kit-pr-programs-"));
+        process.once("exit", () => rmSync(programs, { recursive: true, force: true }));
+        linked.node = process.execPath;
+        for (const name of ["git", "gh", "bash", "sh"]) {
+          const found = runProgram(name, process.env, { worktree: top, common: topCommon, kind: "kit pr" });
+          if (found.includes("/")) linked[name] = found;
+        }
+        for (const [name, target] of Object.entries(linked)) symlinkSync(target, join(programs, name));
       }
-      for (const [name, target] of Object.entries(linked)) symlinkSync(target, join(programs, name));
-      process.env.PATH = `${programs}${process.env.PATH ? `:${process.env.PATH}` : ""}`;
+      process.env.PATH = [programs ?? dirname(process.execPath), process.env.PATH].filter(Boolean).join(delimiter);
       process.env.KIT_NODE = process.execPath;
       process.env.KIT_NODE_PIN = process.execPath;
       delete process.env.KIT_NODE_FOUND_FOR;

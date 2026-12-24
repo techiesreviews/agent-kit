@@ -7,7 +7,7 @@ import { kitMessagesToLexRule, kitReviewLoopRule, kitRulebookPins, kitSliceBranc
 import { map, pickSkills, readTicket, skillLine } from "./skills.mjs";
 import { cardNaming, onOrbit } from "./ticket-cards.mjs";
 import { lookFamilyWords, secondLookTable } from "./pr-tier.mjs";
-import { lookFamily, skillsFamily } from "./model-names.mjs";
+import { fullClaudeName, lookFamily, reviewerFor, skillsFamily } from "./model-names.mjs";
 
 export { map, pickSkills, readTicket, skillLine, skillSettingsProblems } from "./skills.mjs";
 
@@ -15,18 +15,18 @@ export const STAGES = ["build", "review", "second-look", "fix"];
 // One shell word, as written: single quotes, so a title's $ or backtick is never run.
 const shellQuote = value => `'${value.replace(/'/g, "'\\''")}'`;
 
-const peopleText = "Everything written to a file or GitHub (code, comments, docs, tickets, commits, PR text) stays plain full English, and so do the report keywords the kit reads (Declined:, RESULT:, REVIEW_STATUS:) with each declined finding's reason. Messages for Lex follow the Messages to Lex rule (`scripts/agents/kit rulebook`, section \"Messages to Lex\"): short bullets in plain English (caveman style, no jargon).";
-/** The talk-style line: short English (the trial of ticket 83 ended with TOOLS-235), or plain (the house rule's plain English line). */
+const peopleText = "Everything written to a file or GitHub (code, comments, docs, tickets, commits, PR text) stays plain full English, and so do the report keywords the kit reads (Declined:, RESULT:, REVIEW_STATUS:) with each declined finding's reason. Messages for Lex follow the Messages to Lex rule (`scripts/agents/kit rulebook`, section \"Messages to Lex\"): short, plain, full sentences (no jargon).";
+/** The talk-style line: plain (the house rule's plain English line), or en (very short English). */
 export function talkStyleLine(style) {
   if (style === "en") return `Talk style: very short English for your messages and report to the agent that started you (Claude: /${map.talk} ultra): drop articles and filler; keep paths, commands, numbers and quoted rules exact. ${peopleText}`;
-  return `${plainEnglish}\nMessages for Lex follow the Messages to Lex rule (\`scripts/agents/kit rulebook\`, section \"Messages to Lex\"): short bullets in plain English (caveman style, no jargon).`;
+  return `${plainEnglish}\nMessages for Lex follow the Messages to Lex rule (\`scripts/agents/kit rulebook\`, section \"Messages to Lex\"): short, plain, full sentences (no jargon).`;
 }
 
-/** The style for the next agent start: short English, or plain when KIT_TALK_STYLE=plain. */
+/** The style for the next agent start: plain English, or very short English when KIT_TALK_STYLE=en. */
 export function nextTalkStyle(env = process.env) {
   const forced = env.KIT_TALK_STYLE;
   if (forced && !["en", "plain"].includes(forced)) throw new Error(`KIT_TALK_STYLE must be en or plain, not ${forced}`);
-  return forced || "en";
+  return forced || "plain";
 }
 
 /** The kit's short commit: a machine copy's folder name, else its checkout's HEAD; "unknown" outside both. */
@@ -38,14 +38,15 @@ export function kitVersion(home) {
 
 /** The model a ticket's builder line names: none, claude or sol (superseded) means the rulebook's builder pin. */
 export function builderModel(builder, pin) {
-  return !builder || ["claude", "sol"].includes(builder) ? pin : builder.split(/[\s,]/)[0];
+  const name = builder?.trim().split(/[\s,]/)[0];
+  return !name || ["claude", "sol"].includes(name.toLowerCase()) ? pin : fullClaudeName(name);
 }
 
 // The second look's models, first choice first: the code row of the kit's second-look table.
 // A broken table stops no brief: the line then points at the table (kit review names what is wrong with it).
 const lookOrder = () => { try { return secondLookTable().code.order; } catch { return null; } };
 const lookModels = order => !order ? "the models in the kit's `second-look.json`, first choice first" : order.map(model => lookFamily(model) === "opencode" ? `the free \`${model}\`` : `\`${model}\`${lookFamily(model) === "gpt" ? ` (${lookFamilyWords(model)})` : ""}`).join(", else ");
-const reviewersRule = "GPT may review since 2026-11-09; Claude Opus stays the main reviewer";
+const reviewersRule = "GPT may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built";
 // TOOLS-285: a build the kit starts itself runs inside the key lock (key-guard.mjs) and cannot do a keyed step, so no
 // brief sends it there; a T3 helper thread is outside the lock and lands its own work as the brief says.
 const keyLockRule = "Key lock: in a build the kit starts itself (`agent.sh build`; its prompt ends with a \"Build contract\") the keyed steps are the lead's, since the kit's key lock keeps the machine's key files from such a run wherever it can: board reads (`kit ticket get|list`), GitHub calls (`gh`, `kit wait ci`, `kit pr`, a fetch from or a push to a private remote), Cloudflare deploys (`kit preview`, `wrangler`) and an install that needs a registry token. In such a run do none of them, whatever this brief says elsewhere: work from the text in this brief, and name each step you left in your report as `Lead: <step>`.";
@@ -55,7 +56,7 @@ const keyLockRule = "Key lock: in a build the kit starts itself (`agent.sh build
  * settings, the ticket's path there and its text, the stage, owner, note, the target model, the talk style and
  * the kit's version.
  */
-export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = kitReviewLoopRule(), root, settings, ticket, text, stage, owner, note, model, style, version, task, card, pins = kitRulebookPins(root, settings), review = process.env.ASE_REVIEW_MODEL || pins.reviewer }) {
+export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = kitReviewLoopRule(), root, settings, ticket, text, stage, owner, note, model, style, version, task, card, pins = kitRulebookPins(root, settings), review = process.env.ASE_REVIEW_MODEL }) {
   const info = readTicket(text);
   // A group ran as one kit next job; kit next was cut (TOOLS-235), so the lead briefs its tickets one by one or as a task.
   if (info.group) throw new Error(`${ticket} is in group ${info.group}: kit brief writes a brief for one ticket; brief the group's tickets one at a time (take the group: line off each), or the whole group as one --task`);
@@ -66,10 +67,14 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   const branch = named?.branch ?? kitSliceBranch(owner, slug);
   const builder = builderModel(info.builder, pins.builder);
   const order = lookOrder();
+  const reviewing = stage === "review" || stage === "second-look";
+  // The main reviewer is never the model that builds, unless ASE_REVIEW_MODEL names it. A fix round has two: who built it
+  // and who fixes it.
+  const built = reviewing ? [builder] : stage === "fix" ? [builder, model || builder] : [model || builder];
+  review ||= reviewerFor(built, pins.reviewer);
   // A second look with no readable table has no model to name: null keeps its skill lines neutral (skillsFamily) and never
   // borrows the main reviewer's model. Only the build stage prints the target as a pin.
   const target = model || (stage === "review" ? review : stage === "second-look" ? order?.[0] ?? null : builder);
-  const reviewing = stage === "review" || stage === "second-look";
   const skills = pickSkills({ files: info.files, words: `${info.title}\n${info.filesText}${task ? `\n${note ?? ""}` : ""}`, stage, settings });
   // What the brief is about: a ticket file, an Orbit card (its text is in the brief), or a task the note holds.
   const what = task ? `the task "${task}"` : card ? `the Orbit card ${ticket}` : `\`${ticket}\``;

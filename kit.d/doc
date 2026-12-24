@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+// kit: docs (pages) in Orbit: list, get, create, update, upload a file
+import { readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
+import { kitOwner, kitResult } from "../kit-lib.mjs";
+import { OrbitError, OrbitSetupProblem, orbitCardRedactor, orbitClient, orbitLogPath, orbitRedactor, orbitSecrets, readOrbitConfig } from "../orbit-client.mjs";
+import { docLimitProblem, docLimits, orbitDocs } from "../doc-store.mjs";
+
+const usage = `Usage: kit doc <command> [options]
+Docs (pages) in Orbit, from any project folder. A doc is named by its id; kit doc list shows them.
+
+Read (anyone):
+  list [--project ID] [--limit N] [--json]      every doc this token can see: id, kind, title, parent and version
+  get <ID> [--json]                              one doc: title, parent, private, version, link, then its markdown
+
+Write (leads only: ORBIT_ROLE=lead; every write takes --dry-run, which prints the exact request and sends nothing):
+  create --title T [--markdown-file F|-] [--icon I] [--parent ID | --private]
+                                                 a new doc, at the top or under the parent doc; --private is for a top doc only
+  update <ID> [--title T] [--markdown-file F|-] [--icon I | --clear-icon]
+                                                 changes the doc; Orbit merges new markdown onto the page
+  upload <ID> <FILE>                             adds the file to the doc and prints its url and a ready
+                                                 image line (or a plain link) to put in the doc's markdown
+
+Limits Orbit keeps: a title up to ${docLimits.title} characters, an icon up to ${docLimits.icon}, markdown up to ${docLimits.markdownBytes} bytes.
+An update reads the doc first, sends that version and tries once more when someone saved in between,
+unless they changed the same field (then nothing is overwritten). A locked doc is
+not changed. Text that holds a saved secret or an Orbit token is refused. Each write adds one line to
+~/.local/state/fleet/orbit.log. kit doc never deletes a doc and never moves one to Orbit's trash.
+Like every kit command it ends with a RESULT line, also after --json: a script drops that last line before it reads the JSON.
+`;
+
+class UsageProblem extends Error {}
+const commands = {
+  list: { args: [], flags: ["json"], values: ["project", "limit"] },
+  get: { args: ["doc id"], flags: ["json"], values: [] },
+  create: { args: [], flags: ["dry-run", "private"], values: ["title", "markdown-file", "icon", "parent"] },
+  update: { args: ["doc id"], flags: ["dry-run", "clear-icon"], values: ["title", "markdown-file", "icon"] },
+  upload: { args: ["doc id", "file"], flags: ["dry-run"], values: [] },
+};
+
+function parse(name, words) {
+  const spec = commands[name], found = { flags: Object.create(null), rest: [] };
+  for (let index = 0; index < words.length; index++) {
+    const word = words[index];
+    if (word === "--") { found.rest.push(...words.slice(index + 1)); break; }
+    if (word === "--help" || (word === "-h" && index === 0)) { found.help = true; continue; }
+    if (!word.startsWith("--")) { found.rest.push(word); continue; }
+    const flag = word.slice(2);
+    if (found.flags[flag] !== undefined) throw new UsageProblem(`--${flag} is given twice`);
+    if (spec.flags.includes(flag)) found.flags[flag] = true;
+    else if (spec.values.includes(flag)) {
+      // A next word shaped like an option is not a value; a lone "-" is (standard input).
+      if (words[index + 1] === undefined || /^-\S+$/.test(words[index + 1])) throw new UsageProblem(`--${flag} needs a value (a one-word value cannot start with a dash)`);
+      found.flags[flag] = words[++index];
+    } else {
+      const named = word.slice(2, word.includes("=") ? word.indexOf("=") : undefined);
+      if (word.includes("=") && spec.values.includes(named)) throw new UsageProblem(`${name} does not take ${word.slice(0, word.indexOf("="))}=...: write it as --${named} <value>`);
+      throw new UsageProblem(`${name} does not take ${word.includes("=") ? word.slice(0, word.indexOf("=")) : word}`);
+    }
+  }
+  if (found.help) return found;
+  if (found.rest.length < spec.args.length) throw new UsageProblem(`${name} needs a ${spec.args[found.rest.length]}`);
+  if (found.rest.length > spec.args.length) throw new UsageProblem(`${name} does not take ${found.rest.slice(spec.args.length).join(" ")}; put quotes around text`);
+  return found;
+}
+
+function markdown(flags) {
+  const file = flags["markdown-file"];
+  if (file === undefined) return undefined;
+  try { return readFileSync(file === "-" ? 0 : resolve(file), "utf8"); }
+  catch { throw new OrbitError(`cannot read the markdown from ${file}`); }
+}
+
+// Terminal control characters in doc text never reach the screen; a RESULT line is one line.
+const printable = value => String(value ?? "").replace(/[^\P{Cc}\n\t]|[\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/gu, "");
+const oneLine = text => String(text).replace(/\s*[\r\n]+\s*/g, " ");
+let redact = orbitRedactor(), redactCard = orbitCardRedactor();
+const say = line => console.log(redactCard(printable(line)));
+const sayJson = value => console.log(redactCard(JSON.stringify(value, null, 2)).replace(/[\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g, mark => `\\u${mark.charCodeAt(0).toString(16).padStart(4, "0")}`));
+function finish(status, message, code = status === "ok" ? 0 : 1) {
+  kitResult(status, redact(printable(`doc ${message}`)).replace(/\s+/g, " "));
+  process.exitCode = code;
+}
+const showDry = ({ method, path, body }) => { say(`Would send: ${method} ${path}`); if (body) sayJson(body); };
+const docLine = doc => `${doc.id}  ${doc.kind}  ${oneLine(doc.title || "(untitled)")}  parent: ${doc.parent_id ?? "none"}  version: ${doc.version}${doc.private ? "  private" : ""}`;
+const plural = (count, word) => `${count} ${word}${count === 1 ? "" : "s"}`;
+
+async function main() {
+  const [name, ...words] = process.argv.slice(2);
+  if (name === undefined) { process.stderr.write(usage); throw new UsageProblem("Usage: kit doc <command>; see kit doc --help"); }
+  if (name === "--help" || name === "-h" || name === "help") return void process.stdout.write(usage);
+  if (!Object.hasOwn(commands, name)) throw new UsageProblem(`unknown command ${name}; see kit doc --help`);
+  const { flags, rest, help } = parse(name, words);
+  if (help) return void process.stdout.write(usage);
+  const [id, path] = rest;
+
+  // Usage first, so a wrong command line never reads the setup or Orbit.
+  let text, limit, upload;
+  if (name === "list") {
+    limit = flags.limit === undefined ? 200 : Number(flags.limit);
+    if (!Number.isInteger(limit) || limit < 1 || limit > 1000) throw new UsageProblem("--limit must be a whole number from 1 to 1000");
+    if (flags.project !== undefined && !String(flags.project).trim()) throw new UsageProblem("--project is blank, so nothing was listed; give the project id or leave --project out");
+  }
+  if (name === "create") {
+    if (flags.title === undefined) throw new UsageProblem("create needs --title");
+    if (flags.parent !== undefined && flags.private) throw new UsageProblem("--private is for root docs only: a doc under a parent follows its parent");
+  }
+  if (name === "update") {
+    if (flags.icon !== undefined && flags["clear-icon"]) throw new UsageProblem("use --icon or --clear-icon, not both");
+    if ([flags.title, flags["markdown-file"], flags.icon].every(value => value === undefined) && !flags["clear-icon"]) throw new UsageProblem("update has nothing to change: give --title, --markdown-file, --icon or --clear-icon");
+  }
+  if (name === "create" || name === "update") {
+    if (flags.title !== undefined && !String(flags.title).trim()) throw new UsageProblem("the title is blank, so nothing was sent");
+    text = markdown(flags);
+    if ((name === "update" || flags["markdown-file"] !== undefined) && text !== undefined && !text.trim()) throw new UsageProblem("the markdown is blank, so nothing was sent; check the file or the command that fed it");
+    const problem = docLimitProblem({ title: flags.title, icon: flags.icon, markdown: text });
+    if (problem) throw new UsageProblem(`${problem}, so nothing was sent`);
+  }
+  if (name === "upload") {
+    try { upload = { name: basename(path), bytes: readFileSync(resolve(path)) }; }
+    catch { throw new OrbitError(`cannot read the file ${path}`); }
+  }
+
+  const config = readOrbitConfig(process.env), secrets = orbitSecrets(config);
+  redact = orbitRedactor(secrets);
+  redactCard = orbitCardRedactor(secrets);
+  const dryRun = Boolean(flags["dry-run"]);
+  const docs = orbitDocs({ client: orbitClient(config), origin: config.origin, role: process.env.ORBIT_ROLE, who: kitOwner(), logPath: orbitLogPath(process.env), redact, secrets, dryRun });
+
+  switch (name) {
+    case "list": {
+      const { items, more } = await docs.list({ project: flags.project, limit });
+      if (flags.json) sayJson(items);
+      else for (const doc of items) say(docLine(doc));
+      return finish("ok", `list: ${plural(items.length, "doc")}${more ? "; more exist (use --limit)" : ""}`);
+    }
+    case "get": {
+      const doc = await docs.get(id);
+      if (flags.json) { sayJson(doc); return finish("ok", `get ${doc.id}`); }
+      say(`Title: ${oneLine(doc.title || "(untitled)")}`);
+      say(`Id: ${doc.id}  Kind: ${doc.kind}`);
+      say(`Parent: ${doc.parent_id ?? "none"}`);
+      say(`Private: ${doc.private ? "yes" : "no"}${doc.locked_at ? "  Locked: yes" : ""}`);
+      say(`Version: ${doc.version}`);
+      say(`Link: ${doc.link}`);
+      if (doc.markdown) say(`\n${doc.markdown}`);
+      return finish("ok", `get ${doc.id}`);
+    }
+    case "create": {
+      const outcome = await docs.create({ title: flags.title, markdown: text, icon: flags.icon, parent: flags.parent, private: flags.private });
+      if (outcome.dry) { showDry(outcome.dry); say("Dry run: nothing was sent."); return finish("ok", "create dry run"); }
+      say(`${outcome.doc.id}  ${outcome.doc.link}`);
+      return finish("ok", `create ${outcome.doc.id} (${outcome.fields.join(", ")})`);
+    }
+    case "update": {
+      const outcome = await docs.update(id, { title: flags.title, markdown: text, icon: flags["clear-icon"] ? null : flags.icon });
+      if (outcome.dry) { showDry(outcome.dry); say("Dry run: nothing was sent."); return finish("ok", `update ${id} dry run`); }
+      say(`${outcome.doc.id}  ${outcome.doc.link}`);
+      return finish("ok", `update ${outcome.doc.id} (${outcome.fields.join(", ")})`);
+    }
+    case "upload": {
+      const outcome = await docs.upload(id, upload);
+      if (outcome.dry) {
+        showDry(outcome.dry);
+        say(`File: ${outcome.file.name}, ${outcome.file.bytes.length} bytes, ${outcome.file.type}`);
+        say("Dry run: nothing was sent.");
+        return finish("ok", `upload ${id} dry run`);
+      }
+      const { file } = outcome, alt = String(file.file_name ?? upload.name).replace(/[[\]\r\n]/g, "");
+      say(`Url: ${file.url}`);
+      say(/^image\//.test(file.mime_type ?? "") || /\.(png|jpe?g|gif|webp|svg|avif)$/i.test(upload.name) ? `![${alt}](${file.url})` : `[${alt}](${file.url})`);
+      return finish("ok", `upload ${outcome.key}: ${alt} (${file.size_bytes} bytes)`);
+    }
+  }
+}
+
+try { await main(); }
+catch (error) {
+  // A usage or file error can quote the command line: seed the redactor first (best effort).
+  try { const saved = orbitSecrets(readOrbitConfig(process.env)); redact = orbitRedactor(saved); redactCard = orbitCardRedactor(saved); } catch { /* safe to drop: without the saved secrets the redactor only knows none, and the error still prints */ }
+  if (error instanceof UsageProblem) finish("fail", error.message, 2);
+  else if (error instanceof OrbitError || error instanceof OrbitSetupProblem) finish("fail", error.message);
+  // Anything else stays one plain line: a stack or a system error can quote what it was reading.
+  else finish("fail", `stopped on an unexpected error (${error?.code ?? error?.name ?? "unknown"})`);
+}

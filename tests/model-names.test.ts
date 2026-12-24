@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { inferCli, lookFamily as namesLookFamily, opencodeModelRuns, reviewFamily, skillsFamily } from "../model-names.mjs";
+import { coAuthorModels, inferCli, lookFamily as namesLookFamily, opencodeModelRuns, reviewerFor, reviewFamily, skillsFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { lookFamily, lookFamilyWords } from "../pr-tier.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
@@ -69,4 +69,17 @@ test("model names: skills family is undefined for no model, and OpenCode runs on
   assert.equal(opencodeModelRuns("deepseek-v4.1-flash-free"), true);
   assert.equal(opencodeModelRuns("openai/gpt-6.1"), true);
   assert.equal(opencodeModelRuns("anthropic/claude-opus-5-5"), false);
+});
+
+test("model names: the reviewer is the model that did not build, and Co-Authored-By lines name the builders", () => {
+  const opus = "claude-opus-5-5", sonnet = "claude-sonnet-5-5";
+  for (const [builders, reviewer] of [[[], opus], [[sonnet], opus], [["gpt-6.1-sol"], opus], [[opus], sonnet], [[`${opus}[1m]`], sonnet],
+    [[opus, sonnet], sonnet], [[sonnet, opus], opus]] as [string[], string][]) assert.equal(reviewerFor(builders), reviewer, builders.join());
+  assert.equal(reviewerFor([opus], sonnet), sonnet);
+  assert.equal(reviewerFor([sonnet], sonnet), opus);
+  assert.equal(reviewerFor(["opus"]), sonnet);
+  assert.equal(reviewerFor(["Claude-Opus-5-5"]), sonnet);
+  assert.equal(reviewerFor(["claude-opus-5-5[1m]"]), sonnet);
+  const messages = "Fix it\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\n\nco-authored-by: Claude Sonnet 5 <x@y>\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nCo-Authored-By: Ann <ann@example.com>\nsaid Claude Haiku 5.5\n";
+  assert.deepEqual(coAuthorModels(messages), [opus, "claude-sonnet-5"]);
 });

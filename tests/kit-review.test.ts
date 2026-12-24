@@ -283,6 +283,36 @@ test("kit review defaults to origin/dev and omits ticket sources when no ticket 
   assert.equal(readFileSync(join(f.evidence(result.stdout), "refs.txt"), "utf8"), `${f.commits[2]}\n${f.commits[0]}\n`);
 });
 
+test("kit review picks a reviewer that did not write the change, and a model named by hand stays with a note", (t) => {
+  const f = fixture(t);
+  const by = (name: string) => f.git("commit", "--allow-empty", "-q", "-m", `Change\n\nCo-Authored-By: Claude ${name} <noreply@anthropic.com>`);
+  by("Sonnet 5.5");
+  const other = f.run([]);
+  assert.match(other.stdout, /^model: claude-opus-5-5$/m);
+  assert.doesNotMatch(other.stdout, /^(?:reviewer|note):/m);
+  f.git("reset", "-q", "--hard", "HEAD^");
+  by("Opus 5.5");
+  const swapped = f.run([]);
+  assert.equal(swapped.status, 0, swapped.stdout + swapped.stderr);
+  assert.match(swapped.stdout, /^reviewer: claude-sonnet-5-5, since claude-opus-5-5 wrote commits in this change$/m);
+  assert.match(swapped.stdout, /^model: claude-sonnet-5-5$/m);
+  assert.doesNotMatch(swapped.stdout, /^note:/m);
+  const named = f.run([], { ASE_REVIEW_MODEL: "claude-opus-5-5" });
+  assert.match(named.stdout, /^model: claude-opus-5-5$/m);
+  assert.match(named.stdout, /^note: claude-opus-5-5 also wrote commits in this change/m);
+  assert.match(f.run([], { ASE_REVIEW_MODEL: "opus" }).stdout, /^note: claude-opus-5-5 also wrote commits in this change/m);
+  assert.match(f.run([], { ASE_AGENT_CLI: "claude" }).stdout, /^reviewer: claude-sonnet-5-5, since/m);
+  assert.match(f.run([], { ASE_AGENT_CLI: "claude", ASE_REVIEW_MODEL: "claude-opus-5-5" }).stdout, /^note: claude-opus-5-5 also wrote/m);
+  assert.doesNotMatch(f.run([], { ASE_AGENT_CLI: "codex" }).stdout, /^(?:reviewer|note):/m);
+  // Only the commits under review count: the one before Opus's has another author.
+  assert.match(f.run(["--commit", "HEAD^"]).stdout, /^model: claude-opus-5-5$/m);
+  // Both wrote some: the one that did not start the change reviews, and the note says it is not fully independent.
+  by("Sonnet 5.5");
+  const both = f.run([]);
+  assert.match(both.stdout, /^reviewer: claude-sonnet-5-5, since/m);
+  assert.match(both.stdout, /^note: claude-sonnet-5-5 also wrote/m);
+});
+
 test("the brief names only the checks and standards files the settings set", t => {
   const f = fixture(t);
   // techies-playground's minimal settings (research 04), with AGENTS.md standing in for a standards file.
@@ -624,11 +654,11 @@ test("review evidence keeps the temporary folder when findings.json fails after 
   const sources = ["diff.patch", "out.md", "refs.txt", "run.log"];
   mkdirSync(temporary);
   for (const name of sources) writeFileSync(join(temporary, name), `${name}\n`);
-  // A directory in the way of findings.json.tmp fails the write once all four copies are in.
-  const blocked = () => { mkdirSync(join(evidence, "findings.json.tmp"), { recursive: true }); return evidence; };
+  // A directory at the destination makes the rename fail after all four copies are in.
+  const blocked = () => { mkdirSync(join(evidence, "findings.json"), { recursive: true }); return evidence; };
   assert.throws(() => saveReview(temporary, blocked, (text: string) => ({ text })), { code: "EISDIR" });
   assert.deepEqual(readdirSync(temporary).sort(), sources);
-  assert.deepEqual(readdirSync(evidence).sort(), ["diff.patch", "findings.json.tmp", "refs.txt", "result.md", "run.log"]);
+  assert.deepEqual(readdirSync(evidence).sort(), ["diff.patch", "findings.json", "refs.txt", "result.md", "run.log"]);
   rmSync(evidence, { recursive: true });
   const saved = saveReview(temporary, () => { mkdirSync(evidence); return evidence; }, (text: string) => ({ text }));
   assert.deepEqual(saved, { evidence, record: { text: "out.md\n" }, cleanup: null });

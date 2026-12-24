@@ -8,7 +8,7 @@ import { resultLine, review as reviewRun, secondLook } from "../review-run.mjs";
 const { kitResult } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
-const usage = "Usage: kit review [--base REF | --commit SHA] [--ticket FILE] [--pr N] [--second-look | --second gpt]\nDefault scope: --base origin/<land> (branches.land in scripts/agents/kit.json). Model: ASE_REVIEW_MODEL or claude-opus-5-5: claude-*, grok-*, gpt-* (also o<digit>…, codex…) or opencode/<model>;\n" +
+const usage = "Usage: kit review [--base REF | --commit SHA] [--ticket FILE] [--pr N] [--second-look | --second gpt]\nDefault scope: --base origin/<land> (branches.land in scripts/agents/kit.json). Model: ASE_REVIEW_MODEL or claude-opus-5-5 (claude-sonnet-5-5 when the commits name Opus 5.5 as a co-author): claude-*, grok-*, gpt-* (also o<digit>…, codex…) or opencode/<model>;\n" +
   "any other name is refused before any call (ASE_AGENT_CLI=codex|opencode picks the CLI for it).\n" +
   "Effort: high (ASE_REVIEW_EFFORT overrides it); a second look takes the table's effort for its model, else medium; an OpenCode model, main review or second look, takes none.\n" +
   "A scope with no change (a no-code merge, an empty diff) has nothing to review: no call, no count, no evidence, and a skip \"nothing to review (…)\" with exit 3\n" +
@@ -16,7 +16,7 @@ const usage = "Usage: kit review [--base REF | --commit SHA] [--ticket FILE] [--
   "counts as unavailable, not as a failed review: a second look hands over to the next model or is skipped; the main review, with no stand-in, still fails.\n" +
   "--second-look: the review kind from the changed paths (agent, ux, dx, code) picks its models, first choice first, in the kit's second-look.json\n" +
   "(ASE_SECOND_LOOK overrides); the next one takes it when a model cannot run; when none can, it skips with exit 3 and says \"second look: skipped (<reason>)\".\n" +
-  "GPT (through Codex, at the table's effort) may review since 2026-11-09; Claude Opus stays the main reviewer. A GPT model in the order is never\n" +
+  "GPT (through Codex, at the table's effort) may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built. A GPT model in the order is never\n" +
   "used for a docs-only change, and once per PR (the same --pr N, or the same branch and history when either look named no PR): a later look goes to the next model.\n" +
   "Docs-only for GPT: every changed file is in paths.docs, or is a .md, .markdown, .rst or .adoc file that paths.tests and paths.css leave out.\n" +
   "One exception (Lex, 2026-11-12): when the free OpenCode model fails (for a reason of its own, not a failed save), times out or hits its limit,\n" +

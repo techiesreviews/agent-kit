@@ -5754,6 +5754,36 @@ if (mine()) test("kit pr pins its trusted Node for the front door it starts outs
   assert.match(seen, /^PATH=.*\/kit-pr-programs-[^:/]+:/m, `kit pr's program links stayed first on PATH:\n${seen}`);
 });
 
+// TOOLS-579: Windows lets only administrators (or developer mode) make a symbolic link, so kit pr makes none there.
+if (mine()) test("kit pr on Windows lands without making program links", t => {
+  const f = fixture(t);
+  const noLinks = join(f.dir, "no-links.mjs"), tmp = join(f.dir, "tmp"), commands = join(f.dir, "commands"), noted = join(f.dir, "wait-path.txt");
+  mkdirSync(tmp); mkdirSync(commands);
+  writeFileSync(noLinks, `import fs from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
+fs.symlinkSync = () => { throw Object.assign(new Error("EPERM: operation not permitted, symlink"), { code: "EPERM" }); };
+syncBuiltinESMExports();
+`);
+  for (const name of ["deps", "specs"]) writeFileSync(join(commands, name), `#!/bin/sh\n# kit: stub ${name}\necho 'RESULT: ok ${name}'\n`, { mode: 0o755 });
+  writeFileSync(join(commands, "wait"), `#!/bin/sh\n# kit: stub wait\nprintf '%s' "$PATH" > ${JSON.stringify(noted)}\necho 'RESULT: ok wait ci'\n`, { mode: 0o755 });
+  // On Windows the kit only takes gh.exe or gh.com for a gh on PATH; the test's own gh then answers.
+  writeFileSync(join(f.bin, "gh.exe"), "");
+  // A Node in its own folder, so the npm next to the real one does not come before the test's npm.
+  const ownNode = join(f.dir, "own-node", "node");
+  mkdirSync(dirname(ownNode)); copyFileSync(process.execPath, ownNode); chmodSync(ownNode, 0o755);
+  const result = spawnSync(ownNode, ["--import", pathToFileURL(noLinks).href, pr], {
+    cwd: f.root,
+    env: { ...f.env, PATH: `${f.bin}:${pathWithoutBwrap(f.dir)}`, ...onMacos, KIT_BG_PLATFORM: "win32", TMPDIR: tmp, KIT_PR_KIT: kit, KIT_COMMANDS_DIR: commands, GH_TOKEN: "dummy-token" },
+    encoding: "utf8",
+    timeout: 60_000,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^RESULT: ok merged #73/m);
+  const path = readFileSync(noted, "utf8").split(":");
+  assert.ok(path.includes(dirname(ownNode)), `this Node's folder is on PATH: ${path}`);
+  assert.doesNotMatch(path.join(":"), /kit-pr-programs-/);
+});
+
 if (mine()) test("kit pr refuses a fetch while the repository's own Git config holds http or credential settings, stops on Git LFS, and says where its checks run unlocked", t => {
   const f = fixture(t);
   f.git("config", "http.proxy", "http://127.0.0.1:1");

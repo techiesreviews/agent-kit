@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 // kit: print the scoreboard the kit recorded per piece: builder, time, rounds, findings, cost, PR
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { writeAtomic } from "../atomic-write.mjs";
 import { allProjectsPage, scorePage } from "../score-page.mjs";
 import { feedbackKinds, loadFeedback, loadTickets } from "../tickets.mjs";
 
@@ -88,14 +89,6 @@ function mapData(map, main, root, maps) {
   // No maps folder: no feedback logs to read.
   if (maps) try { feedback = readFileSync(join(root, maps, map, "build/feedback.md"), "utf8"); } catch { /* No feedback log yet. */ }
   return { map, pieces, totals: { builders: totals(pieces, item => label(item.builder)), kinds: totals(pieces, item => item.kind || "unknown") }, feedback };
-}
-
-function writeAtomic(path, text) {
-  const temporary = `${path}.${process.pid}.tmp`;
-  try {
-    writeFileSync(temporary, text);
-    renameSync(temporary, path);
-  } finally { rmSync(temporary, { force: true }); }
 }
 
 // Finished builds are maps with a committed scoreboard snapshot, oldest first by their last merge.

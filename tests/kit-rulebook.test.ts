@@ -190,7 +190,7 @@ test("kit rulebook prints the Messages to Lex rule, the one source briefs and ki
   const run = rulebook(t, project);
   assert.equal(run.status, 0, run.stderr);
   const rule = run.stdout.split("\n## Messages to Lex\n")[1]?.split("\n## ")[0] ?? "";
-  for (const words of ["Start with the question, or what he must do", "recommendation", "Caveman", "bullets", "He asks if he wants more context", "SHAs"])
+  for (const words of ["Start with the question, or what he must do", "recommendation", "Short, plain, full sentences", "Number the choices", "He asks if he wants more context", "SHAs"])
     assert.ok(rule.includes(words), `the Messages to Lex rule lacks "${words}"`);
   assert.match(rule, /<!-- messages-to-lex:start v\d+ -->\n[\s\S]+\n<!-- messages-to-lex:end -->/);
   // The House rules list points to it.
@@ -204,7 +204,8 @@ test("this repo's AGENTS.md carries the rulebook's current Messages to Lex rule,
 
 test("the Messages to Lex rule's text changes only with a new version (projects update their copy by version)", () => {
   // Changing the text? Raise the version in docs/kitchen.md and AGENTS.md, then add the new version and hash here.
-  const hashes: Record<number, string> = { 1: "0756a810b421006273dd9f346a878c9bce51f03330ca3fc8865bf555124d4590" };
+  const hashes: Record<number, string> = { 1: "0756a810b421006273dd9f346a878c9bce51f03330ca3fc8865bf555124d4590",
+    2: "740a1faacc70c98ab7181b57571f9807d3358a938739ceb2d9a3dc5859a22d6d" };
   const { version, rule } = kitMessagesToLexRule(resolve("."));
   assert.equal(createHash("sha256").update(rule).digest("hex"), hashes[version], `the rule's text changed but version v${version} did not`);
 });
@@ -263,7 +264,7 @@ test("the rulebook holds the Review loop rule once, versioned, with its rules an
   const rule = run.stdout.split("\n## Review loop\n")[1]?.split("\n## ")[0] ?? "";
   assert.match(rule, /<!-- review-loop:start v\d+ -->\n[\s\S]+\n<!-- review-loop:end -->/);
   for (const words of ["Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency", "Stop early: a round that returns only nits",
-    "Round 1 reviews everything", "marks every old id", "One reviewer at a time", "starts no subagents", "GPT through Codex first", "GPT may review since 2026-11-09; Claude Opus stays the main reviewer", "kit review --second gpt", "never a silent swap",
+    "Round 1 reviews everything", "marks every old id", "One reviewer at a time", "starts no subagents", "GPT through Codex first", "Claude Opus, or Claude Sonnet when Opus built the change", "GPT may review since 2026-11-09", "kit review --second gpt", "never a silent swap",
     "downgrades the rare-path ones", "The ledger (id, severity, outcome)", "never guessed", "disputed after two replies", "running out of budget is never approval",
     "Reviewed with review-loop: N rounds with <model>. Verdict: approved"])
     assert.ok(rule.replace(/\n\s*/g, " ").includes(words), `the Review loop rule lacks "${words}"`);
