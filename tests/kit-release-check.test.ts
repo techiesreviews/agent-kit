@@ -565,6 +565,16 @@ test("a commit cannot call code docs: the settings before it count, and changing
   assert.equal(f.asked().at(-1), repaired);
 });
 
+test("a landing that only changes the settings is code, also under a later docs landing", t => {
+  const f = onGitHub(t); f.push("app.js"); f.say([]);
+  writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({ project: "site", branches: { land: "dev", release: "main" }, paths: { docs: [".*"] } }));
+  f.git("add", "-A"); f.git("commit", "-qm", "Settings");
+  const settings = f.git("rev-parse", "HEAD").trim();
+  f.push("docs/one.md");
+  assert.equal(f.check().status, 1);
+  assert.deepEqual(f.asked(), [settings]);
+});
+
 // A clone of origin with only its newest commit, as a CI checkout has it.
 function shallow(f: ReturnType<typeof onGitHub>) {
   const clone = join(f.dir, "shallow");

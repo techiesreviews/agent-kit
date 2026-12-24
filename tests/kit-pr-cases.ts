@@ -3471,6 +3471,8 @@ if (mine()) test("docs-only for GPT: paths.docs, else a prose file that paths.te
   const own = { paths: { docs: ["^docs/"] } };
   assert.equal(docsOnly(change("docs/guide.txt", "notes/x.md"), own), true);
   assert.equal(docsOnly(change("notes/x.md", "src/x.ts"), own), false);
+  // The settings say what counts as docs, so they are never docs themselves.
+  assert.equal(docsOnly(change("scripts/agents/kit.json"), { paths: { docs: [".*"] } }), false);
 });
 
 if (mine()) test("a tests-only PR runs check, the affected unit files, lint, specs and the review", t => {

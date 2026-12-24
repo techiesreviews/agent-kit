@@ -33,9 +33,11 @@ const matches = (patterns, path) => patterns.some(pattern => pattern.test(path))
 /** A unit test file (`paths.unitTests`); with no patterns, no file is one. */
 export const unitTestFile = (path, settings) => matches(rules(settings).unitTests, path);
 
-/** Tier of one changed path; a deleted stylesheet may still be imported, so it counts as code. */
+/** Tier of one changed path; a deleted stylesheet may still be imported, so it counts as code. The kit settings say what
+ * counts as docs, so a change to them is always code. */
 export function pathTier({ status, path }, settings) {
   const { docs, tests, css } = rules(settings);
+  if (path === kitSettingsFile) return "full";
   if (matches(tests, path)) return "tests";
   if (matches(docs, path)) return "docs";
   if (matches(css, path) && status !== "D") return "css";
@@ -77,8 +79,7 @@ export function classify(changes, { full = false, settings } = {}) {
   const { kit } = rules(settings);
   const cleanGuard = changes.some(({ path }) => matches(kit, path)) ? { cleanGuard: true } : {};
   if (!changes.length) return { tier: "full", reason: full ? `${count}, --full` : "no changed files", docs: false };
-  // The settings say what counts as docs, so a change to them always gets the full review.
-  const tiers = changes.map(change => change.path === kitSettingsFile ? "full" : pathTier(change, settings));
+  const tiers = changes.map(change => pathTier(change, settings));
   // --full keeps whether docs changed, so a ticket the PR closes still gets the ticket check.
   if (full) return { tier: "full", reason: `${count}, --full`, docs: tiers.includes("docs"), ...cleanGuard };
   const tier = order[Math.max(...tiers.map(name => order.indexOf(name)))];
