@@ -33,7 +33,7 @@ build brief has the builder ask the lead to close it after the merge.
 brief lands it with kit pr --title.
 A build brief carries the grill and prototype step and asks for proof lines: per "Done when" item, what was really
 tried on the real thing. A card or ticket without a "Done when" list gets a warning on stderr.
-Talk style: short English; KIT_TALK_STYLE=plain turns it off. Review briefs stay plain English.`;
+Talk style: plain English; KIT_TALK_STYLE=en sets very short English. Review briefs stay plain English.`;
 
 function parse(args) {
   const options = { stage: "build" };
