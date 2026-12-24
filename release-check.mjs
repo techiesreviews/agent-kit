@@ -5,6 +5,7 @@ import { closeSync, mkdtempSync, openSync, readFileSync, rmSync } from "node:fs"
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { ghRestNoToken } from "./gh-rest.mjs";
 import { classify, parseChanges } from "./pr-tier.mjs";
 
 const { kitBranch, kitGhCommand, kitGhEnv, kitGhRepo, kitHideUserInfo, kitOwner, kitSettings, kitSettingsFile } = await import(
@@ -134,9 +135,11 @@ function unreviewed(root, { release, landing, settings, env, git }) {
     const reason = kitHideUserInfo(asked.error?.code === "ETIMEDOUT" ? `no answer within ${plural(seconds, "second")}`
       : asked.error?.message || asked.stderr.trim().split(/\r?\n/).at(-1) || "its answer could not be read");
     // Trying again helps only where GitHub was slow or broken; a machine without access needs the access first.
-    const later = asked.status === 0 || asked.error?.code === "ETIMEDOUT" || /\bHTTP 5\d\d\b|error connecting to|dial tcp/i.test(asked.stderr ?? "");
-    return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: later ? "try again once GitHub answers"
-      : "give this machine GitHub access (gh auth login or GH_TOKEN), or a lead passes it with --waive" };
+    // GitHub also answers 403 to a machine that asked too often, which waiting does solve.
+    const words = asked.stderr ?? "";
+    const access = (program.rest && asked.status === ghRestNoToken) || (/\bHTTP 40[134]\b|gh auth login/.test(words) && !/rate limit/i.test(words));
+    return { what: `could not ask GitHub whether ${short} was reviewed (${reason})`, advice: access
+      ? "give this machine GitHub access (gh auth login or GH_TOKEN), or a lead passes it with --waive" : "try again once GitHub answers" };
   }
   const landed = pulls.filter(pull => pull.merged_at && pull.base?.ref === release);
   const states = landed.map(pull => ({ number: pull.number, missing: reviewMissing(pull) }));
@@ -154,7 +157,7 @@ function unreviewed(root, { release, landing, settings, env, git }) {
  * review stopped the landing. A block without "Reviewed head" is from before kit pr wrote it, so its verdict alone counts.
  */
 function reviewMissing(pull) {
-  const block = /<!-- review-loop -->\s*([\s\S]*?)(?:<!-- \/review-loop -->|$)/.exec(pull.body ?? "")?.[1];
+  const block = /<!-- review-loop -->\s*([\s\S]*?)(?:<!-- \/review-loop -->|$)/.exec((pull.body ?? "").replace(/\r\n?/g, "\n"))?.[1];
   if (block === undefined) return "without a review";
   if (block.startsWith("Verdict:")) return "before its review passed";
   const head = /^Reviewed head: ([a-f0-9]{40,64})$/m.exec(block)?.[1];
