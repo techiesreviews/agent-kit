@@ -183,6 +183,12 @@ const record = args => appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool: "fa
 const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n").map(line => JSON.parse(line))
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
 const git = (...argv) => execFileSync("git", argv, { encoding: "utf8" }).trim();
+// FAKE_COMMIT_BEFORE: that look ("review" or "second") reads a commit somebody made in the worktree after kit pr pushed.
+const lateCommit = look => {
+  if (env.FAKE_COMMIT_BEFORE !== look) return;
+  writeFileSync("feature.txt", "a late fix\\n");
+  git("commit", "-qam", "A late fix");
+};
 const refs = () => git("rev-parse", "HEAD") + "\\n" + git("merge-base", "origin/" + (env.FAKE_BASE || "dev"), "HEAD") + "\\n";
 const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : []), ...(flags.ghEnv?.GH_TOKEN ? ["--with-gh-token"] : [])];
 // FAKE_FAIL=review: the look fails with 35 lines on stderr (and FAKE_FAIL_TEXT last).
@@ -211,6 +217,7 @@ export async function review(flags, io) {
   if (env.FAKE_REVIEW_FAIL) return { exit: 1, status: "fail", text: "review incomplete evidence none" };
   const count = looks(false), folder = join(env.KIT_MAIN_ROOT, ".scratch/reviews", env.ASE_OWNER, count === 1 ? "fresh" : "fresh-" + count);
   mkdirSync(folder, { recursive: true });
+  lateCommit("review");
   if (!env.FAKE_REVIEW_MISSING) writeFileSync(join(folder, "result.md"), (count > 1 && env.FAKE_REBASED_REVIEW) || env.FAKE_REVIEW || clean);
   writeFileSync(join(folder, "refs.txt"), refs());
   return { exit: 0, status: "ok", text: "review git diff base...HEAD evidence " + folder, evidence: folder };
@@ -228,6 +235,7 @@ export async function secondLook(flags, io) {
   const count = looks(true), model = env.FAKE_SECOND_MODEL || "grok-4.7";
   const folder = join(env.KIT_MAIN_ROOT, ".scratch/reviews", env.ASE_OWNER, "second-" + count);
   mkdirSync(folder, { recursive: true });
+  lateCommit("second");
   writeFileSync(join(folder, "result.md"), (count > 1 && env.FAKE_SECOND_REBASED_REVIEW) || env.FAKE_SECOND_REVIEW || clean);
   writeFileSync(join(folder, "second-look.json"), JSON.stringify({ kind: "code", model, ok: true }));
   writeFileSync(join(folder, "refs.txt"), refs());
@@ -4414,6 +4422,20 @@ if (mine()) test("a second-look P1 blocks the merge like Claude's, after Claude'
   assert.equal(f.ghCalls("merge").length, 0);
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
 });
+
+for (const [look, name] of [["review", "review"], ["second", "second look"]] as const)
+  if (mine()) test(`a clean ${name} of a commit made after the push never lands the pushed one`, t => {
+    const f = fixture(t), result = f.run([], { FAKE_COMMIT_BEFORE: look });
+    const pushed = f.git("rev-parse", "HEAD~1").slice(0, 7), read = f.git("rev-parse", "HEAD").slice(0, 7);
+    assert.equal(result.status, 1, result.stdout);
+    assert.match(result.stdout.trimEnd().split("\n").at(-1)!, new RegExp(`^RESULT: fail .*the ${name} read ${read}, not the pushed ${pushed}`));
+    assert.equal(f.ghCalls("merge").length, 0);
+    assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false, "CI is never waited for");
+    // The next run pushes the new commit, and reviews again only what has not read it.
+    const again = f.run([]);
+    assert.equal(again.status, 0, again.stderr || again.stdout);
+    assert.equal(f.ghCalls("merge").at(-1)!.args.includes(f.git("rev-parse", "HEAD")), true);
+  });
 
 if (mine()) test("when no model can take the second look the PR still lands and says why", t => {
   const f = fixture(t), result = f.run([], { FAKE_SECOND: "skip" });
