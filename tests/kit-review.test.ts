@@ -36,6 +36,7 @@ import { basename, dirname, join } from "node:path";
 const cli = basename(process.argv[1]);
 const args = process.argv.slice(2);
 if (cli === "gh") {
+  if (args[1] === "view") { console.log(process.env.FAKE_GH_PR || "{}"); process.exit(0); }
   writeFileSync(process.env.FAKE_GH, JSON.stringify({ args, body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8"), cwd: process.cwd(), repo: process.env.GH_REPO, host: process.env.GH_HOST }));
   process.exit(Number(process.env.FAKE_GH_EXIT || 0));
 }
@@ -589,6 +590,17 @@ test("--pr posts the review with model, scope and recorded SHAs; gh failure reta
   }
 });
 
+test("--pr files the review under the card the PR names, and under none without an answer", (t) => {
+  const f = fixture(t), board = join(f.main, ".scratch/scoreboard");
+  assert.equal(f.run(["--base", "HEAD^", "--pr", "123"], { FAKE_GH_PR: "no answer" }).status, 0);
+  assert.deepEqual(readdirSync(board), ["_untracked"]);
+  const result = f.run(["--base", "HEAD^", "--pr", "123"], { FAKE_GH_PR: JSON.stringify({ title: "Name the card", body: "For TOOLS-646." }) });
+  assert.equal(result.status, 0, result.stderr);
+  const [name] = readdirSync(join(board, "TOOLS-646"));
+  assert.equal(JSON.parse(readFileSync(join(board, "TOOLS-646", name), "utf8")).reviews.length, 2);
+  assert.deepEqual(readdirSync(join(board, "_untracked")), []);
+});
+
 test("--pr posts on origin's GitHub repo, not the upstream a site made from the starter also has", (t) => {
   const f = fixture(t);
   f.git("remote", "add", "origin", "https://github.com/acme/site.git");
@@ -621,7 +633,9 @@ test("--pr without gh posts through GitHub's API with a token, and without one s
   assert.deepEqual(github.requests(), []);
   const posted = f.run(["--base", "HEAD^", "--pr", "7"], { ...noGh, GH_TOKEN: token });
   assert.equal(posted.status, 0, posted.stdout + posted.stderr);
-  const [comment, ...more] = github.requests();
+  // The PR is read once, for the card it names; the stub has no answer to that, and the review is posted all the same.
+  const [read, comment, ...more] = github.requests();
+  assert.equal(`${read.method} ${read.path}`, "GET /repos/acme/site/pulls/7");
   assert.deepEqual(more, []);
   assert.equal(comment.authorization, `Bearer ${token}`);
   assert.match(comment.body.body, /^Model: claude-opus-5-5\nScope: git diff /);
