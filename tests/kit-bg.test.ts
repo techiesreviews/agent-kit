@@ -14,7 +14,8 @@ const script = resolve("kit.d/bg");
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "kit-bg-"));
   // The scope start has its own tests below, with a fake systemd-run; the rest run the plain way on any machine.
-  const env: NodeJS.ProcessEnv = { ...kitEnv(), KIT_ROOT: root, KIT_WAIT_POLL_MS: "10", KIT_BG_SCOPE: "off" };
+  const { KIT_BG_MEMORY_MAX: _cap, ...base } = kitEnv();
+  const env: NodeJS.ProcessEnv = { ...base, KIT_ROOT: root, KIT_WAIT_POLL_MS: "10", KIT_BG_SCOPE: "off" };
   const run = (...args: string[]) => spawnSync(kit, ["bg", ...args], { env, encoding: "utf8" });
   t.after(() => {
     const jobs = join(root, ".scratch/kit-jobs");
@@ -426,13 +427,13 @@ test("bg stop refuses invalid process identities without signalling another grou
 });
 
 // A fake systemd-run: records its options, then runs the command after them in place, as --scope does.
-function fakeSystemd(t: TestContext, fail = false) {
+function fakeSystemd(t: TestContext, fail: boolean | "memory" = false) {
   const f = fixture(t);
   const bin = join(f.root, ".bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "systemd-run"), `#!/usr/bin/env bash
 printf '%s\\n' "$*" >> ${JSON.stringify(join(f.root, "systemd.log"))}
-${fail ? "exit 1" : ""}
+${fail === true ? "exit 1" : fail === "memory" ? '[[ " $* " == *" -p MemoryMax="* ]] && exit 1' : ""}
 while (( $# )); do case $1 in --description|-p) shift 2 ;; --*) shift ;; *) break ;; esac; done
 exec "$@"
 `);
@@ -473,6 +474,34 @@ test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops 
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: lots/);
   assert.equal(existsSync(join(f.root, ".scratch", "kit-jobs", "bad-memory", "command")), false);
+  // A bare number is bytes, as in systemd; suffixes ignore case; spaces around the value are dropped.
+  for (const [value, max] of [["1073741824", "1073741824"], ["512m", "536870912"], [" 2G ", "2147483648"]]) {
+    f.env.KIT_BG_MEMORY_MAX = value;
+    ok(f.run("sized", "--", "true"));
+    assert.match(f.log().trimEnd().split("\n").at(-1)!, new RegExp(` -p MemoryMax=${max} setsid nohup `), value);
+  }
+  f.env.KIT_BG_MEMORY_MAX = "0K";
+  ok(f.run("zero", "--", "true"));
+  assert.doesNotMatch(f.log().trimEnd().split("\n").at(-1)!, /Memory/);
+  // A bad value over a finished job of the same name keeps that job's record and log.
+  await until(() => existsSync(join(f.directory("small"), "exit")));
+  f.env.KIT_BG_MEMORY_MAX = "lots";
+  assert.equal(f.run("small", "--", "true").status, 1);
+  assert.ok(existsSync(join(f.directory("small"), "command")) && existsSync(join(f.directory("small"), "log")));
+  // It fails where no scope would apply it too, so a typo never goes unseen.
+  f.env.KIT_BG_SCOPE = "off";
+  assert.match(f.run("unscoped", "--", "true").stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: lots/);
+});
+
+test("bg starts the scope without the cap, and says so, when systemd refuses the memory options", async t => {
+  const f = fakeSystemd(t, "memory");
+  const output = f.run("refused", "--", "true");
+  ok(output);
+  assert.match(output.stdout, /^note: systemd refused the memory cap; this job has none$/m);
+  const line = f.log().trimEnd().split("\n").at(-1)!;
+  assert.match(line, / -p RuntimeMaxSec=21600 setsid nohup /);
+  assert.doesNotMatch(line, /Memory/);
+  assert.ok(existsSync(join(f.directory("refused"), "scope")));
 });
 
 test("bg without a user systemd starts the old way and says the job ends with the session", async t => {
@@ -480,7 +509,7 @@ test("bg without a user systemd starts the old way and says the job ends with th
   const done = join(f.root, "done");
   const output = f.run("plain", "--", process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(done)}, "")`);
   ok(output);
-  assert.match(output.stdout, /^note: no user systemd; this job ends with the session$/m);
+  assert.match(output.stdout, /^note: no user systemd; this job ends with the session and has no memory cap$/m);
   await until(() => existsSync(done));
   assert.doesNotMatch(f.log(), /setsid/);
 });
