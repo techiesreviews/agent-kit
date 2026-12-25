@@ -1181,7 +1181,7 @@ async function main(args) {
     const unitInCi = Boolean(ciUnitFiles);
     const { steps, review } = checkSteps(plan, { unitInCi });
     if (unitInCi) console.log(`unit: ${ciUnitFiles.length} affected unit file${ciUnitFiles.length === 1 ? "" : "s"} run here (unit.local "affected"); CI runs them all`);
-    else if (unitLocal) console.log("unit: a changed file is shared by other code or reaches no unit test, so all of them run here");
+    else if (unitLocal) console.log(changes.length ? "unit: a changed file is shared by other code or reaches no unit test, so all of them run here" : "unit: no changed files, so all of them run here");
     console.log(`tier: ${plan.tier} (${plan.reason})`);
     if (plan.tier === "css") console.log("reminder: visible CSS changes need kit shots evidence");
     step = "features";
