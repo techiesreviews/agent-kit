@@ -15,7 +15,9 @@ const usage = `Usage: kit bg <name> [--cwd DIR] [--max D] -- <command…>
 Names: [a-z0-9][a-z0-9._-]*. Records/logs: <worktree>/.scratch/kit-jobs/<name>/.
 Jobs use setsid + nohup, their own process group, and stdin /dev/null, inside their own user systemd scope
 (systemd-run --user --scope), so the end of a turn or an app restart does not stop them. --max is the scope's
-time limit (seconds, or with s, m or h; default 6h; 0 for none); a job it ends shows exit 143. Without a user
+time limit (seconds, or with s, m or h; default 6h; 0 for none); a job it ends shows exit 143. The scope also caps
+memory: KIT_BG_MEMORY_MAX (default 10G; 0 or off for none) kills a job above it, and from 80% of it the job is slowed
+and its memory reclaimed, so one runaway job cannot take the whole machine. Without a user
 systemd (CI, containers, root; or KIT_BG_SCOPE=off) the job starts without a scope and ends with the session.
 Stop sends SIGTERM to that group, then SIGKILL after a 2s grace period.
 One start or stop of a name at a time: flock on Linux and macOS; on Windows (no flock) a lock file,
@@ -150,6 +152,19 @@ async function wrapper(kind, directory, cwd, command) {
   renameSync(join(directory, "exit.tmp"), join(directory, "exit"));
 }
 
+/** The scope's memory cap: KIT_BG_MEMORY_MAX (default 10G; K, M or G; 0 or off for none). The job is slowed and its
+ *  memory reclaimed from MemoryHigh, 80% of it, and killed only at MemoryMax, so one runaway job (24 GB on
+ *  2026-11-19) can no longer take the whole machine and every other session with it. */
+function memoryCap(env) {
+  const value = (env.KIT_BG_MEMORY_MAX ?? "10G").trim();
+  if (/^(0|off)$/i.test(value)) return [];
+  const match = /^(\d+)([KMG])?$/i.exec(value);
+  if (!match) throw new Error(`invalid KIT_BG_MEMORY_MAX: ${value}`);
+  const bytes = Number(match[1]) * 1024 ** ("KMG".indexOf((match[2] ?? "").toUpperCase()) + 1 || 0);
+  if (!bytes) return [];
+  return ["-p", `MemoryHigh=${Math.floor(bytes * 0.8)}`, "-p", `MemoryMax=${bytes}`];
+}
+
 /** A --max value in seconds: a number, or one with s, m or h; 0 is no limit. */
 function maxSeconds(value) {
   const match = /^(\d+)(s|m|h)?$/.exec(value ?? "");
@@ -215,6 +230,7 @@ async function start(config, directory) {
     }
     rmSync(directory, { recursive: true });
   }
+  const memory = memoryCap(process.env);
   mkdirSync(directory);
   writeFileSync(join(directory, "command"), `${config.command.map(quote).join(" ")}\n`);
   writeFileSync(join(directory, "cwd"), `${config.cwd}\n`);
@@ -227,7 +243,7 @@ async function start(config, directory) {
   // Windows: a detached, hidden process stands in for setsid and nohup (and stdin stays closed).
   const launcher = windows ? wrapper : ["setsid", "nohup", ...wrapper];
   const [program, ...argv] = scope ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description", `kit bg ${config.name} (${resolve(kitRoot())})`,
-    ...(config.max ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...launcher] : launcher;
+    ...(config.max ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...memory, ...launcher] : launcher;
   const fd = openSync(log, "w");
   let child;
   let launched;
