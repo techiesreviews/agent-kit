@@ -69,7 +69,7 @@ test("unit.sh with no files passes the timeout and every tests/*.test.ts file to
   assert.equal(unit().status, 0);
   const half = Math.max(1, Math.floor(availableParallelism() / 2));
   assert.ok(readFileSync(join(dir, "args.txt"), "utf8").split("\n").includes(`--test-concurrency=${half}`));
-  for (const invalid of ["abc", "0", "-2"]) {
+  for (const invalid of ["abc", "0", "-2", "08"]) {
     const bad = unit({ ASE_UNIT_CONCURRENCY: invalid });
     assert.equal(bad.status, 2, `ASE_UNIT_CONCURRENCY=${invalid}`);
     assert.match(bad.stderr, /ASE_UNIT_CONCURRENCY/);
