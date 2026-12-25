@@ -440,6 +440,7 @@ exec "$@"
   const { KIT_BG_SCOPE: _off, ...env } = f.env;
   Object.assign(f.env, { ...env, PATH: `${bin}:${process.env.PATH}` });
   delete f.env.KIT_BG_SCOPE;
+  delete f.env.KIT_BG_MEMORY_MAX;
   return { ...f, log: () => readFileSync(join(f.root, "systemd.log"), "utf8") };
 }
 
@@ -449,14 +450,29 @@ test("bg starts its launcher in a user systemd scope with a description and the 
   ok(f.run("scoped", "--", process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(done)}, "")`));
   await until(() => existsSync(done));
   const line = f.log().split("\n").find(entry => entry.includes("setsid"))!;
-  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 setsid nohup `));
+  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 -p MemoryHigh=8589934592 -p MemoryMax=10737418240 setsid nohup `));
   ok(f.run("hours", "--max", "2h", "--", "true"));
-  assert.match(f.log(), /RuntimeMaxSec=7200 setsid/);
+  assert.match(f.log(), /RuntimeMaxSec=7200 -p MemoryHigh=\d+ -p MemoryMax=\d+ setsid/);
   ok(f.run("forever", "--max", "0", "--", "true"));
-  assert.match(f.log().trimEnd().split("\n").at(-1)!, /--description kit bg forever \(.*\) setsid nohup /);
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, /--description kit bg forever \(.*\) -p MemoryHigh=\d+ -p MemoryMax=\d+ setsid nohup /);
   const bad = f.run("bad", "--max", "soon", "--", "true");
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /RESULT: fail invalid --max: soon/);
+});
+
+test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops it, a bad value starts nothing", async t => {
+  const f = fakeSystemd(t);
+  f.env.KIT_BG_MEMORY_MAX = "512M";
+  ok(f.run("small", "--", "true"));
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryHigh=429496729 -p MemoryMax=536870912 setsid nohup /);
+  f.env.KIT_BG_MEMORY_MAX = "off";
+  ok(f.run("uncapped", "--", "true"));
+  assert.doesNotMatch(f.log().trimEnd().split("\n").at(-1)!, /Memory/);
+  f.env.KIT_BG_MEMORY_MAX = "lots";
+  const bad = f.run("bad-memory", "--", "true");
+  assert.equal(bad.status, 1);
+  assert.match(bad.stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: lots/);
+  assert.equal(existsSync(join(f.root, ".scratch", "kit-jobs", "bad-memory", "command")), false);
 });
 
 test("bg without a user systemd starts the old way and says the job ends with the session", async t => {
