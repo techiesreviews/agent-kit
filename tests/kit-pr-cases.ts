@@ -3369,6 +3369,13 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
   const imported = importedByCode(Object.keys(code), path => code[path], settings);
   assert.equal(imported("kit-lib.mjs"), true);
   assert.equal(imported("kit.d/bg"), false);
+  // A module loaded through a built path is shared too; a command's bare name in a string is not a path.
+  const loaded = importedByCode(["kit.d/pr", "spec-runner.mjs", "kit.d/go"], path => ({ "kit.d/pr": "await import(pathToFileURL(resolve(import.meta.dirname, \"../spec-runner.mjs\")).href);", "kit.d/go": "const run = [\"bg\", name];" })[path], settings);
+  assert.equal(loaded("spec-runner.mjs"), true);
+  assert.equal(loaded("kit.d/bg"), false);
+  // A deleted code file reaches the tests that named it; a CSS file no test names runs everything.
+  assert.deepEqual(ciAffectedUnitFiles([{ status: "D", path: "kit.d/bg" }], full, sources, settings), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
+  assert.equal(ciAffectedUnitFiles(rows("site/style.css"), full, sources, settings), null);
   assert.equal(ciAffectedUnitFiles(rows("kit-lib.mjs"), full, { ...sources, "tests/kit-lib.test.ts": "" }, settings, imported), null);
   assert.deepEqual(ciAffectedUnitFiles(rows("kit.d/bg"), full, sources, settings, imported), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
 });

@@ -223,13 +223,15 @@ export function ciAffectedUnitFiles(changes, plan, sources, settings, imported =
 }
 
 /** For ciAffectedUnitFiles: a test for whether code outside paths.tests (script files, and files with no extension such as
- *  kit.d/pr) imports a file by its name. */
+ *  kit.d/pr) names a file in a quoted path, as an import or a module it loads. */
 export function importedByCode(paths, read, settings) {
   const { tests } = rules(settings);
   const code = paths.filter(path => (/\.[cm]?[jt]sx?$/.test(path) || !posix.basename(path).includes(".")) && !matches(tests, path)).map(path => [path, read(path)]);
   return changed => {
     const name = posix.basename(changed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    const pattern = new RegExp(`(?:\\bfrom\\s*|\\bimport\\s*\\(?\\s*|\\brequire\\s*\\(\\s*)["'][^"']*/${name}["']`);
+    // Any quoted path that ends in the file's name counts, so import(pathToFileURL(resolve(dir, "../x.mjs")).href) does
+    // too; a bare quoted name counts only with an extension ("bg" is also a command name, "x.mjs" is a file).
+    const pattern = new RegExp(`["'\`](?:[^"'\`\\n]*/)${posix.basename(changed).includes(".") ? "?" : ""}${name}["'\`]`);
     return code.some(([path, text]) => path !== changed && text !== undefined && pattern.test(text));
   };
 }
