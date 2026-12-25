@@ -11,7 +11,8 @@
   },
   "unit": {
     "run": "./node_modules/.bin/tsx --test --test-reporter=spec",
-    "files": "tests/*.test.ts"
+    "files": "tests/*.test.ts",
+    "local": "affected"
   },
   "paths": {
     "docs": ["(?i:\\.md)$"],
