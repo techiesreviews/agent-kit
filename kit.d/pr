@@ -5,10 +5,10 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSyn
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { completedFixRounds, openFindings } from "../review-findings.mjs";
+import { completedFixRounds, openFindings, reviewCoversHead } from "../review-findings.mjs";
 import { branchRisk, fixRoundsDone, isAncestorOf, isNit, roundLimit } from "../review-loop.mjs";
 import { reviewGate, shortText } from "../review-gate.mjs";
-import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
+import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
 import { projectCommand, spoken } from "../review-brief.mjs";
 import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
 import { resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
@@ -1531,6 +1531,11 @@ async function main(args) {
         if (!outcome.evidence) throw new Error(`${name} did not name its evidence folder`);
         folder = resolve(root, outcome.evidence);
         resultPath = reviewReportPath(folder);
+        // A look reads the worktree's HEAD when it starts. A commit made after the push is then what it read, while the
+        // merge takes the pushed head: that head would land without its own review (TOOLS-662).
+        const read = reviewedCommit(folder);
+        if (!reviewCoversHead(read, head, flags.ticket, root)) throw new Error(
+          `the ${name} read ${read.slice(0, 7) || "an unnamed commit"}, not the pushed ${head.slice(0, 7)} (a commit made while kit pr ran?); run kit pr again to push and review the new commit`);
       }
       // The model a second look's own mark names (fresh or reused).
       if (second) gate.secondLookModel(secondLookMark(folder)?.model);

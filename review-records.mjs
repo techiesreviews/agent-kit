@@ -90,6 +90,11 @@ export const reviewReportPath = folder => join(folder, "result.md");
 /** A record's report text; throws as readFileSync does when it is missing. */
 export const readReviewReport = folder => readFileSync(reviewReportPath(folder), "utf8");
 
+/** The commit a record's review read, or "" when it does not say. */
+export function reviewedCommit(folder) {
+  try { return readRefs(folder)[0]; } catch { return ""; }
+}
+
 /**
  * The review in `owner`'s records that covers `head` on `base`, newest first, or undefined: a complete review (Claude's,
  * or with `second` a second look that came back; a second look never stands for Claude's review) of this head and base,
