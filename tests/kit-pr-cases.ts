@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, ciAffectedUnitFiles, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
+import { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
@@ -3357,8 +3357,20 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
     ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts", "tests/other.test.ts", "tests/tier.test.ts"]);
   // A code file no test names means no safe guess: the caller runs the whole suite.
   assert.equal(ciAffectedUnitFiles(rows("kit.d/bg", "lonely.mjs"), full, sources, settings), null);
-  // Docs alone reach only what the docs rules pick.
+  // Docs alone reach only what the docs rules pick; no change at all runs everything.
   assert.deepEqual(ciAffectedUnitFiles(rows("README.md"), { tier: "full", docs: true }, sources, settings), []);
+  assert.equal(ciAffectedUnitFiles([], full, sources, settings), null);
+  // A test helper reaches the tests that name it, and one no test names runs everything.
+  const withHelper = { ...sources, "tests/uses-fake.test.ts": "import { x } from \"./support/fake-gh.ts\";" };
+  assert.deepEqual(ciAffectedUnitFiles(rows("tests/support/fake-gh.ts"), full, withHelper, settings), ["tests/uses-fake.test.ts"]);
+  assert.equal(ciAffectedUnitFiles(rows("tests/support/unused-helper.ts"), full, withHelper, settings), null);
+  // A module other code imports is shared: its own name does not show every test it reaches.
+  const code: Record<string, string> = { "kit-lib.mjs": "export const a = 1;", "kit.d/bg": "import { a } from \"../kit-lib.mjs\";", "tests/kit-lib.test.ts": "import \"../kit-lib.mjs\";" };
+  const imported = importedByCode(Object.keys(code), path => code[path], settings);
+  assert.equal(imported("kit-lib.mjs"), true);
+  assert.equal(imported("kit.d/bg"), false);
+  assert.equal(ciAffectedUnitFiles(rows("kit-lib.mjs"), full, { ...sources, "tests/kit-lib.test.ts": "" }, settings, imported), null);
+  assert.deepEqual(ciAffectedUnitFiles(rows("kit.d/bg"), full, sources, settings, imported), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
 });
 
 if (mine()) test("tier steps: docs skips unit, specs and review; full keeps today's set and checks tickets when docs changed", () => {
