@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
+import { checkSteps, ciAffectedUnitFiles, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
@@ -3345,6 +3345,21 @@ if (mine()) test("each path reaches a tier and the highest present wins", () => 
   assert.ok(checkSteps(classify(rows("docs/work/x/tickets/1-a.md", "src/main.ts"), { full: true })).steps.includes("tickets"));
   assert.deepEqual(parseChanges("M\tdocs/a.md\nD\tsrc/b.css\n"), [{ status: "M", path: "docs/a.md" }, { status: "D", path: "src/b.css" }]);
 }));
+
+if (mine()) test("unit.local affected: the full tier runs the unit files a change reaches, and all of them when a code file reaches none", () => {
+  assert.deepEqual(checkSteps({ tier: "full", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
+  assert.deepEqual(checkSteps({ tier: "tests", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
+  const settings = { paths: { unitTests: ["^tests/[^/]+\\.test\\.ts$"], tests: ["^tests/"], docs: ["(?i:\\.md)$"] } };
+  const sources = { "tests/kit-bg.test.ts": "", "tests/kit-bg-lock.test.ts": "", "tests/kit-bgx.test.ts": "", "tests/tier.test.ts": "reads pr-tier.mjs", "tests/other.test.ts": "" };
+  const full = { tier: "full", docs: false };
+  // By name as a word (kit-bg, kit-bg-lock; not kit-bgx), by path in a test's text, and a changed test itself.
+  assert.deepEqual(ciAffectedUnitFiles(rows("kit.d/bg", "pr-tier.mjs", "tests/other.test.ts"), full, sources, settings),
+    ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts", "tests/other.test.ts", "tests/tier.test.ts"]);
+  // A code file no test names means no safe guess: the caller runs the whole suite.
+  assert.equal(ciAffectedUnitFiles(rows("kit.d/bg", "lonely.mjs"), full, sources, settings), null);
+  // Docs alone reach only what the docs rules pick.
+  assert.deepEqual(ciAffectedUnitFiles(rows("README.md"), { tier: "full", docs: true }, sources, settings), []);
+});
 
 if (mine()) test("tier steps: docs skips unit, specs and review; full keeps today's set and checks tickets when docs changed", () => {
   assert.deepEqual(checkSteps({ tier: "docs", docs: true }), { steps: ["tickets", "unit-files"], review: false });
