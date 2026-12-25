@@ -16,8 +16,9 @@ Names: [a-z0-9][a-z0-9._-]*. Records/logs: <worktree>/.scratch/kit-jobs/<name>/.
 Jobs use setsid + nohup, their own process group, and stdin /dev/null, inside their own user systemd scope
 (systemd-run --user --scope), so the end of a turn or an app restart does not stop them. --max is the scope's
 time limit (seconds, or with s, m or h; default 6h; 0 for none); a job it ends shows exit 143. The scope also caps
-memory: KIT_BG_MEMORY_MAX (default 10G; 0 or off for none) kills a job above it, and from 80% of it the job is slowed
-and its memory reclaimed, so one runaway job cannot take the whole machine. Without a user
+memory: KIT_BG_MEMORY_MAX (default 10G; bytes, or with K, M or G; 0 or off for none) kills a job above it, and from
+80% of it the job is slowed and its memory reclaimed, so one runaway job cannot take the whole machine. A bad value
+fails the start before any record changes. Without a user
 systemd (CI, containers, root; or KIT_BG_SCOPE=off) the job starts without a scope and ends with the session.
 Stop sends SIGTERM to that group, then SIGKILL after a 2s grace period.
 One start or stop of a name at a time: flock on Linux and macOS; on Windows (no flock) a lock file,
@@ -152,7 +153,7 @@ async function wrapper(kind, directory, cwd, command) {
   renameSync(join(directory, "exit.tmp"), join(directory, "exit"));
 }
 
-/** The scope's memory cap: KIT_BG_MEMORY_MAX (default 10G; K, M or G; 0 or off for none). The job is slowed and its
+/** The scope's memory cap: KIT_BG_MEMORY_MAX (default 10G; bytes, or K, M or G; 0 or off for none). The job is slowed and its
  *  memory reclaimed from MemoryHigh, 80% of it, and killed only at MemoryMax, so one runaway job (24 GB on
  *  2026-11-19) can no longer take the whole machine and every other session with it. */
 function memoryCap(env) {
@@ -160,7 +161,7 @@ function memoryCap(env) {
   if (/^(0|off)$/i.test(value)) return [];
   const match = /^(\d+)([KMG])?$/i.exec(value);
   if (!match) throw new Error(`invalid KIT_BG_MEMORY_MAX: ${value}`);
-  const bytes = Number(match[1]) * 1024 ** ("KMG".indexOf((match[2] ?? "").toUpperCase()) + 1 || 0);
+  const bytes = Number(match[1]) * { "": 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3 }[(match[2] ?? "").toUpperCase()];
   if (!bytes) return [];
   return ["-p", `MemoryHigh=${Math.floor(bytes * 0.8)}`, "-p", `MemoryMax=${bytes}`];
 }
@@ -184,14 +185,17 @@ function parse() {
     else max = maxSeconds(args[index + 1]);
   }
   if (args[index] !== "--" || !args[index + 1]) throw new Error("expected <name> [--cwd DIR] [--max D] -- <command…>");
-  return { kind: "start", name, cwd: realpathSync(resolve(cwd)), max, command: args.slice(index + 1) };
+  // A bad KIT_BG_MEMORY_MAX fails here, before any job record changes, even where no scope will apply it.
+  return { kind: "start", name, cwd: realpathSync(resolve(cwd)), max, memory: memoryCap(process.env), command: args.slice(index + 1) };
 }
 
-// Whether a user systemd can start a scope here: probed once per start, with a short time limit.
-function scopeWorks() {
-  if (process.env.KIT_BG_SCOPE === "off" || windows) return false;
-  const probe = spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "true"], { stdio: "ignore", timeout: 5000 });
-  return probe.status === 0;
+// Whether a user systemd can start a scope here, and with which memory options: probed once per start, with a short
+// time limit. A user manager that refuses the memory options (no memory controller) still gets a scope, uncapped.
+function scopeWorks(memory) {
+  if (process.env.KIT_BG_SCOPE === "off" || windows) return null;
+  const probe = options => spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", ...options, "true"], { stdio: "ignore", timeout: 5000 }).status === 0;
+  if (probe(memory)) return { memory };
+  return memory.length && probe([]) ? { memory: [] } : null;
 }
 
 function list() {
@@ -230,7 +234,6 @@ async function start(config, directory) {
     }
     rmSync(directory, { recursive: true });
   }
-  const memory = memoryCap(process.env);
   mkdirSync(directory);
   writeFileSync(join(directory, "command"), `${config.command.map(quote).join(" ")}\n`);
   writeFileSync(join(directory, "cwd"), `${config.cwd}\n`);
@@ -238,12 +241,12 @@ async function start(config, directory) {
   writeFileSync(join(directory, "max"), `${config.max}\n`);
   const log = join(directory, "log");
   // The scope keeps the launcher's pid, open files (the fd 3 handshake) and environment: systemd-run execs in place.
-  const scope = scopeWorks();
+  const scope = scopeWorks(config.memory);
   const wrapper = [process.execPath, process.argv[1], "--wrapper", directory, config.cwd, ...config.command];
   // Windows: a detached, hidden process stands in for setsid and nohup (and stdin stays closed).
   const launcher = windows ? wrapper : ["setsid", "nohup", ...wrapper];
   const [program, ...argv] = scope ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description", `kit bg ${config.name} (${resolve(kitRoot())})`,
-    ...(config.max ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...memory, ...launcher] : launcher;
+    ...(config.max ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...scope.memory, ...launcher] : launcher;
   const fd = openSync(log, "w");
   let child;
   let launched;
@@ -267,8 +270,11 @@ async function start(config, directory) {
   }
   const job = kitJob(directory);
   if (job.pid !== launched.pid || job.started !== launched.started) throw new Error(`job ${config.name} was replaced during launch`);
-  if (!scope) console.log("note: no user systemd; this job ends with the session");
-  else writeFileSync(join(directory, "scope"), `${config.max}\n`);
+  if (!scope) console.log(`note: no user systemd; this job ends with the session${config.memory.length ? " and has no memory cap" : ""}`);
+  else {
+    writeFileSync(join(directory, "scope"), `${config.max}\n`);
+    if (config.memory.length && !scope.memory.length) console.log("note: systemd refused the memory cap; this job has none");
+  }
   console.log(`name: ${config.name}\npid: ${job.pid}\nlog: ${log}`);
   kitResult("ok", `bg ${config.name} pid ${job.pid}`);
 }
