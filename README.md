@@ -176,7 +176,7 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   A job with no ticket file or card uses `kit brief --task "<title>" --owner <id> --note "<the task>"`.
 - `kit go <job> -- <command>` starts a long job (a long `kit pr`, specs, a build) with `kit bg`, in its own user
   systemd scope, and waits in the foreground for at most 9 minutes per call. The scope stops a job that uses more than
-  10 GB of memory; set `KIT_BG_MEMORY_MAX` (such as `16G`, or `off`) for a bigger job. While the job runs it ends with
+  10G of memory, without swap; set `KIT_BG_MEMORY_MAX` (such as `16G`, or `off`) for a bigger job. While the job runs it ends with
   `RUNNING: <job> (…). Run again: scripts/agents/kit go <job>` and exit 75; once the job ends it prints the job's
   RESULT line and exits with the job's code (1 for a job's own 75, or for a job whose RESULT line says fail
   although it exited 0).

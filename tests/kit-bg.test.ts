@@ -14,8 +14,7 @@ const script = resolve("kit.d/bg");
 function fixture(t: TestContext) {
   const root = mkdtempSync(join(tmpdir(), "kit-bg-"));
   // The scope start has its own tests below, with a fake systemd-run; the rest run the plain way on any machine.
-  const { KIT_BG_MEMORY_MAX: _cap, ...base } = kitEnv();
-  const env: NodeJS.ProcessEnv = { ...base, KIT_ROOT: root, KIT_WAIT_POLL_MS: "10", KIT_BG_SCOPE: "off" };
+  const env: NodeJS.ProcessEnv = { ...kitEnv(), KIT_ROOT: root, KIT_WAIT_POLL_MS: "10", KIT_BG_SCOPE: "off" };
   const run = (...args: string[]) => spawnSync(kit, ["bg", ...args], { env, encoding: "utf8" });
   t.after(() => {
     const jobs = join(root, ".scratch/kit-jobs");
@@ -441,7 +440,6 @@ exec "$@"
   const { KIT_BG_SCOPE: _off, ...env } = f.env;
   Object.assign(f.env, { ...env, PATH: `${bin}:${process.env.PATH}` });
   delete f.env.KIT_BG_SCOPE;
-  delete f.env.KIT_BG_MEMORY_MAX;
   return { ...f, log: () => readFileSync(join(f.root, "systemd.log"), "utf8") };
 }
 
@@ -451,11 +449,11 @@ test("bg starts its launcher in a user systemd scope with a description and the 
   ok(f.run("scoped", "--", process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(done)}, "")`));
   await until(() => existsSync(done));
   const line = f.log().split("\n").find(entry => entry.includes("setsid"))!;
-  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 -p MemoryHigh=8589934592 -p MemoryMax=10737418240 setsid nohup `));
+  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 -p MemoryMax=10737418240 -p MemorySwapMax=0 setsid nohup `));
   ok(f.run("hours", "--max", "2h", "--", "true"));
-  assert.match(f.log(), /RuntimeMaxSec=7200 -p MemoryHigh=\d+ -p MemoryMax=\d+ setsid/);
+  assert.match(f.log(), /RuntimeMaxSec=7200 -p MemoryMax=\d+ -p MemorySwapMax=0 setsid/);
   ok(f.run("forever", "--max", "0", "--", "true"));
-  assert.match(f.log().trimEnd().split("\n").at(-1)!, /--description kit bg forever \(.*\) -p MemoryHigh=\d+ -p MemoryMax=\d+ setsid nohup /);
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, /--description kit bg forever \(.*\) -p MemoryMax=\d+ -p MemorySwapMax=0 setsid nohup /);
   const bad = f.run("bad", "--max", "soon", "--", "true");
   assert.equal(bad.status, 1);
   assert.match(bad.stdout, /RESULT: fail invalid --max: soon/);
@@ -465,7 +463,7 @@ test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops 
   const f = fakeSystemd(t);
   f.env.KIT_BG_MEMORY_MAX = "512M";
   ok(f.run("small", "--", "true"));
-  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryHigh=429496729 -p MemoryMax=536870912 setsid nohup /);
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryMax=536870912 -p MemorySwapMax=0 setsid nohup /);
   f.env.KIT_BG_MEMORY_MAX = "off";
   ok(f.run("uncapped", "--", "true"));
   assert.doesNotMatch(f.log().trimEnd().split("\n").at(-1)!, /Memory/);
@@ -478,7 +476,14 @@ test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops 
   for (const [value, max] of [["1073741824", "1073741824"], ["512m", "536870912"], [" 2G ", "2147483648"]]) {
     f.env.KIT_BG_MEMORY_MAX = value;
     ok(f.run("sized", "--", "true"));
-    assert.match(f.log().trimEnd().split("\n").at(-1)!, new RegExp(` -p MemoryMax=${max} setsid nohup `), value);
+    assert.match(f.log().trimEnd().split("\n").at(-1)!, new RegExp(` -p MemoryMax=${max} -p MemorySwapMax=0 setsid nohup `), value);
+  }
+  f.env.KIT_BG_MEMORY_MAX = "";
+  ok(f.run("empty", "--", "true"));
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryMax=10737418240 /);
+  for (const value of ["1", "99999999999999999999G"]) {
+    f.env.KIT_BG_MEMORY_MAX = value;
+    assert.match(f.run("silly", "--", "true").stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: \d+G? \(use /, value);
   }
   f.env.KIT_BG_MEMORY_MAX = "0K";
   ok(f.run("zero", "--", "true"));
@@ -491,6 +496,19 @@ test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops 
   // It fails where no scope would apply it too, so a typo never goes unseen.
   f.env.KIT_BG_SCOPE = "off";
   assert.match(f.run("unscoped", "--", "true").stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: lots/);
+});
+
+test("bg's log says when the memory cap stopped a job, and only then", async t => {
+  const f = fakeSystemd(t);
+  const events = join(f.root, "memory.events");
+  f.env.KIT_BG_MEMORY_EVENTS = events;
+  for (const [name, kills] of [["within", 0], ["over", 1]] as const) {
+    writeFileSync(events, `oom 0\noom_kill ${kills}\n`);
+    ok(f.run(name, "--", "true"));
+    await until(() => existsSync(join(f.directory(name), "exit")));
+    const log = readFileSync(join(f.directory(name), "log"), "utf8");
+    assert.equal(/^kit bg: the memory cap stopped this job; .*KIT_BG_MEMORY_MAX/m.test(log), kills > 0, log);
+  }
 });
 
 test("bg starts the scope without the cap, and says so, when systemd refuses the memory options", async t => {
@@ -509,7 +527,7 @@ test("bg without a user systemd starts the old way and says the job ends with th
   const done = join(f.root, "done");
   const output = f.run("plain", "--", process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(done)}, "")`);
   ok(output);
-  assert.match(output.stdout, /^note: no user systemd; this job ends with the session and has no memory cap$/m);
+  assert.match(output.stdout, /^note: no user systemd; this job ends with the session\. It has no memory cap$/m);
   await until(() => existsSync(done));
   assert.doesNotMatch(f.log(), /setsid/);
 });
