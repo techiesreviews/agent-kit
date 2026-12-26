@@ -195,6 +195,13 @@ export function focusedUnitFiles(changes, plan, sources, settings) {
   return [...files].sort();
 }
 
+/** Whether the project asks for unit.local "affected"; any other value is a mistake, never a silent full run. */
+export function unitLocalAffected(settings) {
+  const local = settings.unit?.local;
+  if (local !== undefined && local !== "affected") throw new Error('"unit.local" in scripts/agents/kit.json must be "affected" or left out');
+  return local === "affected";
+}
+
 /**
  * Unit test files a full-tier change reaches, for unit.local "affected" (CI runs the rest): changed test files, tests whose
  * text (with the test modules they import) names a changed file's path, and tests whose file name holds a changed file's

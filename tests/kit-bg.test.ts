@@ -502,12 +502,12 @@ test("bg's log says when the memory cap stopped a job, and only then", async t =
   const f = fakeSystemd(t);
   const events = join(f.root, "memory.events");
   f.env.KIT_BG_MEMORY_EVENTS = events;
-  for (const [name, kills] of [["within", 0], ["over", 1]] as const) {
+  for (const [name, kills, command, stopped] of [["within", 0, "false", false], ["over", 1, "false", true], ["survived", 1, "true", false]] as const) {
     writeFileSync(events, `oom 0\noom_kill ${kills}\n`);
-    ok(f.run(name, "--", "true"));
+    ok(f.run(name, "--", command));
     await until(() => existsSync(join(f.directory(name), "exit")));
     const log = readFileSync(join(f.directory(name), "log"), "utf8");
-    assert.equal(/^kit bg: the memory cap stopped this job; .*KIT_BG_MEMORY_MAX/m.test(log), kills > 0, log);
+    assert.equal(/^kit bg: the memory cap stopped this job; .*KIT_BG_MEMORY_MAX/m.test(log), stopped, log);
   }
 });
 
