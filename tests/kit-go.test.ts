@@ -49,7 +49,7 @@ test("go: starts the job in a scope, says RUNNING with exit 75 while it runs, an
   for (let i = 0; i < 40 && !last(labelled).includes("step slice:"); i++) labelled = f.run("slice-07");
   assert.match(last(labelled), /^RUNNING: slice-07 \(\d+s, step slice: build ok\)\. Run again: scripts\/agents\/kit go slice-07$/);
   const options = readFileSync(join(f.root, "systemd.log"), "utf8");
-  assert.match(options, /--user --scope --quiet --collect --description kit bg slice-07 \(.*\) -p RuntimeMaxSec=21600 -p MemoryHigh=\d+ -p MemoryMax=\d+ setsid nohup/);
+  assert.match(options, /--user --scope --quiet --collect --description kit bg slice-07 \(.*\) -p RuntimeMaxSec=21600 -p MemoryMax=\d+ -p MemorySwapMax=0 setsid nohup/);
   assert.ok(existsSync(join(f.root, ".scratch/kit-jobs/slice-07/go")), "the job is marked as a kit go job");
   // A second call with no command waits on the same job; asking to start it again does not start a second one.
   const again = f.run("slice-07", "--", ...job(release));
