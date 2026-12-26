@@ -718,8 +718,10 @@ test("evidence timestamp collisions add a suffix and leave existing evidence int
   const f = fixture(t);
   const parent = join(f.main, ".scratch/reviews/review-owner");
   const occupied: string[] = [];
+  // One clock reading for all of them: a second that ticks over between two readings would leave a gap.
+  const now = Date.now();
   for (let offset = -1; offset <= 4; offset++) {
-    const time = new Date(Date.now() + offset * 1000).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
+    const time = new Date(now + offset * 1000).toISOString().replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
     const path = join(parent, time);
     mkdirSync(path, { recursive: true }); writeFileSync(join(path, "keep"), "old evidence");
     occupied.push(path);

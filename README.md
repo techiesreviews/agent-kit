@@ -119,7 +119,7 @@ their turn, one at a time per machine.
 `ASE_UNIT_CONCURRENCY` sets another number, and a `--test-concurrency` in `unit.run` wins over both. With
 `"unit": { "local": "affected" }` in `scripts/agents/kit.json`, a full-tier `kit pr` runs only the unit files the change
 reaches when the repo has a pull request workflow, which must run them all; a shared file, `--full` and a release still
-run every file here. Any other value stops the run.
+run every file here. Any other value is a settings mistake: `kit pr` stops on it at the start, and `kit doctor` names it.
 
 ## Messages to Lex
 
