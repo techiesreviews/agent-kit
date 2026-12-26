@@ -326,13 +326,17 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
   };
   const start = (overrides: NodeJS.ProcessEnv) => {
     if (overrides.FAKE_HOLD_RELEASE) releases.push(overrides.FAKE_HOLD_RELEASE);
-    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: loadLimit(25_000).ms });
+    const limit = loadLimit(25_000);
+    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: limit.ms });
     children.push(child);
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
     return new Promise<{ status: number | null; stdout: string; stderr: string }>((accept, reject) => {
-      child.once("error", reject); child.once("close", status => accept({ status, stdout, stderr }));
+      child.once("error", reject); child.once("close", (status, signal) => {
+        if (signal) stderr += `\nended by ${signal} (${limit.note})`;
+        accept({ status, stdout, stderr });
+      });
     });
   };
   const calls = (): Call[] => existsSync(env.FAKE_CALLS!) ? readFileSync(env.FAKE_CALLS!, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
@@ -4279,7 +4283,7 @@ for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (min
 });
 
 // Waits for a file that `run`, a started kit pr, writes part way; a run that ended without it fails at once with its output.
-// The run gets there in about 7 s beside other tests, and has its own, longer limit (`start`).
+// The run gets there in about 7 s beside other tests, and has a limit of its own (`start`).
 async function waitForFile(path: string, run: Promise<{ status: number | null; stdout: string; stderr: string }>) {
   const limit = loadLimit(15_000), deadline = Date.now() + limit.ms;
   let ended: string | undefined;
@@ -4290,6 +4294,12 @@ async function waitForFile(path: string, run: Promise<{ status: number | null; s
     await new Promise(accept => setTimeout(accept, 10));
   }
 }
+
+if (mine()) test("waiting for a file stops at once when the run ended without it, and shows the run's output", { timeout: 5_000 }, async t => {
+  const f = fixture(t);
+  await assert.rejects(waitForFile(join(f.dir, "never"), Promise.resolve({ status: 1, stdout: "boom\n", stderr: "" })),
+    /the run ended before it wrote .*never: exit 1\nboom/);
+});
 
 for (const phase of ["stage-before", "stage-after", "commit-before"]) for (const change of ["branch", "HEAD", "unrelated edit"])
   if (mine()) test(`follow-up publication ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
@@ -4636,12 +4646,13 @@ if (mine()) test("timing spec files run after the rest, each alone, while no oth
 });
 
 // A lock holder made the way kitMachineLock holds one: flock with the file saying "<pid> <owner>".
-// Holds the lock for `seconds`, longer on a busy machine: the run under test must get there before the holder ends.
+// Holds the lock for `seconds`, longer on a busy machine: a run that waits for it must get there before the holder ends.
 function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string, seconds: number) {
   const lock = join(f.env.XDG_STATE_HOME!, `agent-kit/${name}.lock`);
   mkdirSync(join(lock, ".."), { recursive: true });
-  const holder = spawn("flock", ["-o", "-x", lock, "sleep", String(loadLimit(seconds * 1000).ms / 1000)]);
-  t.after(() => { holder.kill(); });
+  const holder = spawn("flock", ["-o", "-x", lock, "sleep", String(loadLimit(seconds * 1000).ms / 1000)], { detached: true });
+  // The whole group: flock's sleep would otherwise live on.
+  t.after(() => { try { process.kill(-holder.pid!, "SIGKILL"); } catch { /* It ended by itself. */ } });
   for (let i = 0; i < 200 && !lockHeld(f, name); i++) spawnSync("sleep", ["0.02"]);
   writeFileSync(lock, `${holder.pid} ke-60\n`);
   // A holder that ended is a zombie (Z) while spawnSync holds this test.
@@ -4658,7 +4669,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
 });
 
 if (mine()) test("with a timing list, a change that selects no spec file takes no lock and waits for nobody", t => {
-  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", 5);
+  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", 60);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /waiting for/);
