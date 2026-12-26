@@ -6,13 +6,14 @@ import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, classify, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
+import { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
+import { loadLimit } from "./support/machine-load.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 import { onMacos, pathWithout, pathWithoutBwrap } from "./support/no-bwrap.ts";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
@@ -314,7 +315,7 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
     git("add", "."); git("commit", "-m", "Scoped change"); head = git("rev-parse", "HEAD");
   } else { commit("First change"); head = commit("Second change"); }
   const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}, front = false) => {
-    const result = spawnSync(front ? kit : pr, front ? ["pr", ...args] : args, { cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 25_000 });
+    const result = spawnSync(front ? kit : pr, front ? ["pr", ...args] : args, { cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: loadLimit(25_000).ms });
     assert.equal(result.error, undefined, result.error?.message);
     const results = result.stdout.split("\n").filter(line => line.startsWith("RESULT: "));
     if (args.length !== 1 || !["--help", "-h"].includes(args[0])) {
@@ -325,13 +326,17 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
   };
   const start = (overrides: NodeJS.ProcessEnv) => {
     if (overrides.FAKE_HOLD_RELEASE) releases.push(overrides.FAKE_HOLD_RELEASE);
-    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    const limit = loadLimit(25_000);
+    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: limit.ms });
     children.push(child);
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
     child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
     return new Promise<{ status: number | null; stdout: string; stderr: string }>((accept, reject) => {
-      child.once("error", reject); child.once("close", status => accept({ status, stdout, stderr }));
+      child.once("error", reject); child.once("close", (status, signal) => {
+        if (signal) stderr += `\nended by ${signal} (${limit.note})`;
+        accept({ status, stdout, stderr });
+      });
     });
   };
   const calls = (): Call[] => existsSync(env.FAKE_CALLS!) ? readFileSync(env.FAKE_CALLS!, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
@@ -3346,6 +3351,42 @@ if (mine()) test("each path reaches a tier and the highest present wins", () => 
   assert.deepEqual(parseChanges("M\tdocs/a.md\nD\tsrc/b.css\n"), [{ status: "M", path: "docs/a.md" }, { status: "D", path: "src/b.css" }]);
 }));
 
+if (mine()) test("unit.local affected: the full tier runs the unit files a change reaches, and all of them when a code file reaches none", () => {
+  assert.deepEqual(checkSteps({ tier: "full", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
+  assert.deepEqual(checkSteps({ tier: "tests", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
+  const settings = { paths: { unitTests: ["^tests/[^/]+\\.test\\.ts$"], tests: ["^tests/"], docs: ["(?i:\\.md)$"] } };
+  const sources = { "tests/kit-bg.test.ts": "", "tests/kit-bg-lock.test.ts": "", "tests/kit-bgx.test.ts": "", "tests/tier.test.ts": "reads pr-tier.mjs", "tests/other.test.ts": "" };
+  const full = { tier: "full", docs: false };
+  // By name as a word (kit-bg, kit-bg-lock; not kit-bgx), by path in a test's text, and a changed test itself.
+  assert.deepEqual(ciAffectedUnitFiles(rows("kit.d/bg", "pr-tier.mjs", "tests/other.test.ts"), full, sources, settings),
+    ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts", "tests/other.test.ts", "tests/tier.test.ts"]);
+  // A code file no test names means no safe guess: the caller runs the whole suite.
+  assert.equal(ciAffectedUnitFiles(rows("kit.d/bg", "lonely.mjs"), full, sources, settings), null);
+  // Docs alone reach only what the docs rules pick; no change at all runs everything.
+  assert.deepEqual(ciAffectedUnitFiles(rows("README.md"), { tier: "full", docs: true }, sources, settings), []);
+  assert.equal(ciAffectedUnitFiles([], full, sources, settings), null);
+  // A test helper reaches the tests that name it, and one no test names runs everything.
+  const withHelper = { ...sources, "tests/uses-fake.test.ts": "import { x } from \"./support/fake-gh.ts\";" };
+  assert.deepEqual(ciAffectedUnitFiles(rows("tests/support/fake-gh.ts"), full, withHelper, settings), ["tests/uses-fake.test.ts"]);
+  assert.equal(ciAffectedUnitFiles(rows("tests/support/unused-helper.ts"), full, withHelper, settings), null);
+  // A module other code imports is shared: its own name does not show every test it reaches.
+  const code: Record<string, string> = { "kit-lib.mjs": "export const a = 1;", "kit.d/bg": "import { a } from \"../kit-lib.mjs\";", "tests/kit-lib.test.ts": "import \"../kit-lib.mjs\";" };
+  const imported = importedByCode(Object.keys(code), path => code[path], settings);
+  assert.equal(imported("kit-lib.mjs"), true);
+  assert.equal(imported("kit.d/bg"), false);
+  // A module loaded through a built path is shared too; a command's bare name in a string is not a path.
+  const loaded = importedByCode(["kit.d/pr", "spec-runner.mjs", "kit.d/go", "kit.d/bg", "kit.d/ux"], path => ({ "kit.d/pr": "await import(pathToFileURL(resolve(import.meta.dirname, \"../spec-runner.mjs\")).href);", "kit.d/go": "spawnSync(process.execPath, [join(import.meta.dirname, \"bg\"), name]);" })[path], settings);
+  assert.equal(loaded("spec-runner.mjs"), true);
+  // A command another one starts by its bare name is shared as well.
+  assert.equal(loaded("kit.d/bg"), true);
+  assert.equal(loaded("kit.d/ux"), false);
+  // A deleted code file reaches the tests that named it; a CSS file no test names runs everything.
+  assert.deepEqual(ciAffectedUnitFiles([{ status: "D", path: "kit.d/bg" }], full, sources, settings), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
+  assert.equal(ciAffectedUnitFiles(rows("site/style.css"), full, sources, settings), null);
+  assert.equal(ciAffectedUnitFiles(rows("kit-lib.mjs"), full, { ...sources, "tests/kit-lib.test.ts": "" }, settings, imported), null);
+  assert.deepEqual(ciAffectedUnitFiles(rows("kit.d/bg"), full, sources, settings, imported), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
+});
+
 if (mine()) test("tier steps: docs skips unit, specs and review; full keeps today's set and checks tickets when docs changed", () => {
   assert.deepEqual(checkSteps({ tier: "docs", docs: true }), { steps: ["tickets", "unit-files"], review: false });
   assert.deepEqual(checkSteps({ tier: "css", docs: false }), { steps: ["colours", "specs"], review: true });
@@ -4277,13 +4318,24 @@ for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (min
   assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [commented ? oldSummary : summary]);
 });
 
-async function waitForFile(path: string) {
-  const deadline = Date.now() + 10_000;
+// Waits for a file that `run`, a started kit pr, writes part way; a run that ended without it fails at once with its output.
+// The run gets there in about 7 s beside other tests, and has a limit of its own (`start`).
+async function waitForFile(path: string, run: Promise<{ status: number | null; stdout: string; stderr: string }>) {
+  const limit = loadLimit(15_000), deadline = Date.now() + limit.ms;
+  let ended: string | undefined;
+  run.then(result => { ended = `exit ${result.status}\n${result.stdout}${result.stderr}`; }, error => { ended = String(error); });
   while (!existsSync(path)) {
-    assert.ok(Date.now() < deadline, `deadline waiting for ${path}`);
+    assert.equal(ended, undefined, `the run ended before it wrote ${path}: ${ended}`);
+    assert.ok(Date.now() < deadline, `deadline waiting for ${path} (${limit.note})`);
     await new Promise(accept => setTimeout(accept, 10));
   }
 }
+
+if (mine()) test("waiting for a file stops at once when the run ended without it, and shows the run's output", { timeout: 5_000 }, async t => {
+  const f = fixture(t);
+  await assert.rejects(waitForFile(join(f.dir, "never"), Promise.resolve({ status: 1, stdout: "boom\n", stderr: "" })),
+    /the run ended before it wrote .*never: exit 1\nboom/);
+});
 
 for (const phase of ["stage-before", "stage-after", "commit-before"]) for (const change of ["branch", "HEAD", "unrelated edit"])
   if (mine()) test(`follow-up publication ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
@@ -4319,13 +4371,13 @@ const staging = args.includes("add");
 `); chmodSync(wrapper, 0o755);
       }
       const result = f.start({ FAKE_HOLD_PHASE: phase, FAKE_HOLD_READY: ready, FAKE_HOLD_RELEASE: release });
-      return { f, ready, realGit, done: (async () => {
-        await race.port(phase, () => waitForFile(ready))();
+      return { f, ready, realGit, result, done: (async () => {
+        await race.port(phase, () => waitForFile(ready, result))();
         writeFileSync(release, "go");
         return result;
       })() };
-    }, async ({ f, ready, realGit }) => {
-      await waitForFile(ready);
+    }, async ({ f, ready, realGit, result: run }) => {
+      await waitForFile(ready, run);
       if (change === "unrelated edit") {
         writeFileSync(join(f.root, "file.txt"), "concurrent unrelated edit\n");
         return;
@@ -4630,11 +4682,13 @@ if (mine()) test("timing spec files run after the rest, each alone, while no oth
 });
 
 // A lock holder made the way kitMachineLock holds one: flock with the file saying "<pid> <owner>".
-function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string, seconds: string) {
+// Holds the lock for `seconds`, longer on a busy machine: a run that waits for it must get there before the holder ends.
+function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string, seconds: number) {
   const lock = join(f.env.XDG_STATE_HOME!, `agent-kit/${name}.lock`);
   mkdirSync(join(lock, ".."), { recursive: true });
-  const holder = spawn("flock", ["-o", "-x", lock, "sleep", seconds]);
-  t.after(() => { holder.kill(); });
+  const holder = spawn("flock", ["-o", "-x", lock, "sleep", String(loadLimit(seconds * 1000).ms / 1000)], { detached: true });
+  // The whole group: flock's sleep would otherwise live on.
+  t.after(() => { try { process.kill(-holder.pid!, "SIGKILL"); } catch { /* It ended by itself. */ } });
   for (let i = 0; i < 200 && !lockHeld(f, name); i++) spawnSync("sleep", ["0.02"]);
   writeFileSync(lock, `${holder.pid} ke-60\n`);
   // A holder that ended is a zombie (Z) while spawnSync holds this test.
@@ -4642,7 +4696,7 @@ function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string,
 }
 
 if (mine()) test("two full browser runs at once: the second waits for the first, saying whose run it waits for", t => {
-  const f = fixture(t), state = lockHolder(t, f, "browser-run", "2");
+  const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run$/gm)?.length, 1, result.stdout);
@@ -4651,7 +4705,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
 });
 
 if (mine()) test("with a timing list, a change that selects no spec file takes no lock and waits for nobody", t => {
-  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", "5");
+  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", 60);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /waiting for/);
@@ -4689,7 +4743,7 @@ if (mine()) test("a timing file that fails alone and passes its rerun is flaky; 
 });
 
 if (mine()) test("a lone rerun waits for another run's quiet lock, saying whose lone run it waits for", t => {
-  const f = fixture(t), files = [spec("a"), spec("b")], state = lockHolder(t, f, "quiet", "2");
+  const f = fixture(t), files = [spec("a"), spec("b")], state = lockHolder(t, f, "quiet", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.match(/^specs: waiting for ke-60's lone browser run$/gm)?.length, 1, result.stdout);

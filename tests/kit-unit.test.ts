@@ -233,6 +233,15 @@ test("a bad ASE_UNIT_TIMEOUT_MS is a failure naming the variable, without either
   assert.equal(f.executed(), 0);
 });
 
+test("a bad ASE_UNIT_CONCURRENCY is a failure naming the variable, without either usage text", t => {
+  const f = fixture(t);
+  const output = f.runWith({ ASE_UNIT_CONCURRENCY: "abc" }, "tests/direct.test.ts");
+  result(output, 1, /^RESULT: fail unit ASE_UNIT_CONCURRENCY must be a positive integer$/);
+  assert.match(output.stderr, /^problem: ASE_UNIT_CONCURRENCY must be a positive integer$/m);
+  assert.doesNotMatch(output.stderr, /Usage: kit unit/);
+  assert.equal(f.executed(), 0);
+});
+
 test("unit.sh stopping with no log and nothing on stderr keeps the plain no-log-path result", t => {
   const f = fixture(t);
   // A runner that kills unit.sh outright: no log line and no message.

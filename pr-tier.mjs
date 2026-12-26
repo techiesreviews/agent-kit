@@ -1,6 +1,6 @@
 // Which local checks `kit pr` runs: the highest tier any changed path reaches. CI on GitHub is the backstop.
 // The path patterns, the feature list and the docs-guard tests come from scripts/agents/kit.json
-// (`paths`, `featureList`, `unit.docsGuards`); a missing key means no path reaches that tier or guard.
+// (`paths`, `featureList`, `unit.docsGuards`, `unit.local`); a missing key means no path reaches that tier or guard.
 // `paths.kit` marks kit plumbing (it runs `checks.extra`); `paths.unitTests` marks the unit test files.
 // It also names the second look's review kind and its model from second-look.json beside it.
 import { readFileSync } from "node:fs";
@@ -196,6 +196,47 @@ export function focusedUnitFiles(changes, plan, sources, settings) {
 }
 
 /**
+ * Unit test files a full-tier change reaches, for unit.local "affected" (CI runs the rest): changed test files, tests whose
+ * text (with the test modules they import) names a changed file's path, and tests whose file name holds a changed file's
+ * name as a word (kit.d/bg: kit-bg.test.ts, kit-bg-lock.test.ts); a changed test helper also reaches the tests that name it.
+ * Returns null, so the caller runs the whole suite, when there is no change, when a changed file other than docs
+ * reaches no test, or when other code imports a changed file (`imported(path)`): a shared module reaches tests its
+ * name does not show.
+ */
+export function ciAffectedUnitFiles(changes, plan, sources, settings, imported = () => false) {
+  if (!changes.length) return null;
+  const files = new Set(focusedUnitFiles(changes, plan, sources, settings)), tests = Object.keys(sources);
+  for (const change of changes) {
+    const tier = pathTier(change, settings);
+    if (tier === "docs") continue;
+    if (unitTestFile(change.path, settings)) { if (change.status !== "D" && tests.includes(change.path)) files.add(change.path); continue; }
+    if (imported(change.path)) return null;
+    const name = key(change.path).toLowerCase();
+    const word = new RegExp(`(^|[-_.])${name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([-_.]|$)`);
+    const byName = test => name.length >= 2 && word.test(posix.basename(test).replace(/\.(test|spec)\.[cm]?[jt]sx?$/, "").toLowerCase());
+    const helper = test => tier === "tests" && name.length >= 3 && sources[test].includes(key(change.path));
+    const reached = tests.filter(test => sources[test].includes(change.path) || byName(test) || helper(test));
+    if (!reached.length) return null;
+    for (const test of reached) files.add(test);
+  }
+  return [...files].sort();
+}
+
+/** For ciAffectedUnitFiles: a test for whether code outside paths.tests (script files, and files with no extension such as
+ *  kit.d/pr) names a file in a quoted path, as an import or a module it loads. */
+export function importedByCode(paths, read, settings) {
+  const { tests } = rules(settings);
+  const code = paths.filter(path => (/\.[cm]?[jt]sx?$/.test(path) || !posix.basename(path).includes(".")) && !matches(tests, path)).map(path => [path, read(path)]);
+  return changed => {
+    const name = posix.basename(changed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    // Any quoted path or bare quoted name counts: import(pathToFileURL(resolve(dir, "../x.mjs")).href) loads x.mjs, and
+    // join(import.meta.dirname, "bg") starts kit.d/bg. A word that only looks like the name runs the whole suite: the safe side.
+    const pattern = new RegExp(`["'\`](?:[^"'\`\\n]*/)?${name}["'\`]`);
+    return code.some(([path, text]) => path !== changed && text !== undefined && pattern.test(text));
+  };
+}
+
+/**
  * Adds to each unit test file's text the text of the test modules it imports (under paths.tests, not unit tests themselves),
  * so a focused run sees what they use: kit pr's cases live in one module that its share files import.
  * Kit or app code a test imports is left out: its text would match helper names it never uses.
@@ -211,12 +252,13 @@ export function withLocalImports(sources, read, settings) {
   }));
 }
 
-/** Ordered local steps for a tier; `review` says whether the Sol review runs. */
-export function checkSteps(plan) {
+/** Ordered local steps for a tier; `review` says whether the Sol review runs. `unitInCi` (unit.local "affected" and a
+ *  PR workflow) lets the full tier run only the affected unit files here: CI runs the whole suite before the merge. */
+export function checkSteps(plan, { unitInCi = false } = {}) {
   // Ticket files are docs: any PR that changes one runs the ticket check, which refuses a closed ticket whose Done is not met.
   const tickets = plan.docs ? ["tickets"] : [];
   const steps = {
-    full: ["check", "unit", ...(plan.cleanGuard ? ["kit-clean"] : []), "lint", ...tickets, "specs"],
+    full: ["check", unitInCi ? "unit-files" : "unit", ...(plan.cleanGuard ? ["kit-clean"] : []), "lint", ...tickets, "specs"],
     tests: ["check", "unit-files", "lint", ...tickets, "specs"],
     css: ["colours", ...(plan.docs ? ["tickets", "unit-files"] : []), "specs"],
     docs: ["tickets", "unit-files"],

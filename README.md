@@ -98,6 +98,7 @@ The OpenCode second look reads only: it may read, search and list files, nothing
 ## Browser runs
 
 `kit pr`'s browser step runs one at a time per machine (it waits, saying `waiting for <owner>'s full browser run`). A
+project whose `kit specs` opens no browser sets `"specs": { "browser": false }` in `scripts/agents/kit.json`: it does not wait. A
 failed spec file the change did not touch is rerun once alone: passing alone, it lands as `flaky under load: <file>` on
 the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the change touched must pass in the full run,
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
