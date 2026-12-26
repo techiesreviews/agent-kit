@@ -13,6 +13,7 @@ import { bodyCap, fitBody } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
+import { loadLimit } from "./support/machine-load.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 import { onMacos, pathWithout, pathWithoutBwrap } from "./support/no-bwrap.ts";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
@@ -4277,10 +4278,11 @@ for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (min
   assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [commented ? oldSummary : summary]);
 });
 
+// A whole kit pr run comes before the file, about 7 s with other tests beside it.
 async function waitForFile(path: string) {
-  const deadline = Date.now() + 10_000;
+  const limit = loadLimit(20_000), deadline = Date.now() + limit.ms;
   while (!existsSync(path)) {
-    assert.ok(Date.now() < deadline, `deadline waiting for ${path}`);
+    assert.ok(Date.now() < deadline, `deadline waiting for ${path} (${limit.note})`);
     await new Promise(accept => setTimeout(accept, 10));
   }
 }
@@ -4630,10 +4632,11 @@ if (mine()) test("timing spec files run after the rest, each alone, while no oth
 });
 
 // A lock holder made the way kitMachineLock holds one: flock with the file saying "<pid> <owner>".
-function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string, seconds: string) {
+// Holds the lock for `seconds`, longer on a busy machine: the run under test must get there before the holder ends.
+function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string, seconds: number) {
   const lock = join(f.env.XDG_STATE_HOME!, `agent-kit/${name}.lock`);
   mkdirSync(join(lock, ".."), { recursive: true });
-  const holder = spawn("flock", ["-o", "-x", lock, "sleep", seconds]);
+  const holder = spawn("flock", ["-o", "-x", lock, "sleep", String(loadLimit(seconds * 1000).ms / 1000)]);
   t.after(() => { holder.kill(); });
   for (let i = 0; i < 200 && !lockHeld(f, name); i++) spawnSync("sleep", ["0.02"]);
   writeFileSync(lock, `${holder.pid} ke-60\n`);
@@ -4642,7 +4645,7 @@ function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string,
 }
 
 if (mine()) test("two full browser runs at once: the second waits for the first, saying whose run it waits for", t => {
-  const f = fixture(t), state = lockHolder(t, f, "browser-run", "2");
+  const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run$/gm)?.length, 1, result.stdout);
@@ -4651,7 +4654,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
 });
 
 if (mine()) test("with a timing list, a change that selects no spec file takes no lock and waits for nobody", t => {
-  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", "5");
+  const f = fixture(t, undefined, { timing: ["native-edit-latency"] }), state = lockHolder(t, f, "browser-run", 5);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /waiting for/);
@@ -4689,7 +4692,7 @@ if (mine()) test("a timing file that fails alone and passes its rerun is flaky; 
 });
 
 if (mine()) test("a lone rerun waits for another run's quiet lock, saying whose lone run it waits for", t => {
-  const f = fixture(t), files = [spec("a"), spec("b")], state = lockHolder(t, f, "quiet", "2");
+  const f = fixture(t), files = [spec("a"), spec("b")], state = lockHolder(t, f, "quiet", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files, full: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.match(/^specs: waiting for ke-60's lone browser run$/gm)?.length, 1, result.stdout);
