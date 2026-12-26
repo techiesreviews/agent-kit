@@ -222,6 +222,11 @@ export function ciAffectedUnitFiles(changes, plan, sources, settings, imported =
   return [...files].sort();
 }
 
+// kit where a shell runs it, up to the command after it: by path ("$dir/kit" doctor) or variable ($kit pr), or as a word that
+// starts a command, after a line start, an operator, a keyword or NAME=value settings.
+const kitRun = [/(?:\/|\$\{?)kit/, /(?:^[ \t]*\(?|[;&|!{]|\$\(|\b(?:if|then|else|elif|do|while|until|exec|time|command|env|nohup)\b)[ \t]*(?:\w+=\S*[ \t]+)*kit/]
+  .map(part => part.source).join("|");
+
 /** For ciAffectedUnitFiles: a test for whether code outside paths.tests (script files, and files with no extension such as
  *  kit.d/pr) names a file in a quoted path, as an import or a module it loads, or a shell script uses it outside its comments. */
 export function importedByCode(paths, read, settings) {
@@ -238,7 +243,7 @@ export function importedByCode(paths, read, settings) {
     // anywhere (not as part of a longer name), and a name without an extension after a slash or where kit is run with it
     // ("$dir/kit" doctor); "run `kit pr` first" in a message is no such run. A message
     // with the whole path (scripts/agents/kit pr) still counts: the safe side.
-    const inShell = new RegExp(`${name.includes(".") ? "(?:^|[^\\w.-])" : "(?:/|(?:^[ \\t]*|[/;&|(][ \\t]*|\\bexec[ \\t]+)kit[\"']?[ \\t]+)"}${name}(?![\\w-]|\\.\\w)`, "m");
+    const inShell = new RegExp(`${name.includes(".") ? "(?:^|[^\\w.-])" : `(?:/|(?:${kitRun})\\}?["']?[ \\t]+)`}${name}(?![\\w-]|\\.\\w)`, "m");
     return code.some(([path, text, shell]) => path !== changed && (pattern.test(text) || (shell && inShell.test(shell))));
   };
 }
