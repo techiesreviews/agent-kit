@@ -223,16 +223,20 @@ export function ciAffectedUnitFiles(changes, plan, sources, settings, imported =
 }
 
 /** For ciAffectedUnitFiles: a test for whether code outside paths.tests (script files, and files with no extension such as
- *  kit.d/pr) names a file in a quoted path, as an import or a module it loads. */
+ *  kit.d/pr) names a file in a quoted path, as an import or a module it loads, or a shell script names it at all. */
 export function importedByCode(paths, read, settings) {
   const { tests } = rules(settings);
-  const code = paths.filter(path => (/\.[cm]?[jt]sx?$/.test(path) || !posix.basename(path).includes(".")) && !matches(tests, path)).map(path => [path, read(path)]);
+  const code = paths.filter(path => (/\.([cm]?[jt]sx?|(ba)?sh)$/.test(path) || !posix.basename(path).includes(".")) && !matches(tests, path)).map(path => [path, read(path)])
+    .filter(([, text]) => text !== undefined).map(([path, text]) => [path, text, /\.(ba)?sh$/.test(path) || /^#!.*\b(ba)?sh\b/.test(text)]);
   return changed => {
     const name = posix.basename(changed).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
     // Any quoted path or bare quoted name counts: import(pathToFileURL(resolve(dir, "../x.mjs")).href) loads x.mjs, and
     // join(import.meta.dirname, "bg") starts kit.d/bg. A word that only looks like the name runs the whole suite: the safe side.
     const pattern = new RegExp(`["'\`](?:[^"'\`\\n]*/)?${name}["'\`]`);
-    return code.some(([path, text]) => path !== changed && text !== undefined && pattern.test(text));
+    // Shell needs no quotes (source $here/kit-lib.sh, "${KIT_LIB:-$here/kit-lib.sh}"): a full file name counts anywhere, and
+    // a name without an extension after a slash.
+    const inShell = new RegExp(`${name.includes(".") ? "(?:^|[^\\w.-])" : "/"}${name}(?![\\w-]|\\.\\w)`, "m");
+    return code.some(([path, text, shell]) => path !== changed && (pattern.test(text) || (shell && inShell.test(text))));
   };
 }
 
