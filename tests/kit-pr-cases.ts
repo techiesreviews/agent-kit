@@ -315,7 +315,7 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
     git("add", "."); git("commit", "-m", "Scoped change"); head = git("rev-parse", "HEAD");
   } else { commit("First change"); head = commit("Second change"); }
   const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}, front = false) => {
-    const result = spawnSync(front ? kit : pr, front ? ["pr", ...args] : args, { cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 25_000 });
+    const result = spawnSync(front ? kit : pr, front ? ["pr", ...args] : args, { cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: loadLimit(25_000).ms });
     assert.equal(result.error, undefined, result.error?.message);
     const results = result.stdout.split("\n").filter(line => line.startsWith("RESULT: "));
     if (args.length !== 1 || !["--help", "-h"].includes(args[0])) {
@@ -326,7 +326,7 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
   };
   const start = (overrides: NodeJS.ProcessEnv) => {
     if (overrides.FAKE_HOLD_RELEASE) releases.push(overrides.FAKE_HOLD_RELEASE);
-    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: 20_000 });
+    const child = spawn(pr, ["--ticket", "ticket.md"], { cwd: root, env: { ...env, ...overrides }, stdio: ["ignore", "pipe", "pipe"], timeout: loadLimit(25_000).ms });
     children.push(child);
     let stdout = "", stderr = "";
     child.stdout.setEncoding("utf8").on("data", chunk => { stdout += chunk; });
@@ -4278,10 +4278,14 @@ for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (min
   assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [commented ? oldSummary : summary]);
 });
 
-// A whole kit pr run comes before the file, about 7 s with other tests beside it.
-async function waitForFile(path: string) {
-  const limit = loadLimit(20_000), deadline = Date.now() + limit.ms;
+// Waits for a file that `run`, a started kit pr, writes part way; a run that ended without it fails at once with its output.
+// The run gets there in about 7 s beside other tests, and has its own, longer limit (`start`).
+async function waitForFile(path: string, run: Promise<{ status: number | null; stdout: string; stderr: string }>) {
+  const limit = loadLimit(15_000), deadline = Date.now() + limit.ms;
+  let ended: string | undefined;
+  run.then(result => { ended = `exit ${result.status}\n${result.stdout}${result.stderr}`; }, error => { ended = String(error); });
   while (!existsSync(path)) {
+    assert.equal(ended, undefined, `the run ended before it wrote ${path}: ${ended}`);
     assert.ok(Date.now() < deadline, `deadline waiting for ${path} (${limit.note})`);
     await new Promise(accept => setTimeout(accept, 10));
   }
@@ -4321,13 +4325,13 @@ const staging = args.includes("add");
 `); chmodSync(wrapper, 0o755);
       }
       const result = f.start({ FAKE_HOLD_PHASE: phase, FAKE_HOLD_READY: ready, FAKE_HOLD_RELEASE: release });
-      return { f, ready, realGit, done: (async () => {
-        await race.port(phase, () => waitForFile(ready))();
+      return { f, ready, realGit, result, done: (async () => {
+        await race.port(phase, () => waitForFile(ready, result))();
         writeFileSync(release, "go");
         return result;
       })() };
-    }, async ({ f, ready, realGit }) => {
-      await waitForFile(ready);
+    }, async ({ f, ready, realGit, result: run }) => {
+      await waitForFile(ready, run);
       if (change === "unrelated edit") {
         writeFileSync(join(f.root, "file.txt"), "concurrent unrelated edit\n");
         return;
