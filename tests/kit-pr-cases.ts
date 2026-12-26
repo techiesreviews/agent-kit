@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, copyFileSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
@@ -3386,6 +3386,17 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
     "env.sh": "", "gone.sh": "", "kit.d/doctor": "", "kit.d/go": "// see learn.mjs", "kit-lib.sh": "", "unit-summary.mjs": "", "summary.mjs": "", "learn.mjs": "", "kit.d/bg": "", "kit.d/ux": "" };
   const sourced = importedByCode(Object.keys(scripts), path => scripts[path], settings);
   assert.deepEqual(Object.keys(scripts).filter(sourced), ["kit", "env.sh", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs", "kit.d/bg"]);
+  // Prose is no use of a file: comments, and messages that name a command. Each way to run one counts.
+  const uses = (line: string) => importedByCode(["a.sh", "kit.d/pr", "x.mjs"], path => path === "a.sh" ? `${line}\n` : "", settings);
+  for (const prose of ["# While kit pr runs spec files alone, x.mjs waits", "  # see kit.d/pr", "echo \"land through `kit pr`\"", "printf 'kit pr failed'"]) {
+    assert.equal(uses(prose)("kit.d/pr"), false, prose); assert.equal(uses(prose)("x.mjs"), false, prose);
+  }
+  for (const run of ["$here/kit pr", "kit pr --dry-run", "out=$(kit pr)", "cd x && kit pr", "exec kit pr", "\"$dir/kit\" pr", "bash $here/kit.d/pr\r"]) assert.equal(uses(run)("kit.d/pr"), true, run);
+  // This repo's own shell scripts: agent.sh runs kit doctor and unit.sh runs kit.d/unit; kit go is only mentioned.
+  const shell = spawnSync("git", ["ls-files", "-z", "*.sh", "kit", "launcher/kit"], { encoding: "utf8" }).stdout.split("\0").filter(path => path && lstatSync(path).isFile());
+  assert.ok(shell.includes("agent.sh") && shell.includes("kit-lib.sh"), shell.join(" "));
+  const here = importedByCode(shell, path => readFileSync(path, "utf8"), settings);
+  assert.deepEqual(["kit.d/go", "kit.d/unit", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs"].filter(here), ["kit.d/unit", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs"]);
   // A deleted code file reaches the tests that named it; a CSS file no test names runs everything.
   assert.deepEqual(ciAffectedUnitFiles([{ status: "D", path: "kit.d/bg" }], full, sources, settings), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
   assert.equal(ciAffectedUnitFiles(rows("site/style.css"), full, sources, settings), null);
