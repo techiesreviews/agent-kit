@@ -9,7 +9,8 @@ import { failedSpecs, isTiming, listedSpecs, nothingSelected, timingList, wholeR
 /**
  * The browser specs of one landing, as lines for the PR body, and the files forgiven as flaky under load.
  *
- * One full run per machine at a time (the full-run lock in the kit's state folder, waited for). With a `timing` list
+ * One full run per machine at a time (the full-run lock in the kit's state folder, waited for); a project whose
+ * specs open no browser says `"specs": { "browser": false }` and takes no such lock. With a `timing` list
  * (which needs a specs command that answers --list; others may not) the selection is listed first: nothing selected
  * takes no lock, and the timing files run after the rest, each alone. A failed file the change did not touch is
  * rerun once alone. Both alone kinds hold the quiet lock, so no other kit job starts meanwhile. A file that passes
@@ -24,6 +25,8 @@ import { failedSpecs, isTiming, listedSpecs, nothingSelected, timingList, wholeR
  */
 export async function runSpecs({ changes, settings, base: baseBranch, io, log = console.log }) {
   const timing = timingList(settings), base = ["specs", "--affected", "--base", `origin/${baseBranch}`];
+  const browser = settings.specs?.browser;
+  if (browser !== undefined && typeof browser !== "boolean") throw new Error('"specs.browser" in scripts/agents/kit.json must be true or false');
   const lines = [], failed = [], flaky = [], touched = new Set(changes.map(change => change.path));
   const result = text => text.split(/\r?\n/).findLast(line => line.startsWith("RESULT: ")) || "ok";
   let main = base, alone = [], listed;
@@ -58,8 +61,8 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     const line = "specs: problem: flock is not installed, so browser runs are not kept one at a time (install util-linux)";
     if (!lines.includes(`- ${line.slice("specs: ".length)}`)) { log(line); lines.push(`- ${line.slice("specs: ".length)}`); }
   };
-  const full = await io.machineLock("browser-run", { onWait: owner => log(`specs: waiting for ${owner}'s full browser run`) });
-  if (full.missing) noFlock();
+  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: owner => log(`specs: waiting for ${owner}'s full browser run`) });
+  if (full?.missing) noFlock();
   try {
     const retry = [];
     if (main) {
@@ -101,7 +104,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     failed.push(...skipped.map(file => `${file.file} (not rerun)`), ...notRun.map(file => `${file} (timing, not run)`));
   } finally {
     await quiet?.release();
-    await full.release();
+    await full?.release();
   }
   if (failed.length) throw new Error(`${failed.length} spec file${failed.length === 1 ? "" : "s"} failed: ${failed.join(", ")}`);
   return { lines, flaky };

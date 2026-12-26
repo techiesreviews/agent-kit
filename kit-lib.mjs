@@ -84,6 +84,11 @@ function kitShareProblems(share) {
     ? [] : [`"share" must be { "run": "<shell command>" } in ${kitSettingsFile}, with "port": <number> if the app has a fixed one`];
 }
 
+/** Problems with "unit.local", which unit files a full-tier kit pr runs here: "affected", or left out for all of them. */
+function kitUnitProblems(unit) {
+  return unit?.local === undefined || unit.local === "affected" ? [] : [`"unit.local" must be "affected" or left out in ${kitSettingsFile}`];
+}
+
 /** Problems with parsed settings: only `project` and `branches.land` are required. */
 export function kitSettingsProblems(settings) {
   if (!settings || typeof settings !== "object" || Array.isArray(settings)) return [`${kitSettingsFile} must hold one JSON object`];
@@ -95,6 +100,7 @@ export function kitSettingsProblems(settings) {
     ...kitDirectPushProblems(settings.directPush),
     ...kitTicketProblems(settings),
     ...kitShareProblems(settings.share),
+    ...kitUnitProblems(settings.unit),
   ];
 }
 

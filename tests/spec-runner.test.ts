@@ -40,6 +40,27 @@ test("a full run that passes is one PR line, under the full-run lock alone", asy
   assert.deepEqual(h.events, ["lock browser-run", `exec ${full.join(" ")}`, "release browser-run"]);
 });
 
+test("specs that open no browser take no full-run lock, and still fail the landing when they fail", async t => {
+  const settings = { specs: { browser: false } };
+  const ok = harness(t, () => passed("a.test.mjs"));
+  await ok.run(["src/a.ts"], settings);
+  assert.deepEqual(ok.events, [`exec ${full.join(" ")}`]);
+  const bad = harness(t, () => failedRun([], ["a.test.mjs"]));
+  await assert.rejects(bad.run(["a.test.mjs"], settings), { message: "1 spec file failed: a.test.mjs (this change touches it)" });
+  assert.deepEqual(bad.events, [`exec ${full.join(" ")}`]);
+});
+
+test("only specs.browser false skips the full-run lock; a value that is not true or false is refused", async t => {
+  for (const specs of [undefined, {}, { browser: true }]) {
+    const h = harness(t, () => passed("a.spec.ts"));
+    await h.run(["src/a.ts"], { specs });
+    assert.equal(h.events[0], "lock browser-run", JSON.stringify(specs));
+  }
+  const h = harness(t, () => passed("a.spec.ts"));
+  await assert.rejects(h.run([], { specs: { browser: "false" } }), /"specs\.browser" in scripts\/agents\/kit\.json must be true or false/);
+  assert.deepEqual(h.events, []);
+});
+
 test("an untouched file that fails in the full run and passes alone is flaky: named, logged, forgiven", async t => {
   const h = harness(t, argv => argv.length === 2 ? passed(argv[1]) : failedRun(["a.spec.ts"], ["b.spec.ts"]));
   const specs = await h.run(["src/a.ts"]);

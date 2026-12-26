@@ -109,6 +109,18 @@ one `<file> [<groups>] …` line per selected file, or ends `RESULT: ok specs no
 prints `✓ <file> (…)` or `✗ <file>: <test> — <error>` per file and ends `RESULT: fail specs N of M failed` when any
 failed. The weekly `kit sweep` bundle names a file flaky 3 or more times in 7 days.
 
+A project whose `kit specs` opens no browser sets `"specs": { "browser": false }` in `scripts/agents/kit.json`. Its full
+run then neither waits for another project's browser run nor holds one up. A `timing` file and a lone rerun still take
+their turn, one at a time per machine.
+
+## Unit runs
+
+`kit unit` and `kit pr` run unit test files on half the cores this run may use, so other work keeps going;
+`ASE_UNIT_CONCURRENCY` sets another number, and a `--test-concurrency` in `unit.run` wins over both. With
+`"unit": { "local": "affected" }` in `scripts/agents/kit.json`, a full-tier `kit pr` runs only the unit files the change
+reaches when the repo has a pull request workflow, which must run them all; a shared file, `--full` and a release still
+run every file here. Any other value is a settings mistake: `kit pr` stops on it at the start, and `kit doctor` names it.
+
 ## Messages to Lex
 
 One short rule for every message to Lex (question or what he must do first, numbered choices, a recommendation, short
@@ -174,7 +186,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   to close it after the merge.
   A job with no ticket file or card uses `kit brief --task "<title>" --owner <id> --note "<the task>"`.
 - `kit go <job> -- <command>` starts a long job (a long `kit pr`, specs, a build) with `kit bg`, in its own user
-  systemd scope, and waits in the foreground for at most 9 minutes per call. While the job runs it ends with
+  systemd scope, and waits in the foreground for at most 9 minutes per call. The scope stops a job that uses more than
+  14G of memory, without swap; set `KIT_BG_MEMORY_MAX` (such as `16G`, or `off`) for a bigger job. While the job runs it ends with
   `RUNNING: <job> (…). Run again: scripts/agents/kit go <job>` and exit 75; once the job ends it prints the job's
   RESULT line and exits with the job's code (1 for a job's own 75, or for a job whose RESULT line says fail
   although it exited 0).

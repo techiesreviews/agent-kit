@@ -171,7 +171,7 @@ async function main(args) {
     } finally { for (const [signal, handler] of handlers) process.removeListener(signal, handler); }
     const log = /^log: (.+)$/m.exec(output)?.[1];
     // Without a log unit.sh stopped before the tests; its last stderr line names why. kit unit has checked every named
-    // path is a regular file, so unit.sh's usage status (a bad ASE_UNIT_TIMEOUT_MS) is a failure and its usage prefix is dropped.
+    // path is a regular file, so unit.sh's usage status (a bad ASE_UNIT_TIMEOUT_MS or ASE_UNIT_CONCURRENCY) is a failure and its usage prefix is dropped.
     if (!log) {
       if (status === 2) status = 1;
       throw new Error(errors.trimEnd().split("\n").at(-1).replace(/^unit\.sh: /, "").replace(/^Usage: unit\.sh [^;]*; /, "")

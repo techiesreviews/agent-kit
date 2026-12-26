@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -57,10 +57,26 @@ test("unit.sh with no files passes the timeout and every tests/*.test.ts file to
   const tsx = join(dir, "node_modules/.bin/tsx");
   writeFileSync(tsx, `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > args.txt\nprintf 'ℹ tests 2\\nℹ pass 2\\nℹ fail 0\\nℹ cancelled 0\\n'\n`);
   chmodSync(tsx, 0o755);
-  const env = { ...process.env, ASE_UNIT_TIMEOUT_MS: "500" };
+  const env: NodeJS.ProcessEnv = { ...process.env, ASE_UNIT_TIMEOUT_MS: "500", ASE_UNIT_CONCURRENCY: "3" };
   // A kit run exports its own project; this one is the temporary folder.
   for (const key of ["NODE_TEST_CONTEXT", "KIT_ROOT", "KIT_LIB", "KIT_LIB_MJS"]) delete env[key];
-  const result = spawnSync("bash", [resolve("unit.sh")], { encoding: "utf8", cwd: dir, env, timeout: 20_000 });
+  const unit = (extra: NodeJS.ProcessEnv = {}) => spawnSync("bash", [resolve("unit.sh")], { encoding: "utf8", cwd: dir, env: { ...env, ...extra }, timeout: 20_000 });
+  const result = unit();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(readFileSync(join(dir, "args.txt"), "utf8").trim().split("\n"), ["--test", "--test-reporter=spec", "--test-timeout=500", "tests/a.test.ts", "tests/b.test.ts"]);
+  assert.deepEqual(readFileSync(join(dir, "args.txt"), "utf8").trim().split("\n"), ["--test", "--test-reporter=spec", "--test-timeout=500", "--test-concurrency=3", "tests/a.test.ts", "tests/b.test.ts"]);
+  // Without the setting it is half the cores, at least one.
+  delete env.ASE_UNIT_CONCURRENCY;
+  assert.equal(unit().status, 0);
+  const half = Math.max(1, Math.floor(availableParallelism() / 2));
+  assert.ok(readFileSync(join(dir, "args.txt"), "utf8").split("\n").includes(`--test-concurrency=${half}`));
+  for (const invalid of ["abc", "0", "-2", "08"]) {
+    const bad = unit({ ASE_UNIT_CONCURRENCY: invalid });
+    assert.equal(bad.status, 2, `ASE_UNIT_CONCURRENCY=${invalid}`);
+    assert.match(bad.stderr, /ASE_UNIT_CONCURRENCY/);
+  }
+  // A unit.run that sets its own concurrency keeps it, with no second flag.
+  writeFileSync(join(dir, "scripts/agents/kit.json"), JSON.stringify({ project: "unit-all", branches: { land: "dev" },
+    unit: { run: "./node_modules/.bin/tsx --test --test-concurrency=1", files: "tests/*.test.ts" } }));
+  assert.equal(unit().status, 0);
+  assert.deepEqual(readFileSync(join(dir, "args.txt"), "utf8").trim().split("\n"), ["--test", "--test-concurrency=1", "--test-timeout=500", "tests/a.test.ts", "tests/b.test.ts"]);
 });

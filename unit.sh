@@ -3,6 +3,12 @@
 set -euo pipefail
 timeout=${ASE_UNIT_TIMEOUT_MS:-120000}
 [[ $timeout =~ ^[0-9]+$ ]] && (( timeout > 0 )) || { echo "Usage: unit.sh [files...] (existing test files); ASE_UNIT_TIMEOUT_MS must be a positive integer (ms)" >&2; exit 2; }
+# Test files at once: half the cores by default (Node's own default is higher), so a unit run beside other heavy
+# work does not take the whole machine; ASE_UNIT_CONCURRENCY sets it (a positive integer),
+# unless unit.run already sets --test-concurrency, which wins. nproc counts only the cores this run may use.
+cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)
+concurrency=${ASE_UNIT_CONCURRENCY:-$(( cores > 1 ? cores / 2 : 1 ))}
+[[ $concurrency =~ ^[1-9][0-9]*$ ]] || { echo "Usage: unit.sh [files...] (existing test files); ASE_UNIT_CONCURRENCY must be a positive integer" >&2; exit 2; }
 for file in "$@"; do
   [[ $file != -* && -f $file ]] || { echo "Usage: unit.sh [files...] (existing test files)" >&2; exit 2; }
 done
@@ -34,7 +40,10 @@ fi
 mkdir -p .scratch/unit
 log=.scratch/unit/$(date -u +%Y%m%dT%H%M%S)-$$.log
 status=0
-"${runner[@]}" --test-timeout="$timeout" "$@" > "$log" 2>&1 || status=$?
+# A unit.run that sets its own --test-concurrency keeps it.
+limit=(--test-concurrency="$concurrency")
+[[ " ${runner[*]} " == *" --test-concurrency"* ]] && limit=()
+"${runner[@]}" --test-timeout="$timeout" ${limit[@]+"${limit[@]}"} "$@" > "$log" 2>&1 || status=$?
 node "$here/unit-summary.mjs" "$log" || { (( status )) || status=1; }
 echo "log: $log"
 exit "$status"
