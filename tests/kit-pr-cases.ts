@@ -3380,6 +3380,11 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
   // A command another one starts by its bare name is shared as well.
   assert.equal(loaded("kit.d/bg"), true);
   assert.equal(loaded("kit.d/ux"), false);
+  // A shell script needs no quotes around what it sources or runs; it may have no extension, only its first line.
+  const scripts: Record<string, string> = { "unit.sh": "source \"${KIT_LIB:-$here/kit-lib.sh}\"\nnode $here/unit-summary.mjs $log\n", "kit": "#!/usr/bin/env bash\nexec $here/kit.d/bg \"$@\"\n",
+    "kit.d/go": "// see learn.mjs", "kit-lib.sh": "", "unit-summary.mjs": "", "summary.mjs": "", "learn.mjs": "", "kit.d/bg": "", "kit.d/ux": "" };
+  const sourced = importedByCode(Object.keys(scripts), path => scripts[path], settings);
+  assert.deepEqual(Object.keys(scripts).filter(sourced), ["kit-lib.sh", "unit-summary.mjs", "kit.d/bg"]);
   // A deleted code file reaches the tests that named it; a CSS file no test names runs everything.
   assert.deepEqual(ciAffectedUnitFiles([{ status: "D", path: "kit.d/bg" }], full, sources, settings), ["tests/kit-bg-lock.test.ts", "tests/kit-bg.test.ts"]);
   assert.equal(ciAffectedUnitFiles(rows("site/style.css"), full, sources, settings), null);
