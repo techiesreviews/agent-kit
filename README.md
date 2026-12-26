@@ -98,7 +98,6 @@ The OpenCode second look reads only: it may read, search and list files, nothing
 ## Browser runs
 
 `kit pr`'s browser step runs one at a time per machine (it waits, saying `waiting for <owner>'s full browser run`). A
-project whose `kit specs` opens no browser sets `"specs": { "browser": false }` in `scripts/agents/kit.json`: it does not wait. A
 failed spec file the change did not touch is rerun once alone: passing alone, it lands as `flaky under load: <file>` on
 the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the change touched must pass in the full run,
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
@@ -109,6 +108,18 @@ when it is missing; the runs then go unlocked). What `kit pr` reads from the pro
 one `<file> [<groups>] …` line per selected file, or ends `RESULT: ok specs none affected` (or `0 selected`); a run
 prints `✓ <file> (…)` or `✗ <file>: <test> — <error>` per file and ends `RESULT: fail specs N of M failed` when any
 failed. The weekly `kit sweep` bundle names a file flaky 3 or more times in 7 days.
+
+A project whose `kit specs` opens no browser sets `"specs": { "browser": false }` in `scripts/agents/kit.json`. Its full
+run then neither waits for another project's browser run nor holds one up. A `timing` file and a lone rerun still take
+their turn, one at a time per machine.
+
+## Unit runs
+
+`kit unit` and `kit pr` run unit test files on half the cores this run may use, so other work keeps going;
+`ASE_UNIT_CONCURRENCY` sets another number, and a `--test-concurrency` in `unit.run` wins over both. With
+`"unit": { "local": "affected" }` in `scripts/agents/kit.json`, a full-tier `kit pr` runs only the unit files the change
+reaches when the repo has a pull request workflow, which must run them all; a shared file, `--full` and a release still
+run every file here. Any other value stops the run.
 
 ## Messages to Lex
 

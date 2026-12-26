@@ -273,7 +273,8 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   prototype.
 - **Checks:** `kit unit --affected` and the project's checks (`checks` in the settings: `check` when types move,
   `lint`, `test`) while building, plus the project's own check commands for the change (extras); T3 `preview_*` tools
-  to try a change by hand. A visible change also gets the project's user-level check and the screenshots its extras
+  to try a change by hand. With `unit.local` set to `"affected"`, `kit pr` runs only the unit files the change reaches
+  and CI runs the rest (README, "Unit runs"). A visible change also gets the project's user-level check and the screenshots its extras
   name. A visible change (one matching `paths.visible`) gets `kit ux` once it is built and the
   feature list is updated: the builder fixes what it calls broken or looks off, or says why not.
 - **Decides:** the builder, inside the card's scope; anything outside it goes back to the lead.

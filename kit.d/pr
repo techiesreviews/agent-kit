@@ -21,7 +21,7 @@ const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHom
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
-const { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, doneHeading, featureListGuard, featureListProblem, focusedUnitFiles, lookFamily, parseChanges, secondLookPick, unitTestFile, withLocalImports } = await import(pathToFileURL(resolve(import.meta.dirname, "../pr-tier.mjs")).href);
+const { checkSteps, unitLocalAffected, ciAffectedUnitFiles, classify, importedByCode, docsOnly, doneHeading, featureListGuard, featureListProblem, focusedUnitFiles, lookFamily, parseChanges, secondLookPick, unitTestFile, withLocalImports } = await import(pathToFileURL(resolve(import.meta.dirname, "../pr-tier.mjs")).href);
 const { coverageHash, readUxResult, uxGuard, visibleFiles } = await import(pathToFileURL(resolve(import.meta.dirname, "../ux-gate.mjs")).href);
 const { checkLock, keyGuardOn, openLocalPushTarget, runPath, runProgram, startCommand } = await import(pathToFileURL(resolve(import.meta.dirname, "../key-guard.mjs")).href);
 const { folderRemote, gitCommonDir, gitNetworkCall, gitSafety, gitTop, loopbackRemote } = await import(pathToFileURL(resolve(import.meta.dirname, "../git-safety.mjs")).href);
@@ -1176,7 +1176,7 @@ async function main(args) {
     const plan = classify(changes, { full: flags.full, settings });
     // unit.local "affected": a full-tier PR runs only the unit files its change reaches, as CI runs them all before the
     // merge (about 80 CPU-minutes saved per agent-kit PR). --full, a release and a repo without a PR workflow run them all.
-    const unitLocal = plan.tier === "full" && settings.unit?.local === "affected" && !flags.full && !flags.release && await prWorkflow();
+    const unitLocal = unitLocalAffected(settings) && plan.tier === "full" && !flags.full && !flags.release && await prWorkflow();
     const ciUnitFiles = unitLocal ? ciAffectedUnitFiles(changes, plan, await unitSources(), settings, await importedBy()) : null;
     const unitInCi = Boolean(ciUnitFiles);
     const { steps, review } = checkSteps(plan, { unitInCi });

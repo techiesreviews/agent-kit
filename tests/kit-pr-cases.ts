@@ -6,7 +6,7 @@ import { dirname, join, relative, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
 import { mine } from "./support/share.ts";
 import { pathToFileURL } from "node:url";
-import { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
+import { checkSteps, ciAffectedUnitFiles, unitLocalAffected, classify, importedByCode, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody } from "../pr-body.mjs";
@@ -3351,6 +3351,21 @@ if (mine()) test("each path reaches a tier and the highest present wins", () => 
   assert.deepEqual(parseChanges("M\tdocs/a.md\nD\tsrc/b.css\n"), [{ status: "M", path: "docs/a.md" }, { status: "D", path: "src/b.css" }]);
 }));
 
+if (mine()) test("unit.local is \"affected\" or left out; any other value is refused", () => {
+  assert.equal(unitLocalAffected({}), false);
+  assert.equal(unitLocalAffected({ unit: { local: "affected" } }), true);
+  for (const local of ["affect", true, null]) assert.throws(() => unitLocalAffected({ unit: { local } }), /"unit\.local" in scripts\/agents\/kit\.json must be "affected" or left out/);
+});
+
+if (mine()) test("kit pr stops on a mistyped unit.local before any check runs", t => {
+  const settings = { project: "kit-local", branches: { land: "dev" }, unit: { local: "affect" } };
+  const f = fixture(t, { "worker/a.mjs": "export {};\n" }, {}, { settings });
+  const result = f.run(["--dry-run"]);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: fail .*"unit\.local" in scripts\/agents\/kit\.json must be "affected" or left out/);
+  assert.equal(f.calls().some(call => call.tool === "unit.sh"), false);
+});
+
 if (mine()) test("unit.local affected: the full tier runs the unit files a change reaches, and all of them when a code file reaches none", () => {
   assert.deepEqual(checkSteps({ tier: "full", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
   assert.deepEqual(checkSteps({ tier: "tests", docs: false }, { unitInCi: true }).steps, ["check", "unit-files", "lint", "specs"]);
@@ -3397,7 +3412,7 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
   assert.equal(byFirstLine("#!/usr/bin/env zsh\nkit pr\n"), true);
   assert.equal(byFirstLine("#!/bin/dash\n# then kit pr\n"), false);
   // This repo's own shell scripts: agent.sh runs kit doctor and unit.sh runs kit.d/unit; kit go is only mentioned.
-  const shell = spawnSync("git", ["ls-files", "-z", "*.sh", "kit", "launcher/kit"], { encoding: "utf8" }).stdout.split("\0").filter(path => path && lstatSync(path).isFile());
+  const shell = spawnSync("git", ["ls-files", "-z", "*.sh", "kit", "launcher/kit"], { cwd: resolve(import.meta.dirname, ".."), encoding: "utf8" }).stdout.split("\0").filter(path => path && lstatSync(path).isFile());
   assert.ok(shell.includes("agent.sh") && shell.includes("kit-lib.sh"), shell.join(" "));
   const here = importedByCode(shell, path => readFileSync(path, "utf8"), settings);
   assert.deepEqual(["kit.d/go", "kit.d/unit", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs"].filter(here), ["kit.d/unit", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs"]);
