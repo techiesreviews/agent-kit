@@ -129,6 +129,8 @@ test("only project and branches.land are required, and both readers say what to 
     [{ project: "x", branches: { land: "main", direct: true } }, [sameBranch]],
     [{ project: "x", branches: { land: "main", release: "main", direct: "yes" } }, ['"branches.direct" must be true or false in scripts/agents/kit.json']],
     [{ project: "x", branches: { land: "main", release: "main", direct: true } }, []],
+    [{ project: "x", branches: { land: "main" }, unit: { local: "affect" } }, ['"unit.local" must be "affected" or left out in scripts/agents/kit.json']],
+    [{ project: "x", branches: { land: "main" }, unit: { local: "affected" } }, []],
   ];
   for (const [settings, problems] of cases.slice(0, 5)) {
     const root = temp(t);
