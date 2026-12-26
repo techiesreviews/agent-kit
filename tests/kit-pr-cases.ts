@@ -3388,10 +3388,14 @@ if (mine()) test("unit.local affected: the full tier runs the unit files a chang
   assert.deepEqual(Object.keys(scripts).filter(sourced), ["kit", "env.sh", "kit.d/doctor", "kit-lib.sh", "unit-summary.mjs", "kit.d/bg"]);
   // Prose is no use of a file: comments, and messages that name a command. Each way to run one counts.
   const uses = (line: string) => importedByCode(["a.sh", "kit.d/pr", "x.mjs"], path => path === "a.sh" ? `${line}\n` : "", settings);
-  for (const prose of ["# While kit pr runs spec files alone, x.mjs waits", "  # see kit.d/pr", "echo \"land through `kit pr`\"", "printf 'kit pr failed'"]) {
+  for (const prose of ["# While kit pr runs spec files alone, x.mjs waits", "  # see kit.d/pr", "echo \"land through `kit pr`\"", "printf 'kit pr failed'", "echo \"see (kit pr --help)\"", "#!/bin/dash\n# kit pr"]) {
     assert.equal(uses(prose)("kit.d/pr"), false, prose); assert.equal(uses(prose)("x.mjs"), false, prose);
   }
-  for (const run of ["$here/kit pr", "kit pr --dry-run", "out=$(kit pr)", "cd x && kit pr", "exec kit pr", "\"$dir/kit\" pr", "bash $here/kit.d/pr\r"]) assert.equal(uses(run)("kit.d/pr"), true, run);
+  for (const run of ["$here/kit pr", "kit pr --dry-run", "out=$(kit pr)", "cd x && kit pr", "exec kit pr", "if kit pr; then :; fi", "if x; then kit pr; fi", "KIT_ROOT=$root A=1 kit pr", "! kit pr", "{ kit pr; }", "(kit pr)", "time kit pr", "\"$kit\" pr", "${kit} pr", "\"$dir/kit\" pr", "bash $here/kit.d/pr\r"]) assert.equal(uses(run)("kit.d/pr"), true, run);
+  // A script without an extension is known by its first line, and its comments do not count either.
+  const byFirstLine = (text: string) => importedByCode(["tool", "kit.d/pr"], path => path === "tool" ? text : "", settings)("kit.d/pr");
+  assert.equal(byFirstLine("#!/usr/bin/env zsh\nkit pr\n"), true);
+  assert.equal(byFirstLine("#!/bin/dash\n# then kit pr\n"), false);
   // This repo's own shell scripts: agent.sh runs kit doctor and unit.sh runs kit.d/unit; kit go is only mentioned.
   const shell = spawnSync("git", ["ls-files", "-z", "*.sh", "kit", "launcher/kit"], { encoding: "utf8" }).stdout.split("\0").filter(path => path && lstatSync(path).isFile());
   assert.ok(shell.includes("agent.sh") && shell.includes("kit-lib.sh"), shell.join(" "));
