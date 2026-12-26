@@ -287,7 +287,7 @@ test("bg on Windows starts the job detached without setsid, systemd or flock, re
   const release = join(f.root, "release");
   const output = f.bg("win-a", "--", process.execPath, "-e", `console.log("hello from the job"); ${holdUntil(release)}`);
   ok(output);
-  assert.match(output.stdout, /^note: no user systemd; this job ends with the session$/m);
+  assert.match(output.stdout, /^note: no user systemd; this job ends with the session\. It has no memory cap$/m);
   const directory = f.directory("win-a");
   const pid = Number(readFileSync(join(directory, "pid"), "utf8"));
   assert.ok(live(pid));

@@ -110,7 +110,9 @@ async function main() {
     return 1;
   }
   const limit = lines.findLast(line => line.startsWith("kit bg: the time limit"));
-  const why = limit && code === 143 ? `: ${limit.replace(/^kit bg: /, "")}` : "";
+  const capped = lines.findLast(line => line.startsWith("kit bg: the memory cap"));
+  const stopped = (limit && code === 143 ? limit : undefined) ?? (code !== 0 ? capped : undefined);
+  const why = stopped ? `: ${stopped.replace(/^kit bg: /, "")}` : "";
   // Exit 75 means "still running" from kit go, so a job's own 75 is passed on as 1.
   // So is a Windows exit code above 255: a shell keeps its low 8 bits, which could read as 75 or 0.
   if (code === 75 || code > 255) { if (result) console.log(`job: ${result}`); kitResult("fail", `go ${name} exit ${code} (the job's own code; kit go gives 1 for it); see ${join(directory, "log")}`); return 1; }
