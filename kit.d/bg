@@ -16,7 +16,7 @@ Names: [a-z0-9][a-z0-9._-]*. Records/logs: <worktree>/.scratch/kit-jobs/<name>/.
 Jobs use setsid + nohup, their own process group, and stdin /dev/null, inside their own user systemd scope
 (systemd-run --user --scope), so the end of a turn or an app restart does not stop them. --max is the scope's
 time limit (seconds, or with s, m or h; default 6h; 0 for none); a job it ends shows exit 143. The scope also caps
-memory: KIT_BG_MEMORY_MAX (default 10G; bytes, or with K, M or G; 0 or off for none) stops a job that uses more, and
+memory: KIT_BG_MEMORY_MAX (default 14G; bytes, or with K, M or G; 0 or off for none) stops a job that uses more, and
 its log says so, so one runaway job cannot take the whole machine. A capped job does not use swap. A bad value
 fails the start before any record changes. Without a user
 systemd (CI, containers, root; or KIT_BG_SCOPE=off) the job starts without a scope and ends with the session.
@@ -155,11 +155,11 @@ async function wrapper(kind, directory, cwd, command) {
   renameSync(join(directory, "exit.tmp"), join(directory, "exit"));
 }
 
-/** The scope's memory cap: KIT_BG_MEMORY_MAX (default 10G; bytes, or K, M or G; 0 or off for none). A job above it
+/** The scope's memory cap: KIT_BG_MEMORY_MAX (default 14G; bytes, or K, M or G; 0 or off for none). A job above it
  *  is killed, so one runaway job (24 GB on 2026-11-19) can no longer take the whole machine and every other session
  *  with it. MemorySwapMax=0 makes the cap real: with swap a runaway job spills to disk and can crawl on unstopped. */
 function memoryCap(env) {
-  const value = (env.KIT_BG_MEMORY_MAX ?? "").trim() || "10G";
+  const value = (env.KIT_BG_MEMORY_MAX ?? "").trim() || "14G";
   if (/^(0|off)$/i.test(value)) return [];
   const match = /^(\d+)([KMG])?$/i.exec(value);
   const bytes = match && Number(match[1]) * { "": 1, K: 1024, M: 1024 ** 2, G: 1024 ** 3 }[(match[2] ?? "").toUpperCase()];

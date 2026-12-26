@@ -449,7 +449,7 @@ test("bg starts its launcher in a user systemd scope with a description and the 
   ok(f.run("scoped", "--", process.execPath, "-e", `require("fs").writeFileSync(${JSON.stringify(done)}, "")`));
   await until(() => existsSync(done));
   const line = f.log().split("\n").find(entry => entry.includes("setsid"))!;
-  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 -p MemoryMax=10737418240 -p MemorySwapMax=0 setsid nohup `));
+  assert.match(line, new RegExp(`^--user --scope --quiet --collect --description kit bg scoped \\(${f.root.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")}\\) -p RuntimeMaxSec=21600 -p MemoryMax=15032385536 -p MemorySwapMax=0 setsid nohup `));
   ok(f.run("hours", "--max", "2h", "--", "true"));
   assert.match(f.log(), /RuntimeMaxSec=7200 -p MemoryMax=\d+ -p MemorySwapMax=0 setsid/);
   ok(f.run("forever", "--max", "0", "--", "true"));
@@ -480,7 +480,7 @@ test("bg caps each job's memory: KIT_BG_MEMORY_MAX sets the cap, 0 or off drops 
   }
   f.env.KIT_BG_MEMORY_MAX = "";
   ok(f.run("empty", "--", "true"));
-  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryMax=10737418240 /);
+  assert.match(f.log().trimEnd().split("\n").at(-1)!, / -p MemoryMax=15032385536 /);
   for (const value of ["1", "99999999999999999999G"]) {
     f.env.KIT_BG_MEMORY_MAX = value;
     assert.match(f.run("silly", "--", "true").stdout, /RESULT: fail invalid KIT_BG_MEMORY_MAX: \d+G? \(use /, value);
