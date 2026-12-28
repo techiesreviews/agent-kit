@@ -75,6 +75,10 @@ only a small launcher and its own settings; the kit itself lives here, once.
 
 ## Review loop
 
+When a change needs a fresh review, `kit pr` checks the weekly allowance before running project tests.
+It reserves a review only when the reviewer starts, so another run can still use the last slot during tests.
+A saved review that covers the change needs no slot. The second look keeps its usual fallback models.
+
 The review budget follows the risk (after Theo's sol-loop): 3 fix rounds, 5 only for security, permissions, auth, data loss, state or
 concurrency (by changed paths and the ticket's words; `paths.risky` in the settings adds project patterns), and a review that returns
 only nits ends the loop. Round 2 and later review only the code changed since the last review and the open finding ids (`R1-1`, …),

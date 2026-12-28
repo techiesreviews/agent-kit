@@ -63,18 +63,18 @@ function writeLedgerFile(path, value) {
 
 // Reads, changes and saves the ledger under its lock. When anything fails before the save, unsaved(error)
 // runs while the lock is still held; once the rename has saved the ledger it never runs.
-function withLedger(path, change, env = process.env, unsaved = () => {}) {
+function withLedger(path, change, env = process.env, { save = true, unsaved = () => {} } = {}) {
   return withReviewLock(path, () => {
     let written = false;
     try {
       const ledger = readReviewLedger(path);
       checkReviewLedger(ledger, path);
       const result = change(ledger);
-      writeLedgerFile(path, ledger);
+      if (save) writeLedgerFile(path, ledger);
       written = true;
       return result;
     } catch (error) {
-      if (!written) unsaved(error);
+      if (save && !written) unsaved(error);
       throw error;
     }
   }, env);
@@ -117,13 +117,13 @@ export function projectCounts(ledger, week, family) {
   return ((ledger[week] ??= {})[family] ??= {});
 }
 
-// Moves a project's old per-project ledger ({ week: { family: count } }) into the machine ledger once,
-// returning what moved ({ week: { family: count } }) or null. The machine lock is held, so the old file's lock is
-// only tried briefly: when it is held (an older kit writing, or a stale lock) this review skips the
-// move and the next one tries again. The old file is removed before the machine ledger is written,
+// Includes a project's old per-project ledger ({ week: { family: count } }) in the machine ledger,
+// removing it only on a reservation. Returns the old counts ({ week: { family: count } }) or null.
+// The machine lock is held, so the old file's lock is only tried briefly. If another kit holds it, this review skips
+// the move and the next one tries again. The old file is removed before the machine ledger is written,
 // so a crash between the two loses those counts rather than counting them twice; a write that fails
 // puts them back (restoreLegacyLedger) before the machine lock is released.
-function moveLegacyLedger(ledger, legacy, project, env) {
+function includeLegacyLedger(ledger, legacy, project, env, save) {
   if (!legacy || !existsSync(legacy)) return null;
   try {
     return withReviewLock(legacy, () => {
@@ -137,7 +137,7 @@ function moveLegacyLedger(ledger, legacy, project, env) {
           counts[project] = (counts[project] ?? 0) + count;
         }
       }
-      rmSync(legacy, { force: true });
+      if (save) rmSync(legacy, { force: true });
       return old;
     }, env, 200);
   } catch (error) {
@@ -163,10 +163,19 @@ function restoreLegacyLedger(legacy, old, env) {
   }, env);
 }
 
+// Before tests, try the same reservation in memory under the same locks. Neither file changes.
+export function checkReviewBudget(ledger, run, env = process.env, date = new Date()) {
+  reviewBudget(ledger, run, env, date, false);
+}
+
+export function reserveReviewBudget(ledger, run, env = process.env, date = new Date()) {
+  return reviewBudget(ledger, run, env, date, true);
+}
+
 // Counts one review for an outside family in this ISO week, refusing at the limit or past the project's share. The ledger
 // ({ path, project, legacy }) is the machine's; legacy names the project's old ledger to move in.
 // The run is { cli, model }; returns null for Claude and OpenCode's free models, which are never counted.
-export function reserveReviewBudget({ path, project, legacy }, { cli, model = "" }, env = process.env, date = new Date()) {
+function reviewBudget({ path, project, legacy }, { cli, model = "" }, env, date, save) {
   const family = reviewFamily(cli, model);
   if (!family) return null;
   if (typeof project !== "string" || !project) throw new Error("review budget needs the project name");
@@ -176,7 +185,7 @@ export function reserveReviewBudget({ path, project, legacy }, { cli, model = ""
   let moved = null;
   const result = withLedger(path, ledger => {
     // withLedger has checked every count, so a broken one stops before the old file moves in.
-    moved = moveLegacyLedger(ledger, legacy, project, env);
+    moved = includeLegacyLedger(ledger, legacy, project, env, save);
     // Weeks in date order: a moved-in old week may have landed after this one.
     for (const old of Object.keys(ledger).sort()) {
       const counts = ledger[old];
@@ -204,12 +213,12 @@ export function reserveReviewBudget({ path, project, legacy }, { cli, model = ""
     }
     counts[project] = mine + 1;
     return { family, week, used: used + 1, limit, project, mine: mine + 1, share };
-  }, env, error => {
+  }, env, { save, unsaved(error) {
     // The ledger was not saved: the moved counts go back before another review can take the lock.
     if (!moved) return;
     try { restoreLegacyLedger(legacy, moved, env); }
     catch (restore) { error.message += `; the moved counts could not be put back in ${legacy}: ${restore.message}`; }
-  });
+  } });
   if (result.refused) throw new Error(result.refused);
   return result;
 }

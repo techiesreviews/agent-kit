@@ -6337,3 +6337,15 @@ if (mine()) test("without gh or a GitHub token, a release and a sync stop before
   assert.equal(heads(), before);
   assert.deepEqual(github.requests(), []);
 });
+
+if (mine()) test("review allowance stops a fresh review before checks but permits a saved review", t => {
+  const f = fixture(t), exhausted = { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "0" };
+  const stopped = f.run([], exhausted);
+  assert.match(stopped.stdout, /RESULT: fail review: grok review budget used up: 0\/0/);
+  assert.deepEqual(f.calls().map(call => call.args), [["deps", "check"]]);
+  f.saveReview(cleanReview);
+  const saved = f.run([], exhausted);
+  assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+  assert.equal(f.calls().some(claudeReview), false);
+  assert.ok(f.calls().some(call => call.tool === "npm" && call.args[0] === "test"));
+});

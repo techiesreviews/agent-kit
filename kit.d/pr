@@ -11,7 +11,7 @@ import { reviewGate, shortText } from "../review-gate.mjs";
 import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
 import { projectCommand, spoken } from "../review-brief.mjs";
 import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
-import { resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
+import { checkMainReviewBudget, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
@@ -1241,6 +1241,16 @@ async function main(args) {
       const line = "kit-clean: skipped (no paths.kit in scripts/agents/kit.json)";
       console.log(line); tests.push(`- ${line}`);
     }
+    // A saved review costs nothing. Only search the records here when the allowance would stop us.
+    let head;
+    if (review && !flags.dryRun && changes.length) {
+      try { checkMainReviewBudget(root, env); }
+      catch (error) {
+        head = await git("review", ["rev-parse", "HEAD"]);
+        const base = await git("review", ["merge-base", `origin/${flags.base}`, head]);
+        if (!await savedReview(base, false)) throw error;
+      }
+    }
     const hasUnitTests = Boolean(settings.paths?.unitTests?.length);
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
@@ -1276,7 +1286,7 @@ async function main(args) {
     if (skipped.length) tests.push(`- skipped for the ${plan.tier} tier (${backstop}): ${skipped.join(", ")}`);
 
     step = "body";
-    let head = await git("body", ["rev-parse", "HEAD"]);
+    head = await git("body", ["rev-parse", "HEAD"]);
     const range = `origin/${flags.base}..HEAD`;
     // A release's own merge of origin/<release> into the cut is no change worth a title or a summary line.
     const joined = `Merge origin/${flags.base} into the release cut`;
@@ -1503,9 +1513,12 @@ async function main(args) {
       }
       return commit;
     }
+    async function savedReview(base, second) {
+      return coveringReview(reviewsFolder(kitMainRoot()), kitOwner(), { head, base, patchId, ticket: flags.ticket, root, second, reviewable: await reviewable(base) });
+    }
     async function lookAt(base, second) {
       const name = second ? "second look" : "review";
-      const saved = await coveringReview(reviewsFolder(kitMainRoot()), kitOwner(), { head, base, patchId, ticket: flags.ticket, root, second, reviewable: await reviewable(base) });
+      const saved = await savedReview(base, second);
       let folder, resultPath;
       if (saved) {
         if (saved.samePatch) console.log(`${name}: reused (same patch on new base)`);

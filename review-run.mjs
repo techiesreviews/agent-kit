@@ -15,7 +15,7 @@ import { pathToFileURL } from "node:url";
 import { parseAgentArgs } from "./agent-run.mjs";
 import { ghRestNoToken } from "./gh-rest.mjs";
 import { fullClaudeName, coAuthorModels, inferCli, lookFamily, opencodeModelRuns, reviewerFor } from "./model-names.mjs";
-import { releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
+import { checkReviewBudget, releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
 import { reviewBrief, reviewScope, ticketReviewBrief } from "./review-brief.mjs";
 import { countsLine, findingsRecord } from "./review-findings.mjs";
 import { createReviewFolder, gptLookDone, markSecondLook, previousReview, reviewsFolder, saveReview } from "./review-records.mjs";
@@ -59,6 +59,15 @@ function prText(pr, program, root, env) {
     const { title, body } = JSON.parse(seen.stdout);
     return [title, body];
   } catch { return []; }
+}
+
+const reviewLedger = (root, env) => ({ path: join(kitStateDir(env), "review-budget.json"), project: kitSettings(root).project, legacy: join(kitMainRoot(), ".scratch/review-budget.json") });
+
+// Only the main review is required. The second look can fall back to another model.
+// Automatic reviewer selection only swaps between Claude models, neither of which uses a weekly count.
+export function checkMainReviewBudget(root, env) {
+  const model = env.ASE_REVIEW_MODEL || "";
+  checkReviewBudget(reviewLedger(root, env), { cli: env.ASE_AGENT_CLI || inferCli(model), model }, env);
 }
 
 // One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
@@ -131,7 +140,7 @@ async function reviewOnce(flags, look, io) {
     writeFileSync(briefPath, brief);
     say(`model: ${model}`);
     // One count for the computer; this project's old per-project count moves in on first use.
-    ledger = { path: join(kitStateDir(env), "review-budget.json"), project: kitSettings(root).project, legacy: join(kitMainRoot(), ".scratch/review-budget.json") };
+    ledger = reviewLedger(root, env);
     try { budget = reserveReviewBudget(ledger, { cli, model }, env); }
     catch (error) { unavailable = /^\S+ review (?:budget|share) used up: /.test(error.message); throw error; }
     if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week} (${budget.project} ${budget.mine} of its share of ${budget.share})`);
