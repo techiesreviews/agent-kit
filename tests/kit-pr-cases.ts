@@ -64,6 +64,11 @@ if (env.FAKE_FAIL === action) {
   if (tool === "fake-kit") console.log("RESULT: fail child failure");
   process.exit(1);
 }
+if (action === "specs" && env.FAKE_HOLD_PHASE === "specs") {
+  writeFileSync(env.FAKE_HOLD_READY, "ready");
+  const until = Date.now() + 15000;
+  while (!existsSync(env.FAKE_HOLD_RELEASE) && Date.now() < until) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+}
 // FAKE_SPECS plans kit specs: its files are the --affected selection; a file in "full" fails only in a run with other
 // files (as one does on a busy machine), one in "always" fails every time, one in "once" only the first time it runs.
 // With "crash" the run reports only its failed "full" files and says every file failed, as a run that broke part way;
@@ -184,14 +189,14 @@ const record = args => appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool: "fa
 const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n").map(line => JSON.parse(line))
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
 const git = (...argv) => execFileSync("git", argv, { encoding: "utf8" }).trim();
-// FAKE_COMMIT_BEFORE: that look ("review" or "second") reads a commit somebody made in the worktree after kit pr pushed.
+// FAKE_COMMIT_BEFORE: that look ("review" or "second") reads a commit somebody made in the worktree while kit pr ran.
 const lateCommit = look => {
   if (env.FAKE_COMMIT_BEFORE !== look) return;
   writeFileSync("feature.txt", "a late fix\\n");
   git("commit", "-qam", "A late fix");
 };
 const refs = () => git("rev-parse", "HEAD") + "\\n" + git("merge-base", "origin/" + (env.FAKE_BASE || "dev"), "HEAD") + "\\n";
-const reviewArgs = flags => ["review", "--base", flags.base, "--pr", flags.pr, ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : []), ...(flags.ghEnv?.GH_TOKEN ? ["--with-gh-token"] : [])];
+const reviewArgs = flags => ["review", "--base", flags.base, ...(flags.pr ? ["--pr", flags.pr] : []), ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(flags.secondLook ? ["--second-look"] : []), ...(flags.ghEnv?.GH_TOKEN ? ["--with-gh-token"] : [])];
 // FAKE_FAIL=review: the look fails with 35 lines on stderr (and FAKE_FAIL_TEXT last).
 const failed = io => {
   for (let i = 1; i <= 35; i++) io.err("failure line " + i + "\\n");
@@ -440,6 +445,8 @@ if (mine()) test("dry-run builds the body, shows next commands and neither pushe
   assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> dev/);
   for (const text of ["branch: feature/kit-pr", "base: dev", `HEAD: ${f.head}`, "title: Ticket title", "body:", "'push'", "'create'", "'review'", "gh pr merge"])
     assert.ok(result.stdout.includes(text), text);
+  assert.ok(result.stdout.indexOf("'review'") < result.stdout.indexOf("'push'"));
+  assert.equal(f.calls().some(claudeReview), false);
   assert.equal(f.gitAt(f.origin, "show-ref"), refs); assert.equal(f.calls().some(call => call.tool === "gh"), false);
   assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket: Ticket title \(ticket.md\)/);
 });
@@ -938,7 +945,7 @@ if (mine()) test("PR body includes ordered commits, checks, ticket and condition
     if (mode !== "none") assert.match(body.trimEnd(), /🤖 Generated with \[Claude Code\]\(https:\/\/claude.com\/claude-code\)$/);
     const create = f.ghCalls("create")[0]; assert.equal(create.args[create.args.indexOf("--title") + 1], "Ticket title");
     assert.equal(f.ghCalls("merge").length, 0);
-    assert.deepEqual(f.calls().filter(call => call.tool === "fake-kit").slice(-2).map(call => call.args), [["review", "--base", "origin/dev", "--pr", "73", "--ticket", "ticket.md"],
+    assert.deepEqual(f.calls().filter(call => call.tool === "fake-kit" && call.args[0] === "review").map(call => call.args), [["review", "--base", f.git("rev-parse", "origin/dev"), "--ticket", "ticket.md"],
       ["review", "--base", "origin/dev", "--pr", "73", "--ticket", "ticket.md", "--second-look"]]);
   }
 });
@@ -2785,7 +2792,7 @@ if (mine()) test("an incomplete or single-commit review for this HEAD is not reu
     writeFileSync(join(folder, "result.md"), kind === "incomplete" ? "REVIEW_STATUS: incomplete\n" : "REVIEW_STATUS: complete\n");
     const result = f.run(["--no-merge"]); assert.equal(result.status, 0, result.stderr);
     assert.ok(f.calls().some(claudeReview), kind);
-    assert.equal(f.ghCalls("comment").length, 0, kind);
+    assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview), kind);
   }
 });
 
@@ -2849,12 +2856,12 @@ if (mine()) test("a changed HEAD cannot reuse an incomplete, unreadable or findi
   }
 });
 
-if (mine()) test("a saved review for another HEAD triggers kit review --pr", t => {
+if (mine()) test("a saved review for another HEAD triggers a fresh local review", t => {
   const f = fixture(t), folder = join(f.main, ".scratch/reviews/ak-14/20261016T120000Z");
   mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "refs.txt"), "wrong\nbase\n"); writeFileSync(join(folder, "result.md"), "wrong report\n");
   const result = f.run(["--no-merge"]); assert.equal(result.status, 0, result.stderr);
-  assert.deepEqual(f.calls().find(claudeReview)?.args, ["review", "--base", "origin/dev", "--pr", "73"]);
-  assert.equal(f.ghCalls("comment").length, 0);
+  assert.deepEqual(f.calls().find(claudeReview)?.args, ["review", "--base", f.git("rev-parse", "origin/dev")]);
+  assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview));
 });
 
 if (mine()) test("saved and fresh reviews stop on findings before CI or merge, capped at 15 and 160 characters", t => {
@@ -2865,7 +2872,7 @@ if (mine()) test("saved and fresh reviews stop on findings before CI or merge, c
     const path = source === "saved" ? f.saveReview(report) : join(f.main, ".scratch/reviews/ak-14/fresh/result.md");
     const result = f.run([], { FAKE_REVIEW: report });
     assert.equal(result.status, 1, result.stderr);
-    assert.equal(result.stdout.trimEnd().split("\n").at(-1), `RESULT: fail pr #73 review has 16 open findings (${path})`);
+    assert.equal(result.stdout.trimEnd().split("\n").at(-1), `RESULT: fail pr review has 16 open findings (${path})`);
     assert.ok(result.stdout.includes(`Spec: ${long.slice(0, 160)}…\n`), result.stdout);
     assert.doesNotMatch(result.stdout, /A{154}/);
     for (let i = 2; i <= 15; i++) assert.ok(result.stdout.includes(`Spec: a.ts:${i} Defect ${i}.\n`));
@@ -2874,7 +2881,8 @@ if (mine()) test("saved and fresh reviews stop on findings before CI or merge, c
     assert.equal(f.ghCalls("merge").length, 0);
     assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
     assert.equal(f.calls().some(claudeReview), source === "fresh");
-    if (source === "saved") assert.ok(f.ghCalls("comment")[0].body?.includes(report));
+    assert.equal(specsCalls(f).length, 0, source);
+    assert.equal(f.ghCalls("create").length, 0, source);
   }
 });
 
@@ -2901,7 +2909,7 @@ if (mine()) test("a rerun after fixing findings in a new commit reviews the new 
   const path = f.saveReview("REVIEW_STATUS: complete\nDefects:\nSpec:\n- a.ts:1 Fix the defect.\nValidation gaps: none.\nOptional nits: none.\n");
   const stopped = f.run();
   assert.equal(stopped.status, 1, stopped.stderr);
-  assert.ok(stopped.stdout.includes(`RESULT: fail pr #73 review has 1 open findings (${path})`));
+  assert.ok(stopped.stdout.includes(`RESULT: fail pr review has 1 open findings (${path})`));
   const head = f.commit("Fix the defect");
   const result = f.run([], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stderr);
@@ -2919,7 +2927,7 @@ if (mine()) test("unreadable or missing review evidence stops with one finding",
     const result = f.run([], { FAKE_REVIEW: report, FAKE_REVIEW_MISSING: source === "missing" ? "1" : "" });
     assert.equal(result.status, 1, result.stderr);
     assert.match(result.stdout, /^Review: review format unreadable$/m);
-    assert.ok(result.stdout.includes(`RESULT: fail pr #73 review has 1 open findings (${path})`));
+    assert.ok(result.stdout.includes(`RESULT: fail pr review has 1 open findings (${path})`));
     assert.equal(f.ghCalls("merge").length, 0);
     assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
   }
@@ -2971,7 +2979,7 @@ if (mine()) test("waiver does not claim a merge for no-merge, an unmerged releas
     const args = ["--waive", "1 finding: Follow up later", ...(mode === "no-merge" ? ["--no-merge"] : mode === "release" ? ["--release", "--base", "main", "--no-merge"] : [])];
     const result = f.run(args, { ASE_OWNER: "ke-lead", FAKE_REVIEW: mode === "clean" ? cleanReview : "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n", FAKE_FAIL: mode === "ci-failure" ? "wait" : "" });
     assert.equal(result.status, mode === "ci-failure" ? 1 : 0, result.stderr);
-    assert.equal(f.ghCalls("comment").length, 0);
+    assert.equal(f.ghCalls("comment").some(call => call.body?.startsWith("Merged")), false);
     assert.equal(f.apiCalls().some(call => call.body?.includes("waived findings")), false);
   }
 });
@@ -3043,7 +3051,7 @@ if (mine()) test("behind retry reuses the same patch review before waiting again
   assert.deepEqual(actions.map(call => call.tool === "gh" ? "merge" : call.args.includes("--second-look") ? "second" : call.args[0]), ["review", "second", "wait", "merge", "wait", "merge"]);
   assert.match(result.stdout, /second look: reused \(same patch on new base\)/);
   assert.match(result.stdout, /review: reused \(same patch on new base\)/);
-  assert.ok(f.ghCalls("comment")[0].body?.includes(`HEAD: ${head}`));
+  assert.ok(f.ghCalls("comment").some(call => call.body?.includes(`HEAD: ${head}`)));
 });
 
 if (mine()) test("findings in the rebased HEAD review stop before another CI wait or merge", t => {
@@ -3979,7 +3987,7 @@ for (const pending of [false, true]) if (mine()) test(`a should (P2) still block
   f.saveReview(report);
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
   assert.equal(f.ghCalls("merge").length, 0);
   assert.equal(f.calls().some(call => call.args[0] === "wait"), false);
 });
@@ -4129,7 +4137,7 @@ for (const defect of ["P0: Broken build.", "P1: Serious defect.", "a.ts:1 No rea
   f.saveReview(report);
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
   assert.ok(result.stdout.indexOf(`Standards: ${defect}`) < result.stdout.indexOf("Spec: P2:"));
   assert.equal(f.ghCalls("merge").length, 0);
 });
@@ -4138,7 +4146,7 @@ if (mine()) test("three rounds still fail closed on unreadable review", t => {
   const f = fixture(t); f.rounds(3); f.saveReview("REVIEW_STATUS: complete\nNo structured review.");
   const result = f.run();
   assert.equal(result.status, 1);
-  assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
 });
 
 if (mine()) test("a follow-ups commit after the subjects commit names it and becomes this commit; a rerun adds nothing", t => {
@@ -4506,11 +4514,11 @@ if (mine()) test("a second-look P1 blocks the merge like Claude's, after Claude'
 });
 
 for (const [look, name] of [["review", "review"], ["second", "second look"]] as const)
-  if (mine()) test(`a clean ${name} of a commit made after the push never lands the pushed one`, t => {
+  if (mine()) test(`a clean ${name} of a later commit never lands the original one`, t => {
     const f = fixture(t), result = f.run([], { FAKE_COMMIT_BEFORE: look });
     const pushed = f.git("rev-parse", "HEAD~1").slice(0, 7), read = f.git("rev-parse", "HEAD").slice(0, 7);
     assert.equal(result.status, 1, result.stdout);
-    assert.match(result.stdout.trimEnd().split("\n").at(-1)!, new RegExp(`^RESULT: fail .*the ${name} read ${read}, not the pushed ${pushed}`));
+    assert.match(result.stdout.trimEnd().split("\n").at(-1)!, new RegExp(`^RESULT: fail .*the ${name} read ${read}, not the ${look === "review" ? "expected" : "pushed"} ${pushed}`));
     assert.equal(f.ghCalls("merge").length, 0);
     assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false, "CI is never waited for");
     // The next run pushes the new commit, and reviews again only what has not read it.
@@ -4834,7 +4842,7 @@ if (mine()) test("a risky change (a path named auth) gets 5 fix rounds: a should
   const blocked = three.run();
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
   assert.match(blocked.stdout, /^review loop: risky change \(path src\/auth\/login\.ts\): up to 5 fix rounds$/m);
-  assert.match(blocked.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(blocked.stdout, /RESULT: fail pr review has 1 open findings/);
   const five = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   five.rounds(5); five.saveReview(should);
   const landed = five.run();
@@ -4901,7 +4909,7 @@ if (mine()) test("a later review that marks an earlier id \"still open\" and fin
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /Previous findings: R1-1 still open: the save still drops the second write/);
-  assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
   assert.equal(f.ghCalls("merge").length, 0);
   assert.doesNotMatch(result.stdout, /Verdict: approved/);
 });
@@ -4951,7 +4959,7 @@ if (mine()) test("3 fix rounds recorded by the reviews (review round 4): an open
   reviewAtRound(early, 3, "P2");
   const blocked = early.run();
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
-  assert.match(blocked.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(blocked.stdout, /RESULT: fail pr review has 1 open findings/);
   assert.doesNotMatch(blocked.stdout, /Review budget used/);
 });
 
@@ -4961,7 +4969,7 @@ if (mine()) test("a clean or nits-only earlier review called for no fix: review 
     reviewAtRound(f, 4, "P2", undefined, earlier);
     const result = f.run();
     assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+    assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
     assert.doesNotMatch(result.stdout, /Review budget used/);
   }
 });
@@ -5023,7 +5031,7 @@ if (mine()) test("Claude's rounds of an earlier branch of the same name, already
   });
   const held = f.run();
   assert.equal(held.status, 1, held.stdout + held.stderr);
-  assert.match(held.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(held.stdout, /RESULT: fail pr review has 1 open findings/);
   assert.doesNotMatch(held.stdout, /Review budget used/);
 });
 
@@ -5060,7 +5068,7 @@ if (mine()) test("after the 3 fix rounds the reviews recorded, a P0 or P1 still 
     const result = f.run();
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\./m);
-    assert.match(result.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+    assert.match(result.stdout, /RESULT: fail pr review has 1 open findings/);
     assert.equal(f.ghCalls("merge").length, 0);
   }
 });
@@ -5071,7 +5079,7 @@ if (mine()) test("a risky change gets 5 fix rounds from the review records: a sh
   const blocked = four.run();
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
   assert.match(blocked.stdout, /^review loop: risky change \(path src\/auth\/login\.ts\): up to 5 fix rounds$/m);
-  assert.match(blocked.stdout, /RESULT: fail pr #73 review has 1 open findings/);
+  assert.match(blocked.stdout, /RESULT: fail pr review has 1 open findings/);
   const six = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   reviewAtRound(six, 6, "P2");
   const landed = six.run();
@@ -5551,7 +5559,7 @@ if (mine()) test("a bare waiver, or one that names only some ids, refuses and li
     assert.match(result.stdout, new RegExp(`^The --waive reason does not name ${left.length} open finding${left.length === 1 ? "" : "s"} above P3:$`, "m"));
     for (const id of left) assert.match(result.stdout, new RegExp(`^- ${id} \\(P[12]\\): `, "m"));
     assert.match(result.stdout, /Name each id in --waive, or start it with the number of findings/);
-    assert.match(result.stdout, new RegExp(`^RESULT: fail pr #73 review has ${left.length} open finding${left.length === 1 ? "" : "s"} the waiver does not name`, "m"));
+    assert.match(result.stdout, new RegExp(`^RESULT: fail pr review has ${left.length} open finding${left.length === 1 ? "" : "s"} the waiver does not name`, "m"));
     assert.equal(f.ghCalls("merge").length, 0);
     assert.equal(f.ghCalls("comment").length, 0);
   }
@@ -5622,7 +5630,7 @@ if (mine()) test("a count waiver that is already too small stops before the seco
   const f = fixture(t), result = f.run(["--waive", "1 finding: Lex accepted it."], { ...lead, FAKE_REVIEW: twoFindings });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /^The --waive reason says 1 finding, but 2 open findings above P3 would be waived:$/m);
-  assert.match(result.stdout, /^RESULT: fail pr #73 review has more open findings than the waiver counts/m);
+  assert.match(result.stdout, /^RESULT: fail pr review has more open findings than the waiver counts/m);
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args.includes("--second-look")), false);
 });
 
@@ -5750,7 +5758,7 @@ if (mine()) test("a release re-cut from an unchanged dev is the same cut: its sa
   // The first cut: the review finds a blocker, so the release stops for the lead.
   const first = f.run(["--base", "main", "--release"], { ...owner, FAKE_REVIEW: review, GIT_AUTHOR_DATE: "2026-11-16T10:00:00Z", GIT_COMMITTER_DATE: "2026-11-16T10:00:00Z" });
   assert.equal(first.status, 1, first.stdout + first.stderr);
-  assert.match(first.stdout, /^RESULT: fail pr #73 review has 1 open findings/m);
+  assert.match(first.stdout, /^RESULT: fail pr review has 1 open findings/m);
   const cut = f.git("rev-parse", "HEAD");
   // The cut is dated by its newer parent, never by the clock of the run.
   assert.equal(f.git("show", "-s", "--format=%ct", cut), f.git("show", "-s", "--format=%ct", "origin/main"));
@@ -6291,8 +6299,9 @@ if (mine()) test("without gh, kit pr opens, reviews and lands the PR through Git
   assert.match(create?.body.body, /## Summary\n\n- First change\n- Second change/);
   assert.equal(asked.find(request => request.method === "PUT")?.body.sha, f.head);
   assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
-  // The review, which kit pr runs in its own process, saw the PR it opened and has the token to comment on it.
-  assert.ok(f.calls().some(call => claudeReview(call) && call.args.includes("73") && call.args.includes("--with-gh-token")));
+  // The local review needs no token. Its report goes to the PR after checks, then the second look gets the token.
+  assert.ok(asked.some(request => request.method === "POST" && request.body.body?.includes(cleanReview)));
+  assert.ok(f.calls().some(call => call.args.includes("--second-look") && call.args.includes("73") && call.args.includes("--with-gh-token")));
   // The CI wait (this repo's workflow runs on pull requests) gets it too: its own git hides the credential helper. No
   // other program kit pr starts does.
   const given = f.calls().filter(call => call.token).map(call => `${call.tool} ${call.args.join(" ")}`);
@@ -6348,4 +6357,39 @@ if (mine()) test("review allowance stops a fresh review before checks but permit
   assert.equal(saved.status, 0, saved.stdout + saved.stderr);
   assert.equal(f.calls().some(claudeReview), false);
   assert.ok(f.calls().some(call => call.tool === "npm" && call.args[0] === "test"));
+});
+
+if (mine()) test("before browser tests a blocking review stops locally and a clean one runs once", t => {
+  const blocked = fixture(t), stopped = blocked.run([], { FAKE_REVIEW: minorReview });
+  assert.equal(stopped.status, 1, stopped.stdout);
+  assert.equal(specsCalls(blocked).length, 0);
+  assert.equal(blocked.ghCalls("create").length, 0);
+  const f = fixture(t), result = f.run();
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const calls = f.calls().filter(call => call.tool === "fake-kit" || call.tool === "gh" && call.args[0] === "pr");
+  assert.deepEqual(calls.map(call => call.tool === "gh" ? call.args[1] : call.args.includes("--second-look") ? "second" : call.args[0]),
+    ["deps", "review", "specs", "list", "create", "comment", "second", "wait", "merge", "view"]);
+  assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview));
+});
+
+if (mine()) test("a change to spaces inside a string cannot reuse a review before browser tests", t => {
+  const f = fixture(t, { "feature.txt": 'const text = "two words";\n' });
+  f.saveReview(cleanReview);
+  f.commit("Remove space", "feature.txt", 'const text = "twowords";\n');
+  const result = f.run([], { FAKE_REVIEW: minorReview });
+  assert.equal(result.status, 1, result.stdout);
+  assert.equal(f.calls().filter(claudeReview).length, 1);
+  assert.equal(specsCalls(f).length, 0);
+});
+
+if (mine()) test("a commit during browser tests stops the push until the new head is tested and reviewed", async t => {
+  const f = fixture(t), ready = join(f.root, ".scratch/ready"), release = join(f.root, ".scratch/release");
+  const run = f.start({ FAKE_HOLD_PHASE: "specs", FAKE_HOLD_READY: ready, FAKE_HOLD_RELEASE: release });
+  await waitForFile(ready, run);
+  f.commit("Another change");
+  writeFileSync(release, "go");
+  const result = await run;
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /HEAD changed/);
+  assert.equal(f.ghCalls("create").length, 0);
 });

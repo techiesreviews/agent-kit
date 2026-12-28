@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // kit: open a PR into the land branch, attach the review, merge when checks pass
+import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -530,10 +531,12 @@ async function main(args) {
     const git = (name, argv) => run(name, "git", argv);
     const gh = (name, argv) => run(name, "gh", argv);
     async function patchId(base, head) {
-      const diff = await execute("review", "git", ["diff", "--no-ext-diff", "--no-textconv", "--binary", base, head, "--"]);
-      if (diff.status !== 0) return ""; // Pruned or invalid reviewed refs require a fresh review.
-      const id = await execute("review", "git", ["patch-id", "--stable"], diff.text);
-      return id.status === 0 ? id.text.trim().split(/\s+/)[0] : "";
+      // Stable patch IDs ignore spaces, even inside strings. Compare paths, modes and full before/after
+      // blob IDs instead, so unrelated upstream files can change but every reviewed byte stays the same.
+      const diff = await execute("review", "git", ["diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "--no-textconv",
+        "--ignore-submodules=none", "-z", base, head, "--"], undefined, undefined, true);
+      if (diff.status !== 0 || !diff.bytes.length) return "";
+      return createHash("sha256").update(diff.bytes).digest("hex");
     }
     const branchResult = await execute("guards", "git", ["symbolic-ref", "--short", "HEAD"]);
     if (branchResult.status !== 0) throw new Error("detached HEAD");
@@ -1108,6 +1111,7 @@ async function main(args) {
     await rebase();
     const startRebased = (await git("rebase", ["rev-parse", "HEAD"])) !== startHead;
     nameCommits();
+    let head = await git("rebase", ["rev-parse", "HEAD"]);
     // Paid skills never go in a repo (Lex, 2026-10-29): no tracked SKILL.md or skills/ path and, on a machine with
     // local skill folders, no changed line from a skill's text (skill-guard.mjs; it never prints that text).
     const skillsChecked = await run("skills", "node", [resolve(import.meta.dirname, "../skill-guard.mjs"), "--base", `origin/${flags.base}`]);
@@ -1242,18 +1246,34 @@ async function main(args) {
       console.log(line); tests.push(`- ${line}`);
     }
     // A saved review costs nothing. Only search the records here when the allowance would stop us.
-    let head;
-    if (review && !flags.dryRun && changes.length) {
+    let number, early;
+    const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
+    if (needsReview && changes.length) {
       try { checkMainReviewBudget(root, env); }
       catch (error) {
-        head = await git("review", ["rev-parse", "HEAD"]);
         const base = await git("review", ["merge-base", `origin/${flags.base}`, head]);
         if (!await savedReview(base, false)) throw error;
       }
     }
+    // The docs tier has no model review; CI still gates the merge.
+    // The gate weighs both looks' findings and the waiver (review-gate.mjs); the looks and the GitHub side stay here.
+    const gate = !flags.dryRun && reviewGate({ waives: flags.waives, waive: flags.waive, risky: loopRisk.risky,
+      seen: findingsSeenAt(reviewsFolder(kitMainRoot()), kitOwner(), startHead), reviewedHeads: startRebased ? 1 : 0 });
+    const range = `origin/${flags.base}..HEAD`;
+    // A release's own merge of origin/<release> into the cut is no change worth a title or a summary line.
+    const joined = `Merge origin/${flags.base} into the release cut`;
+    const subjects = (await git("body", ["log", "--reverse", "--format=%s", range])).split(/\r?\n/).filter(subject => subject && !(flags.release && subject === joined));
+    const title = flags.ticket ? ticketTitle(resolve(root, flags.ticket)) : "";
+    const prTitle = flags.title || title || subjects.at(-1);
+    if (!prTitle) throw new Error("no title or commits ahead of base");
+    // The scoreboard files this landing and its reviews under the card the title, or else the commits, name.
+    // A release or a sync carries many pieces, so the last commit's card says nothing about it: only its branch may name one.
+    flags.card = ticket.cardKey;
+    flags.about = flags.release || flags.syncMain ? [] : [prTitle, subjects.join("\n")];
     const hasUnitTests = Boolean(settings.paths?.unitTests?.length);
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
+    const beforeSpecs = review && hasSpecs && settings.specs?.browser !== false;
     for (const id of steps) {
       if (id === "specs" && !hasSpecs) {
         const line = `specs: skipped (no specs command in ${settings.commands || "the project's commands folder"})`;
@@ -1261,6 +1281,12 @@ async function main(args) {
         continue;
       }
       if (id === "specs") {
+        // Run the first look locally. Only publish its report and follow-ups once every check passes.
+        if (beforeSpecs && needsReview) {
+          early = { head, base: await git("review", ["merge-base", `origin/${flags.base}`, head]) };
+          gate.newHead();
+          if (!await lookAt(early.base, false)) return 1;
+        }
         tests.push(...await browserSpecs(changes, settings));
         ok("specs");
         continue;
@@ -1286,18 +1312,7 @@ async function main(args) {
     if (skipped.length) tests.push(`- skipped for the ${plan.tier} tier (${backstop}): ${skipped.join(", ")}`);
 
     step = "body";
-    head = await git("body", ["rev-parse", "HEAD"]);
-    const range = `origin/${flags.base}..HEAD`;
-    // A release's own merge of origin/<release> into the cut is no change worth a title or a summary line.
-    const joined = `Merge origin/${flags.base} into the release cut`;
-    const subjects = (await git("body", ["log", "--reverse", "--format=%s", range])).split(/\r?\n/).filter(subject => subject && !(flags.release && subject === joined));
-    const title = flags.ticket ? ticketTitle(resolve(root, flags.ticket)) : "";
-    const prTitle = flags.title || title || subjects.at(-1);
-    if (!prTitle) throw new Error("no title or commits ahead of base");
-    // The scoreboard files this landing and its reviews under the card the title, or else the commits, name.
-    // A release or a sync carries many pieces, so the last commit's card says nothing about it: only its branch may name one.
-    flags.card = ticket.cardKey;
-    flags.about = flags.release || flags.syncMain ? [] : [prTitle, subjects.join("\n")];
+    if (head !== await git("body", ["rev-parse", "HEAD"])) throw new Error("HEAD changed during checks. Run kit pr again.");
     // A sync joins old work and is no new work: its Summary says so, with the count of what it joins and never their subjects (TOOLS-380).
     const syncSummary = async () => {
       // The count and the files come from the merge on the branch, which a hand-made merge may have made on an older origin/<release>.
@@ -1323,9 +1338,8 @@ async function main(args) {
     };
     writeFileSync(body, await fitted(`${flags.ticket ? `Ticket: ${title || prTitle} (${flags.ticket})\n\n` : ""}## Summary\n\n${summary}\n\n## Tests\n\n${tests.join("\n")}\n${claude ? "\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n" : ""}`));
     ok("body");
-    const pushArgs = () => ["push", `--force-with-lease=refs/heads/${branch}:${pushed}`, "origin", `HEAD:refs/heads/${branch}`];
+    const pushArgs = () => ["push", `--force-with-lease=refs/heads/${branch}:${pushed}`, "origin", `${head}:refs/heads/${branch}`];
     const createArgs = ["pr", "create", "--base", flags.base, "--head", branch, "--title", prTitle, "--body-file", body];
-    const reviewArgs = ["review", "--base", `origin/${flags.base}`, "--pr"];
     if (flags.dryRun) {
       const look = secondLookPick(changes, settings, { ticket: flags.ticket && relative(root, resolve(root, flags.ticket)) });
       console.log(`branch: ${branch}\nbase: ${flags.base}\nHEAD: ${head}\ntitle: ${prTitle}\nbody: ${body}`);
@@ -1333,12 +1347,16 @@ async function main(args) {
       // worked out as kit review does.
       const order = docsOnly(changes, settings) ? look.order.filter(model => lookFamily(model) !== "gpt") : look.order;
       console.log(`second look: ${look.kind} (${look.path}) ${order.length ? order.join(", else ") : "no model (GPT never looks at a docs-only change)"}`);
-      const reviewCommand = extra => [kit, ...reviewArgs, "N", ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...extra];
+      const reviewCommand = (second = false) => [kit, "review", "--base", `origin/${flags.base}`, ...(second || !beforeSpecs ? ["--pr", "N"] : []),
+        ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(second ? ["--second-look"] : [])];
       // The plan names the repo gh is told, so a command copied from it never lands in another remote's repo.
       const named = ghEnv.GH_REPO ? ["--repo", ghEnv.GH_REPO] : [];
       if (!named.length) console.log("note: origin is not a GitHub repo and GH_REPO is unset, so a real run stops before opening a PR");
       if (ghProgram.rest) console.log(`gh: not on this machine; kit pr talks to GitHub's API itself, with the token git keeps for ${ghHost}`);
-      for (const command of [["git", ...pushArgs()], ["gh", ...createArgs, ...named], ...(review ? [reviewCommand([])] : []), reviewCommand(["--second-look"])])
+      const open = [["git", ...pushArgs()], ["gh", ...createArgs, ...named]];
+      if (beforeSpecs) open.unshift(reviewCommand());
+      else if (review) open.push(reviewCommand());
+      for (const command of [...open, reviewCommand(true)])
         console.log(command.map(quote).join(" "));
       if (!flags.noMerge && !joins)
         console.log(`gh pr merge N --rebase --delete-branch --repo ${ghEnv.GH_REPO || "<owner/name>"} (or --auto --rebase with a merge queue)`);
@@ -1374,7 +1392,7 @@ async function main(args) {
     }
     await push();
     const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number"]));
-    let number = existing[0]?.number;
+    number = existing[0]?.number;
     // `gh pr edit` fails on this repo: it queries the retired Projects (classic) field
     // (repository.pullRequest.projectCards). The REST endpoint updates only the body.
     if (number) await patchBody("open", number);
@@ -1387,11 +1405,7 @@ async function main(args) {
     ok("open");
     land({ pr: Number(number), tier: plan.tier });
     step = "review";
-    console.log(`PR #${number}; ${review ? "review running" : `review: skipped (${plan.tier} tier)`}`);
-    // The docs tier has no model review; CI still gates the merge.
-    // The gate weighs both looks' findings and the waiver (review-gate.mjs); the looks and the GitHub side stay here.
-    const gate = reviewGate({ waives: flags.waives, waive: flags.waive, risky: loopRisk.risky,
-      seen: findingsSeenAt(reviewsFolder(kitMainRoot()), kitOwner(), startHead), reviewedHeads: startRebased ? 1 : 0 });
+    console.log(`PR #${number}; ${early ? "posting review" : review ? "review running" : `review: skipped (${plan.tier} tier)`}`);
     // `name` is "review" (Claude's) or "second look", whose lines and summary say so.
     async function recordFollowups(findings, name = "review", budgetUsed = true, nitsOnly = true) {
       if (!findings.length) return;
@@ -1439,15 +1453,19 @@ async function main(args) {
     }
     // Claude's review (none in the docs tier), then the second look on every change; both weigh findings the same way.
     async function reviewHead() {
-      gate.newHead();
-      const base = await git("review", ["merge-base", `origin/${flags.base}`, "HEAD"]);
+      if (!early) gate.newHead();
+      const base = await git("review", ["merge-base", `origin/${flags.base}`, head]);
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
       // The head can move while the looks run (kit pr's own follow-ups commit), so the block names the head as it is then.
       const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`); };
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
-        if (review && !await lookAt(base, false)) { await stopped("open findings", "see the review comments"); return false; }
+        if (early) {
+          if (early.head !== head || early.base !== base) throw new Error("The reviewed change moved during checks. Run kit pr again.");
+          await early.publish?.();
+          early = undefined;
+        } else if (review && !await lookAt(base, false)) { await stopped("open findings", "see the review comments"); return false; }
         if (!await lookAt(base, true)) { await stopped("open findings", "see the review comments"); return false; }
         // Once both looks have run, the waiver is checked against every finding it lets through.
         const mismatch = gate.finalWaiver();
@@ -1519,6 +1537,11 @@ async function main(args) {
     async function lookAt(base, second) {
       const name = second ? "second look" : "review";
       const saved = await savedReview(base, second);
+      const post = async (source, report) => {
+        const comment = join(directory, second ? "second-look.md" : "review.md");
+        writeFileSync(comment, `${source}\nHEAD: ${head}\n\n${report}`);
+        await gh("review", ["pr", "comment", number, "--body-file", comment]);
+      };
       let folder, resultPath;
       if (saved) {
         if (saved.samePatch) console.log(`${name}: reused (same patch on new base)`);
@@ -1526,13 +1549,11 @@ async function main(args) {
         else if (second) console.log(`second look: reused (${saved.folder})`);
         folder = saved.folder;
         resultPath = reviewReportPath(folder);
-        const comment = join(directory, second ? "second-look.md" : "review.md");
-        writeFileSync(comment, `Reused ${name}: ${saved.folder}\nHEAD: ${head}\n\n${readReviewReport(folder)}`);
-        await gh("review", ["pr", "comment", number, "--body-file", comment]);
+        if (!early) await post(`Reused ${name}: ${folder}`, readReviewReport(folder));
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
-          ...(ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
+        const look = { base: early ? base : `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+          ...(number && ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);
           io.out(`${resultLine(outcome)}\n`);
@@ -1561,7 +1582,7 @@ async function main(args) {
         // merge takes the pushed head: that head would land without its own review (TOOLS-662).
         const read = reviewedCommit(folder);
         if (!reviewCoversHead(read, head, flags.ticket, root)) throw new Error(
-          `the ${name} read ${read.slice(0, 7) || "an unnamed commit"}, not the pushed ${head.slice(0, 7)} (a commit made while kit pr ran?); run kit pr again to push and review the new commit`);
+          `the ${name} read ${read.slice(0, 7) || "an unnamed commit"}, not the ${early ? "expected" : "pushed"} ${head.slice(0, 7)} (a commit made while kit pr ran?); run kit pr again to push and review the new commit`);
       }
       // The model a second look's own mark names (fresh or reused).
       if (second) gate.secondLookModel(secondLookMark(folder)?.model);
@@ -1586,10 +1607,14 @@ async function main(args) {
       const { lines, refusal, rest, relaxed } = gate.weigh({ second, findings, chain, rounds, saved: Boolean(saved) });
       for (const line of lines) console.log(line);
       if (refusal) {
-        kitResult("fail", `pr #${number} ${name} ${refusal.why} (${resultPath})`);
+        kitResult("fail", `pr${number ? ` #${number}` : ""} ${name} ${refusal.why} (${resultPath})`);
         return false;
       }
-      if (rest.length) await recordFollowups(rest, name, relaxed, rest.every(isNit));
+      const followups = () => recordFollowups(rest, name, relaxed, rest.every(isNit));
+      if (early) {
+        const source = saved ? `Reused review: ${folder}` : `Model: ${chain.at(-1)?.model ?? "unknown"}\nBase: ${base}`;
+        early.publish = async () => { await post(source, resultMd); await followups(); };
+      } else await followups();
       ok(name);
       return true;
     }
