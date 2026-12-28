@@ -783,9 +783,9 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
   own `scripts/agents/kit pr`; it opens the PR into `dev`, waits for CI (up to 60 minutes; this repo's CI takes
   about 30) and merges. `main` only takes `dev`, through `scripts/agents/kit pr --release --base main` from a
   branch cut at `origin/dev` (`kit pr` refuses to run on `dev` itself); machines keep following `main`.
-- CI runs the kit's tests and lint, then the Native Site Editor's `npm test` and `npm run lint` from its `dev`
-  branch against the changed kit. A kit change lands only when both pass, because every project runs the kit
-  once it is released to `main`.
+- CI runs three jobs in parallel. One tests and lints the kit. Another checks that tests leave no trace.
+  The third runs `npm test` and `npm run lint` on the Native Site Editor's `dev` branch with the changed kit.
+  The `kit` check requires all three jobs to pass before a merge.
 - After a release to `main`, `kit update` brings it to every project on the machine. `kit update --install-timer`
   (once per machine, and again after a change to `systemd/`, `KIT_REPO`, `XDG_DATA_HOME` or the folder of the Node
   24 it found, which the timer keeps) runs it every 15 minutes through a `systemd --user` timer; `kit update --remove-timer` takes it out.
