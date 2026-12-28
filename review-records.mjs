@@ -99,7 +99,7 @@ export function reviewedCommit(folder) {
  * The review in `owner`'s records that covers `head` on `base`, newest first, or undefined: a complete review (Claude's,
  * or with `second` a second look that came back; a second look never stands for Claude's review) of this head and base,
  * never an incomplete round. A clean whole-PR review, or one with nothing but nits, also survives a rebase that keeps
- * the stable patch ID, of HEAD or of `reviewable` (HEAD without kit's own ticket-only commits): then samePatch is true.
+ * the same changed paths, modes and file contents, of HEAD or of `reviewable` (HEAD without kit's own ticket-only commits): then samePatch is true.
  * `patchId(base, head)` returns a patch ID; `ticket` and `root` go to reviewCoversHead.
  */
 export async function coveringReview(reviews, owner, { head, base, patchId, ticket, root, second = false, reviewable = head }) {
