@@ -63,7 +63,7 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
           const report = [...blocking, ...open.filter(item => !blocking.includes(item))].map(item => ({ ...item, id: ids.get(item) }));
           lines.push(budgetReport({ rounds, limit, open: report, declined: [...declined, ...chain.flatMap(record => record.declined)] }));
         }
-        if (blocking.length && !waive) return refuse(null, `has ${blocking.length} open findings`);
+        if (blocking.length && !waive) return refuse(null, `has ${findingsWord(blocking.length)}`);
         // A waiver lets through only the findings it names (or counts), as the lead saw them: a rebase (at the start or later) brings a
         // new head and a fresh review, and a waiver given for the old findings never covers a finding that is new there, by id or by
         // count. A review reused from before the run is what the lead saw.

@@ -36,7 +36,7 @@ test("a blocker with no waiver stops the landing; nits alone go to follow-ups", 
   const findings = [nit("tidy the name"), blocker("drops the lock")];
   const weighed = g.weigh({ second: false, findings, chain: [record(1, findings)], rounds: () => 1 });
   assert.deepEqual(weighed.lines, ["Correctness: drops the lock", "Style: tidy the name"]);
-  assert.deepEqual(weighed.refusal, { why: "has 1 open findings" });
+  assert.deepEqual(weighed.refusal, { why: "has 1 open finding" });
   const nits = gate().weigh({ second: false, findings: [nit("a")], chain: [record(1, [nit("a")])], rounds: () => 1 });
   assert.equal(nits.refusal, null);
   assert.deepEqual(nits.rest, [nit("a")]);

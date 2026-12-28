@@ -1247,11 +1247,12 @@ async function main(args) {
     }
     // A saved review costs nothing. Only search the records here when the allowance would stop us.
     let number, early;
+    const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
     const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
     if (needsReview && changes.length) {
       try { checkMainReviewBudget(root, env); }
       catch (error) {
-        const base = await git("review", ["merge-base", `origin/${flags.base}`, head]);
+        const base = await reviewBase();
         if (!await savedReview(base, false)) throw error;
       }
     }
@@ -1283,7 +1284,7 @@ async function main(args) {
       if (id === "specs") {
         // Run the first look locally. Only publish its report and follow-ups once every check passes.
         if (beforeSpecs && needsReview) {
-          early = { head, base: await git("review", ["merge-base", `origin/${flags.base}`, head]) };
+          early = { head, base: await reviewBase() };
           gate.newHead();
           if (!await lookAt(early.base, false)) return 1;
         }
@@ -1347,7 +1348,8 @@ async function main(args) {
       // worked out as kit review does.
       const order = docsOnly(changes, settings) ? look.order.filter(model => lookFamily(model) !== "gpt") : look.order;
       console.log(`second look: ${look.kind} (${look.path}) ${order.length ? order.join(", else ") : "no model (GPT never looks at a docs-only change)"}`);
-      const reviewCommand = (second = false) => [kit, "review", "--base", `origin/${flags.base}`, ...(second || !beforeSpecs ? ["--pr", "N"] : []),
+      const firstBase = beforeSpecs ? await reviewBase() : `origin/${flags.base}`;
+      const reviewCommand = (second = false) => [kit, "review", "--base", second ? `origin/${flags.base}` : firstBase, ...(second || !beforeSpecs ? ["--pr", "N"] : []),
         ...(flags.ticket ? ["--ticket", flags.ticket] : []), ...(second ? ["--second-look"] : [])];
       // The plan names the repo gh is told, so a command copied from it never lands in another remote's repo.
       const named = ghEnv.GH_REPO ? ["--repo", ghEnv.GH_REPO] : [];
@@ -1454,16 +1456,20 @@ async function main(args) {
     // Claude's review (none in the docs tier), then the second look on every change; both weigh findings the same way.
     async function reviewHead() {
       if (!early) gate.newHead();
-      const base = await git("review", ["merge-base", `origin/${flags.base}`, head]);
+      const base = await reviewBase();
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
       // The head can move while the looks run (kit pr's own follow-ups commit), so the block names the head as it is then.
       const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`); };
+      let publishing = false;
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
         if (early) {
+          // Recheck both ends of the diff just before posting, even after the pre-push HEAD check.
           if (early.head !== head || early.base !== base) throw new Error("The reviewed change moved during checks. Run kit pr again.");
+          publishing = true;
           await early.publish?.();
+          publishing = false;
           early = undefined;
         } else if (review && !await lookAt(base, false)) { await stopped("open findings", "see the review comments"); return false; }
         if (!await lookAt(base, true)) { await stopped("open findings", "see the review comments"); return false; }
@@ -1477,7 +1483,10 @@ async function main(args) {
         }
       } catch (error) {
         // A look that failed to run or to save leaves no "pending" behind either; the run still ends with the failure.
-        await stopped("the review did not finish", "see the kit pr run for the error").catch(() => {});
+        const why = !publishing ? "the review did not finish"
+          : step === "review" ? "the review report could not be posted" : "the review follow-ups could not be saved";
+        await stopped(why, "see the kit pr run for the error").catch(() => {}); // A failed verdict update must leave the original failure visible.
+        if (publishing && step === "review") throw new Error(`${why}: ${error.message}`, { cause: error });
         throw error;
       }
       await recordReviewLoop();
@@ -1607,7 +1616,7 @@ async function main(args) {
       const { lines, refusal, rest, relaxed } = gate.weigh({ second, findings, chain, rounds, saved: Boolean(saved) });
       for (const line of lines) console.log(line);
       if (refusal) {
-        kitResult("fail", `pr${number ? ` #${number}` : ""} ${name} ${refusal.why} (${resultPath})`);
+        kitResult("fail", `${number ? `pr #${number} ` : ""}${name} ${refusal.why} (${resultPath})`);
         return false;
       }
       const followups = () => recordFollowups(rest, name, relaxed, rest.every(isNit));
