@@ -15,7 +15,7 @@ import { agentInvocation, buildContract, buildContractWithStyle, claudeResult, c
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { inferCli, reviewFamily } from "../model-names.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
-import { isoWeek, releaseReviewBudget, reserveReviewBudget } from "../review-budget.mjs";
+import { checkReviewBudget, isoWeek, releaseReviewBudget, reserveReviewBudget } from "../review-budget.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
 import { durationMilliseconds, killGroup } from "../sol-run.mjs";
 // @ts-expect-error The agent helper is plain JavaScript without declarations.
@@ -528,6 +528,23 @@ test("OpenCode results take the last message's text and accept only the requeste
   assert.equal(opencodeErrorProblem(`${limit}\n${bad}`), "problem: OpenCode reported an error: Bad gateway");
   assert.throws(() => opencodeResult(`${stdout}\n${limit}\n${bad}`, model, unreachable), /OpenCode reported an error: Bad gateway/);
   assert.equal(opencodeErrorProblem(event("error")), "problem: OpenCode reported an error: unknown error");
+});
+
+test("review allowance reads both ledgers without spending or moving counts and checks again on reservation", t => {
+  const dir = mkdtempSync(join(tmpdir(), "ase-review-allowance-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "machine.json"), legacy = join(dir, "old.json"), ledger = { path, project: "a", legacy };
+  const date = new Date("2026-10-19T08:00:00Z"), run = { cli: "grok" }, env = { ASE_REVIEW_BUDGET_GROK: "4" };
+  const old = JSON.stringify({ "2026-W43": { grok: 1 } });
+  writeFileSync(legacy, old);
+  assert.throws(() => checkReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "1" }, date), /budget used up: 1\/1/);
+  checkReviewBudget(ledger, run, env, date);
+  assert.ok(!existsSync(path));
+  assert.equal(readFileSync(legacy, "utf8"), old);
+  // A second landing uses the project's last review while this one runs its tests.
+  assert.equal(reserveReviewBudget(ledger, run, env, date).mine, 2);
+  assert.throws(() => reserveReviewBudget(ledger, run, env, date), /review share used up/);
+  assert.throws(() => checkReviewBudget(ledger, run, env, date), /review share used up/);
 });
 
 test("review budgets count outside families per ISO week, refuse at the limit and never count Claude", (t) => {
