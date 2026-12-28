@@ -17,19 +17,20 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  kit:
-    name: kit
+  tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
+      - &kit-node
+        uses: actions/setup-node@v7
         with:
           node-version: 24
           cache: npm
       - run: npm ci
       # The key lock (key-guard.mjs) runs agents inside bubblewrap; Ubuntu's AppArmor rule against unprivileged user
       # namespaces would stop it on the runner, so it is lifted there (an ephemeral machine).
-      - name: Bubblewrap for the key lock
+      - &bubblewrap
+        name: Bubblewrap for the key lock
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap
@@ -39,13 +40,20 @@ jobs:
       - name: Skill guard
         run: node skill-guard.mjs --paths-only
       - run: npm test
+      - run: npm run lint
+
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - *kit-node
+      - run: npm ci
+      - *bubblewrap
       - name: Kit tests leave no trace
         run: npm run test:kit-clean
-      - run: npm run lint
 
   editor:
     name: editor
-    needs: kit
     runs-on: ubuntu-latest
     # KIT_HOME reaches what a person's choice reaches; tests that drop it (a fixture must not run a person's kit)
     # find the same checkout as the machine copy, so every editor test runs the changed kit, never main's.
@@ -68,12 +76,7 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: editor/package-lock.json
-      - name: Bubblewrap for the key lock
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -y -q bubblewrap
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
-          bwrap --dev-bind / / -- true
+      - *bubblewrap
       - run: npm ci
         working-directory: editor
       # One editor unit test (owner setup) drives a headless browser.
@@ -83,3 +86,15 @@ jobs:
         working-directory: editor
       - run: npm run lint
         working-directory: editor
+
+  # Keep the existing required check. A skipped or cancelled job must also block a merge.
+  kit:
+    needs: [tests, cleanup, editor]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require all three jobs to pass
+        run: |
+          test "${{ needs.tests.result }}" = success
+          test "${{ needs.cleanup.result }}" = success
+          test "${{ needs.editor.result }}" = success
