@@ -1435,6 +1435,7 @@ test("while kit pr runs spec files alone it holds the machine's quiet lock and n
   const directory = temp(t), state = join(directory, "state"), lock = join(state, "agent-kit/quiet.lock");
   command(directory, "job", "# kit: a job\necho 'RESULT: ok job ran'");
   command(directory, "wait", "# kit: a command that only waits\necho 'RESULT: ok wait read'");
+  command(directory, "bg", "# kit: inspect or stop the running job\necho 'RESULT: ok bg'");
   const env = { KIT_COMMANDS_DIR: directory, XDG_STATE_HOME: state };
   const quick = (args: string[], extra: NodeJS.ProcessEnv = {}) => {
     const result = run(args, { ...env, ...extra });
@@ -1455,7 +1456,8 @@ test("while kit pr runs spec files alone it holds the machine's quiet lock and n
   writeFileSync(lock, `${holder.pid} ke-60\n`);
   // A holder that ended is a zombie (Z) until this test reaps it.
   const state0 = () => readFileSync(`/proc/${holder.pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[0];
-  for (const [args, extra] of [[["job"], { KIT_QUIET_HOLDER: String(holder.pid) }], [["job", "--help"], {}], [["wait"], {}]] as const) {
+  for (const [args, extra] of [[["job"], { KIT_QUIET_HOLDER: String(holder.pid) }], [["job", "--help"], {}], [["wait"], {}],
+    [["bg", "--list"], {}], [["bg", "--stop", "probe"], {}]] as const) {
     quick([...args], extra);
     assert.notEqual(state0(), "Z", `${args.join(" ")} ran while the lone run was still going`);
   }

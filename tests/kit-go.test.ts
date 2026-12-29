@@ -83,7 +83,7 @@ test("go: a job with no RESULT line, --max, a missing job, bad usage and help", 
   const missing = f.run("nothing");
   assert.equal(missing.status, 1);
   assert.match(last(missing), /^RESULT: fail go nothing: no such job in .*\.scratch\/kit-jobs; start it with scripts\/agents\/kit go nothing -- <command>/);
-  for (const args of [[], ["Bad"], ["x", "--max", "soon", "--", "true"], ["x", "--"]]) {
+  for (const args of [[], ["Bad"], ["x", "--max", "soon", "--", "true"], ["x", "--"], ["x", "--browser"]]) {
     const output = f.run(...args);
     assert.equal(output.status, 1, `${args}: ${output.stdout}`);
     assert.match(last(output), /^RESULT: fail go /);
@@ -223,8 +223,45 @@ test("go: starts and ends a job under the file lock (Windows) without ever runni
   for (let i = 0; i < 20 && done.status === 75; i++) done = f.run("win-job");
   assert.equal(done.status, 3, done.stdout);
   assert.equal(last(done), "RESULT: fail job done");
+  let browser = f.run("unlocked", "--browser", "--", "true");
+  for (let i = 0; i < 20 && browser.status === 75; i++) browser = f.run("unlocked");
+  assert.equal(browser.status, 0, browser.stdout + browser.stderr);
+  assert.match(browser.stdout, /WARNING: no browser lock/);
   assert.equal(existsSync(join(f.root, "flock-used")), false, "the file lock must not run flock");
   assert.deepEqual(readdirSync(join(f.root, ".scratch/kit-jobs")).filter(name => name.endsWith(".lock")), []);
+});
+
+test("go --browser reserves an explicit npm suite and bg --list reports its live owner", t => {
+  const f = fixture(t, { ASE_OWNER: "photo-lead" });
+  const ready = join(f.root, "ready"), release = join(f.root, "release");
+  writeFileSync(join(f.root, ".bin/npm"), `#!/bin/bash
+set -eu
+[[ "$*" == "run test:e2e" ]]
+if flock -n -s "$XDG_STATE_HOME/agent-kit/browser-run.lock" true; then exit 1; fi
+touch "${ready}"
+while [[ ! -e "${release}" ]]; do sleep .05; done
+echo "RESULT: ok photos"
+`, { mode: 0o755 });
+  const list = () => spawnSync(kit, ["bg", "--list"], { env: f.env, cwd: f.root, encoding: "utf8" }).stdout;
+  try {
+    const job = f.run("photos", "--browser", "--", "npm", "run", "test:e2e");
+    assert.equal(job.status, 75, job.stdout + job.stderr);
+    for (let i = 0; i < 20 && !existsSync(ready); i++) assert.equal(f.run("photos").status, 75);
+    assert.ok(existsSync(ready));
+    assert.match(list(), /^browser: photo-lead since \d\d:\d\d/m);
+  } finally { writeFileSync(release, "done"); }
+  let done = f.run("photos");
+  for (let i = 0; i < 20 && done.status === 75; i++) done = f.run("photos");
+  assert.equal(done.status, 0, done.stdout + done.stderr);
+  assert.doesNotMatch(done.stdout, /no browser lock/);
+  writeFileSync(join(f.env.XDG_STATE_HOME!, "agent-kit/browser-run.lock"), "999999 photo-lead\n");
+  assert.doesNotMatch(list(), /^browser: photo-lead/m);
+  writeFileSync(join(f.root, ".bin/kit"), `#!/bin/bash
+if flock -n -s "$XDG_STATE_HOME/agent-kit/browser-run.lock" true; then exit 1; fi
+`, { mode: 0o755 });
+  let custom = f.run("custom", "--browser", "--", join(f.root, ".bin/kit"), "custom");
+  for (let i = 0; i < 20 && custom.status === 75; i++) custom = f.run("custom");
+  assert.equal(custom.status, 0, custom.stdout + custom.stderr);
 });
 
 test("only the project's browser steps take the lock, even in a wrapped kit job", t => {
@@ -317,7 +354,7 @@ echo "RESULT: ok specs"
     const log = join(second.root, ".scratch/kit-jobs/probe/log");
     for (let i = 0; i < 20 && !readFileSync(log, "utf8").includes("waiting for"); i++)
       assert.equal(second.run("probe").status, 75);
-    assert.match(readFileSync(log, "utf8"), /waiting for busy-lead's full browser run since \d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z/);
+    assert.match(readFileSync(log, "utf8"), /waiting for busy-lead's full browser run since \d\d:\d\d:\d\d/);
   } finally { writeFileSync(release, ""); }
   done(first);
   done(second);

@@ -4753,7 +4753,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
   const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run since \S+Z$/gm)?.length, 1, result.stdout);
+  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run since \d\d:\d\d:\d\d$/gm)?.length, 1, result.stdout);
   assert.equal(state(), "Z", "the run went on only after the first one ended");
   assert.equal(specsCalls(f).length, 1);
 });

@@ -12,7 +12,10 @@ const wanted = Number(process.env.KIT_GO_WAIT_MS);
 const wait = Number.isFinite(wanted) && wanted > 0 ? Math.min(wanted, LIMIT) : LIMIT;
 const span = ms => ms % 60000 === 0 ? `${ms / 60000}m` : ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 const usage = `Usage: kit go <job> [--max D] -- <command…>
+       kit go <job> [--max D] --browser -- <browser suite…>
        kit go <job>
+With --browser the command is the browser step. It waits its turn and passes the lock on when it ends.
+Use kit bg --list to see the current owner. Leave --browser off jobs that also build or review.
 Starts the job with kit bg (its own user systemd scope, so a turn end or an app restart does not stop it; --max is
 its time limit, default 6h, 0 for none; on Windows a hidden detached process that ends with the session, its time
 limit a timer), then waits for it in the foreground: at most 9 minutes per call, under the
@@ -48,11 +51,14 @@ function parse(args) {
     max = rest[1];
     rest.splice(0, 2);
   }
+  const browser = rest[0] === "--browser";
+  if (browser) rest.shift();
   if (rest.length && rest[0] !== "--") throw new Error(`unexpected ${rest[0]}; the command goes after --`);
   const command = rest.slice(1);
   if (rest[0] === "--" && !command.length) throw new Error("no command after --");
   if (max !== undefined && !command.length) throw new Error("--max needs a command to start");
-  return { name, directory, max, command };
+  if (browser && !command.length) throw new Error("--browser needs a command to start");
+  return { name, directory, max, command, browser };
 }
 
 const job = directory => { try { return kitJob(directory); } catch { return null; } };
@@ -60,7 +66,7 @@ const job = directory => { try { return kitJob(directory); } catch { return null
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--help" || args[0] === "-h") { console.log(usage); return; }
-  const { name, directory, max, command } = parse(args);
+  const { name, directory, max, command, browser } = parse(args);
   if (command.length) {
     const current = existsSync(join(directory, "pid")) ? job(directory) : null;
     if (current && kitJobRunning(current)) {
@@ -69,7 +75,7 @@ async function main() {
     }
     else {
       const started = spawnSync(process.execPath, [join(import.meta.dirname, "bg"), name, ...(max ? ["--max", max] : []), "--", ...command],
-        { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        { env: { ...process.env, KIT_GO_BROWSER: browser ? "1" : undefined }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       const said = `${started.stdout ?? ""}`.split("\n").filter(line => line && !line.startsWith("RESULT: "));
       if (said.length) console.log(said.join("\n"));
       const why = (started.stderr || started.stdout || "").trim().split("\n").at(-1);
