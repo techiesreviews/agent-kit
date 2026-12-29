@@ -5,7 +5,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { join, posix, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { unitCounts } from "../unit-summary.mjs";
-import { kitBranch, kitRoot, kitResult, kitSettings, nodeEnv } from "../kit-lib.mjs";
+import { browserTest, kitBranch, kitRoot, kitResult, kitSettings, nodeEnv } from "../kit-lib.mjs";
 
 const usage = `Usage: kit unit [files…] [--list]
        kit unit --affected [--base REF] [--list]
@@ -153,7 +153,11 @@ async function main(args) {
     // Nested kit invocations must start a real test runner, not inherit node:test's child context.
     delete env.NODE_TEST_CONTEXT;
     let output = "", errors = "";
-    const child = spawn("bash", [resolve(import.meta.dirname, "../unit.sh"), ...selected.map(item => item.file)], { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    const files = selected.map(item => item.file);
+    const command = ["bash", resolve(import.meta.dirname, "../unit.sh"), ...files];
+    if (process.platform !== "win32" && files.some(file => browserTest.test(readFileSync(resolve(root, file), "utf8"))))
+      command.unshift(process.execPath, resolve(import.meta.dirname, "../browser-command.mjs"));
+    const child = spawn(command[0], command.slice(1), { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
     const forward = signal => {
       if (!child.pid) return;
       try { process.kill(-child.pid, signal); }

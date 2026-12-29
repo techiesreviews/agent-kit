@@ -48,7 +48,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     let peak = loadavg()[0];
     const timer = setInterval(() => { peak = Math.max(peak, loadavg()[0]); }, 5_000);
     let ran;
-    try { ran = await io.exec(argv, quietEnv()); } finally { clearInterval(timer); }
+    try { ran = await io.exec(argv, { ...full?.env, ...quietEnv() }); } finally { clearInterval(timer); }
     lines.push(`- kit ${label}: ${result(ran.text)}`);
     if (ran.status === 0) return [];
     const files = failedSpecs(ran.text);
