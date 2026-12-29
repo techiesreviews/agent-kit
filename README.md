@@ -182,7 +182,8 @@ when it started or began waiting, and why it waits. A job also logs each change 
 Run a build or a suite with `kit go`. Add `--browser` for a standalone browser suite. For a measurement,
 use `kit go speed --quiet -- <command>`. Add both flags if the measurement needs a browser.
 Kit waits for other heavy jobs to finish before starting a quiet run, including a timing test in
-`kit pr`. A nested Kit command shares its parent’s place. Direct calls such as `kit pr`, `kit unit`
+`kit pr`. The time allowed by `--max` starts when Kit admits the job. A nested Kit command shares
+its parent’s place until both finish. Direct calls such as `kit pr`, `kit unit`
 and `kit specs` join the same queue. Programs started outside Kit do not.
 
 Only one job can use a worktree, land on a given branch or run a browser suite at a time.

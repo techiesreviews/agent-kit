@@ -420,3 +420,115 @@ linuxTest("a release waits for an existing browser and an interrupted request ca
   await a.release();
   assert.equal(queue.list().length, 0);
 });
+
+linuxTest("a killed quiet request gives the live parent its place back", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/other" });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { queueFor } from "./job-queue.mjs";
+    await queueFor(process.env, () => (${JSON.stringify(roomy)})).quiet();
+    setInterval(() => {}, 1000);`], { env: { ...f.env, ...a.env } });
+  t.after(() => { child.kill(); });
+  await until(() => queue.list()[0].paused);
+  const exit = once(child, "exit");
+  child.kill("SIGKILL");
+  await exit;
+  const [parent] = queue.list();
+  assert.ok(parent.running && !parent.paused && !parent.quiet, JSON.stringify(parent));
+  await b.release();
+  const c = await queue.enter({ ...normal, name: "next", folder: "/other" });
+  await c.release();
+  await a.release();
+});
+
+linuxTest("resuming a measurement preserves the original start and newest job", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const initial = queue.list()[0].since;
+  const nested = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const resume = await nested.quiet();
+  await resume();
+  assert.equal(queue.list()[0].since, initial);
+  await a.release();
+});
+
+linuxTest("a nested go keeps its parent's single place alive when the parent exits first", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const result = f.run("go", "first", "--", "bash", "-c",
+    `echo "$KIT_QUEUE_JOB" > outer; "${kit}" go other -- bash -c 'echo "$KIT_QUEUE_JOB" > inner; exec sleep 30'`);
+  assert.equal(result.status, 75, result.stdout + result.stderr);
+  await until(() => existsSync(join(f.jobs, "first", "exit")) && existsSync(join(f.root, "inner")));
+  assert.equal(readFileSync(join(f.root, "outer"), "utf8"), readFileSync(join(f.root, "inner"), "utf8"));
+  assert.equal(queue.list().length, 1);
+  assert.equal(f.run("go", "speed", "--", "true").status, 75);
+  await until(() => readFileSync(join(f.jobs, "speed", "log"), "utf8").includes("using this folder"));
+  assert.equal(f.run("bg", "--stop", "other").status, 0);
+  await until(() => existsSync(join(f.jobs, "speed", "exit")));
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("a waiting release gets the browser before a running job can take it", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/b" });
+  const first = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const other = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const putDown = await first.browser();
+  const release = queue.enter({ ...normal, name: "publish", folder: "/r", release: true, land: "main" });
+  await until(() => queue.list().some((j: { reason?: string }) => j.reason?.includes("reserved")));
+  await putDown();
+  const step = other.browser();
+  await until(() => queue.status().some((line: string) => /other.*browser/.test(line)));
+  const rows = queue.status();
+  const ranEarly = rows.some((line: string) => /running.*other.*browser/.test(line));
+  if (ranEarly) await (await step)();
+  const published = await release;
+  await published.release();
+  if (!ranEarly) await (await step)();
+  await b.release();
+  await a.release();
+  assert.ok(rows.some((line: string) => /waiting.*other.*release publish/.test(line)), rows.join("\n"));
+});
+
+linuxTest("waiting for admission does not consume a scoped job's two-second allowance", async t => {
+  const f = commandFixture(t);
+  if (spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "true"], { env: f.env }).status !== 0)
+    return t.skip("needs user systemd");
+  Object.assign(f.env, { KIT_BG_SCOPE: undefined });
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter({ ...normal, folder: f.root });
+  const result = f.run("go", "speed", "--max", "2", "--", "bash", "-c", "echo started; sleep 0.2; echo finished");
+  assert.equal(result.status, 75, result.stdout + result.stderr);
+  const log = () => readFileSync(join(f.jobs, "speed", "log"), "utf8");
+  await until(() => log().includes("waiting"));
+  await delay(3000);
+  await a.release();
+  await until(() => existsSync(join(f.jobs, "speed", "exit")));
+  assert.match(log(), /started\nfinished/, log());
+  assert.equal(readFileSync(join(f.jobs, "speed", "exit"), "utf8").trim(), "0");
+  assert.equal(f.run("go", "other", "--max", "2", "--", "sleep", "30").status, 75);
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  assert.equal(readFileSync(join(f.jobs, "other", "exit"), "utf8").trim(), "143");
+  assert.match(readFileSync(join(f.jobs, "other", "log"), "utf8"), /time limit \(2s\) ended this job/);
+});
+
+linuxTest("stopping an unstarted job leaves a stop result without claiming it timed out", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter({ ...normal, folder: f.root });
+  assert.equal(f.run("go", "first", "--", "true").status, 75);
+  await until(() => readFileSync(join(f.jobs, "first", "log"), "utf8").includes("waiting"));
+  assert.equal(f.run("bg", "--stop", "first").status, 0);
+  const stopped = f.run("go", "first");
+  assert.equal(stopped.status, 143, stopped.stdout + stopped.stderr);
+  assert.doesNotMatch(stopped.stdout, /time limit/);
+  await place.release();
+});
