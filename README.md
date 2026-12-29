@@ -121,7 +121,9 @@ connection. Closing the connection hands the browser to the next waiter. The che
 read-only access to the lock file. If the parent disappears, the browser step stops.
 
 `kit go` and `kit bg` recognise a direct call to the project's `specs` or `shots` script in its commands
-folder. For other scripts they log that the job has no browser lock. In a script that also builds or
+folder. For a standalone suite, use `kit go photos --browser -- npm run test:e2e`. The job waits
+its turn and releases the lock on exit. `kit bg --list` shows the owner and local start time.
+For other scripts the log says that the job has no browser lock. In a script that also builds or
 reviews, call `kit specs` or `kit shots` at the browser step. Each call takes the lock for that step
 and reuses it for nested calls. A browser started outside kit or hidden in an unrecognised helper
 can still overlap another run. These locks need `flock` and do not apply on Windows.

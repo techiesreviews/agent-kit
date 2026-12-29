@@ -7,7 +7,7 @@ import { Socket } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { bgLock, bgLockKind } from "../bg-lock.mjs";
-import { kitJob, kitJobDirectory, kitJobExit, kitJobGroup, kitJobMembers, kitJobPins, kitJobPlatform, kitJobProcess, kitJobRecord, kitJobRunning, kitJobSame, kitJobTree, kitResult, kitRoot, kitWinLaunch, kitWinProcesses, projectBrowserCommand } from "../kit-lib.mjs";
+import { kitBrowserStatus, kitJob, kitJobDirectory, kitJobExit, kitJobGroup, kitJobMembers, kitJobPins, kitJobPlatform, kitJobProcess, kitJobRecord, kitJobRunning, kitJobSame, kitJobTree, kitResult, kitRoot, kitWinLaunch, kitWinProcesses, projectBrowserCommand } from "../kit-lib.mjs";
 
 const usage = `Usage: kit bg <name> [--cwd DIR] [--max D] -- <command…>
        kit bg --list
@@ -71,11 +71,14 @@ async function wrapper(kind, directory, cwd, command) {
   let child;
   if (kind === "--command") {
     // A wrapper can run checks, a review and a build. Leave each nested kit call to lock its own browser step.
-    if (!windows && bgLockKind() === "flock" && basename(command[0]) !== "kit") {
-      if (projectBrowserCommand(command, cwd))
+    const requested = process.env.KIT_GO_BROWSER === "1";
+    delete process.env.KIT_GO_BROWSER;
+    if (!windows && bgLockKind() === "flock") {
+      if (requested || projectBrowserCommand(command, cwd))
         command = [process.execPath, resolve(import.meta.dirname, "../browser-command.mjs"), ...command];
-      else console.error("kit bg: no browser lock for this job. Use kit specs or kit shots for browser steps.");
-    }
+      else if (basename(command[0]) !== "kit")
+        console.error("kit bg: no browser lock for this job. Use kit go <job> --browser -- <suite> for a browser suite.");
+    } else if (requested) console.error("kit bg: WARNING: no browser lock on this system.");
     // Windows starts only a program itself: a .cmd or .bat goes through cmd.exe, a shell script through Git Bash.
     const launch = windows ? kitWinLaunch(command, { cwd }) : { program: command[0], args: command.slice(1), options: {} };
     child = spawn(launch.program, launch.args, { cwd, stdio: "inherit", windowsHide: true, ...launch.options });
@@ -219,6 +222,8 @@ function scopeWorks(memory) {
 }
 
 function list() {
+  const browser = !windows && bgLockKind() === "flock" && kitBrowserStatus();
+  if (browser) console.log(`browser: ${browser.owner} since ${browser.since}`);
   const root = dirname(kitJobDirectory("unused"));
   const entries = existsSync(root) ? readdirSync(root, { withFileTypes: true }) : [];
   for (const entry of entries.filter(entry => entry.isDirectory() && /^[a-z0-9]/.test(entry.name)).sort((a, b) => a.name.localeCompare(b.name))) {

@@ -190,10 +190,9 @@ trap 'interrupted INT 2' INT
 trap 'interrupted TERM 15' TERM
 trap 'interrupted HUP 1' HUP
 
-# While kit pr runs spec files alone (ticket ke-88) no other kit job starts; help and the commands that only read or
-# wait go on.
-case $command in
-  wait|version|rulebook) ;;
+# While kit pr runs spec files alone, keep status and stop available without starting new work.
+case "$command:${1-}" in
+  wait:*|version:*|rulebook:*|bg:--list|bg:--stop) ;;
   *) [[ $enforce_result == false ]] || kit_quiet_wait ;;
 esac
 

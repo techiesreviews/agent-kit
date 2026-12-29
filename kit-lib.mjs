@@ -227,6 +227,23 @@ export function projectBrowserCommand(command, cwd, root = kitRoot()) {
     (name !== "specs" || (!args.includes("--list") && settings?.specs?.browser !== false));
 }
 
+// The owner writes this file on acquisition. Its timestamp works with older kit versions too.
+function lockInfo(path) {
+  try {
+    const owner = readFileSync(path, "utf8").trim().split(" ").slice(1).join(" ");
+    const at = statSync(path).mtime, day = at.toDateString() === new Date().toDateString() ? "" : ` on ${at.toDateString()}`;
+    if (owner) return { owner, since: at.toTimeString().slice(0, 8) + day };
+  } catch { /* The holder may not have written its name yet. */ }
+  return { owner: "unknown", since: "an unknown time" };
+}
+
+export function kitBrowserStatus(env = process.env) {
+  const path = join(kitStateDir(env), "browser-run.lock");
+  if (!existsSync(path)) return null;
+  const probe = spawnSync(env.KIT_FLOCK || "flock", ["-n", "-s", path, "true"], { stdio: "ignore" });
+  return probe.status === 1 ? lockInfo(path) : null;
+}
+
 /**
  * Take a machine-wide lock in the kit's state folder (ticket ke-88): `<state>/<name>.lock`, held with flock(1) by a
  * small child process for as long as this process lives, so the system frees it when the holder ends however it
@@ -268,10 +285,8 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   let child = await hold(false);
   if (child === "missing") return { path: lock, missing: true, release: () => Promise.resolve() };
   if (!child) {
-    // The owner writes this file on acquisition. Its timestamp also works with older kit versions.
-    let text = "", since;
-    try { text = readFileSync(lock, "utf8"); since = statSync(lock).mtime.toISOString(); } catch { /* Not written yet. */ }
-    onWait?.(text.trim().split(" ").slice(1).join(" ") || "unknown", since);
+    const info = lockInfo(lock);
+    onWait?.(info.owner, info.since);
     child = await hold(true);
     if (!child) throw new Error(`cannot lock ${lock}`);
   }
