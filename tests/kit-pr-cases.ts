@@ -2867,6 +2867,8 @@ if (mine()) test("conflict resolution that changes the patch requires a fresh re
   const conflict = spawnSync("git", ["rebase", "origin/dev"], { cwd: f.root, env: f.env, encoding: "utf8" });
   assert.equal(conflict.status, 1);
   writeFileSync(join(f.root, "file.txt"), "resolved feature and upstream\n"); f.git("add", "file.txt");
+  // An inherited GIT_EDITOR would override this fixture's core.editor.
+  delete f.env.GIT_EDITOR;
   f.git("-c", "core.editor=true", "rebase", "--continue");
   assert.equal(sameReviewPatch(reviewedId, stablePatch(f.root, "origin/dev", "HEAD")), false);
   const result = f.run(["--no-merge"]);
