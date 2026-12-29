@@ -19,7 +19,7 @@ import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
-const { browserTest, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore, projectBrowserCommand } = await import(
+const { browserTest, checkParentBrowserLock, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore, projectBrowserCommand } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
@@ -307,6 +307,7 @@ async function main(args) {
     const gitStart = guarded ? startCommand(gitBin, [], process.env, { worktree: root, common, kind: "kit pr" }).flat() : [gitBin];
     const gitArgs = args => [gitStart[0], [...gitStart.slice(1), ...args]];
     const env = nodeEnv(), ghEnv = kitGhEnv(env, root);
+    checkParentBrowserLock(env);
     // Without gh (Windows has none by default), gh-rest.mjs does kit pr's gh commands over GitHub's API, with the token
     // git's credential helper keeps for the host (the one its pushes use), asked for once. The token goes only into the
     // variables of the gh calls, the `kit wait ci` call and the review's PR comment, never into output, logs or other calls.

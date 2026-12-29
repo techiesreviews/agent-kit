@@ -95,6 +95,20 @@ async function holder(t: TestContext, lock: string, owner: string, seconds = "30
 }
 const held = (lock: string) => spawnSync("flock", ["-n", lock, "true"]).status !== 0;
 
+test("a browser command refuses an inherited flock but accepts an open unlocked descriptor", { skip: process.platform !== "linux" }, t => {
+  const s = state(t);
+  mkdirSync(join(s.lock, ".."), { recursive: true });
+  const command = [process.execPath, "browser-command.mjs", "echo", "started"];
+  const run = (...args: string[]) => spawnSync("timeout", ["-k", "1", "3", ...args, ...command], { env: s.env, encoding: "utf8" });
+  const locked = run("flock", s.lock);
+  assert.equal(locked.status, 1, locked.stdout + locked.stderr);
+  assert.match(locked.stderr, /parent.*browser lock.*without flock/i);
+  assert.equal(locked.stdout, "");
+  const open = run("bash", "-c", 'exec 9>>"$0"; "$@"', s.lock);
+  assert.equal(open.status, 0, open.stdout + open.stderr);
+  assert.equal(open.stdout, "started\n");
+});
+
 test("a killed browser client hands the lock to the next check and a cancelled wait leaves no holder", async t => {
   const s = state(t);
   const waits: string[] = [];

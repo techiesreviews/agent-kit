@@ -244,6 +244,32 @@ export function kitBrowserStatus(env = process.env) {
   return probe.status === 1 ? lockInfo(path) : null;
 }
 
+// An outer flock waits for Kit to exit. Its lock cannot be handed over, even with flock -o
+// (the wrapper keeps the locked descriptor and closes only the child's copy).
+export function checkParentBrowserLock(env = process.env) {
+  if (process.platform !== "linux") return;
+  let file;
+  try { file = statSync(join(kitStateDir(env), "browser-run.lock")); }
+  catch { return; } // The real lock operation handles missing or inaccessible files.
+  for (let pid = process.ppid; pid > 1;) {
+    const root = `/proc/${pid}`;
+    let descriptors;
+    try { descriptors = readdirSync(join(root, "fd")); }
+    catch { return; } // The parent exited or its files are private.
+    for (const fd of descriptors) {
+      try {
+        const open = statSync(join(root, "fd", fd));
+        if (open.dev !== file.dev || open.ino !== file.ino) continue;
+        if (!/^lock:\s+\d+: FLOCK\s/m.test(readFileSync(join(root, "fdinfo", fd), "utf8"))) continue;
+      } catch { continue; } // Descriptors can close during the scan.
+      throw Object.assign(new Error("A parent process holds the browser lock. Run Kit again without flock. Kit takes the lock itself."),
+        { code: "KIT_PARENT_BROWSER_LOCK" });
+    }
+    try { pid = Number(/^PPid:\s+(\d+)/m.exec(readFileSync(join(root, "status"), "utf8"))?.[1]); }
+    catch { return; }
+  }
+}
+
 /**
  * Take a machine-wide lock in the kit's state folder (ticket ke-88): `<state>/<name>.lock`, held with flock(1) by a
  * small child process for as long as this process lives, so the system frees it when the holder ends however it
@@ -286,6 +312,7 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   let child = await hold(false);
   if (child === "missing") return { path: lock, missing: true, release: () => Promise.resolve() };
   if (!child) {
+    if (name === "browser-run") checkParentBrowserLock(env);
     const info = lockInfo(lock);
     onWait?.(info.owner, info.since);
     child = await hold(true);

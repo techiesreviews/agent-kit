@@ -4749,6 +4749,18 @@ function lockHolder(t: TestContext, f: ReturnType<typeof fixture>, name: string,
   return () => readFileSync(`/proc/${holder.pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[0];
 }
 
+if (mine()) test("kit pr under an outer browser flock stops before tests or review", { skip: process.platform !== "linux" }, t => {
+  const f = fixture(t);
+  const lock = join(f.env.XDG_STATE_HOME!, "agent-kit/browser-run.lock");
+  mkdirSync(dirname(lock), { recursive: true });
+  const result = spawnSync("timeout", ["-k", "1", "5", "flock", "-o", lock, kit, "pr", "--no-merge"],
+    { cwd: f.root, env: f.env, encoding: "utf8" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^RESULT: fail .*parent.*browser lock.*without flock/im);
+  assert.doesNotMatch(result.stdout, /waiting for .*browser/);
+  assert.deepEqual(f.calls(), []);
+});
+
 if (mine()) test("two full browser runs at once: the second waits for the first, saying whose run it waits for", t => {
   const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
