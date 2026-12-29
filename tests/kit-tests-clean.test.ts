@@ -311,16 +311,13 @@ test("the guard reads all of the suite's output before it returns", { timeout: 6
   assert.ok(result.stdout.endsWith("\nEND-MARKER\n"));
 });
 
-test("npm test excludes the clean guard and CI runs it separately", () => {
+test("npm test excludes the clean guard and test:kit-clean runs it separately", () => {
   const { scripts } = JSON.parse(readFileSync(join(repo, "package.json"), "utf8"));
   const pattern = /--test '([^']+)'$/.exec(scripts.test)?.[1];
   assert.ok(pattern, "default test command must have a quoted test glob");
   const files = globSync(pattern).sort();
   assert.deepEqual(files, globSync("tests/*.test.ts").filter(file => file !== "tests/kit-tests-clean.test.ts").sort());
   assert.equal(scripts["test:kit-clean"], "tsx --test tests/kit-tests-clean.test.ts");
-  const ci = readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8");
-  assert.equal(ci.match(/run: npm run test:kit-clean\b/g)?.length, 1);
-  assert.match(ci, /run: npm test\n/);
 });
 
 test("the PR full tier runs the clean guard only for agent scripts or kit tests", () => {

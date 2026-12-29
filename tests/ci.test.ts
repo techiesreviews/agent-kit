@@ -4,6 +4,7 @@ import test from "node:test";
 
 test("CI runs all three jobs independently and the kit check requires every success", () => {
   const workflow = readFileSync(".github/workflows/ci.yml", "utf8");
+  assert.equal(workflow.match(/run: npm run test:kit-clean\b/g)?.length, 1);
   const jobs = Object.fromEntries([...workflow.matchAll(/^  (\w+):\n((?:    .*\n|\n)+)/gm)].map(([, id, body]) => [id, body]));
   for (const [id, commands] of Object.entries({
     tests: ["node skill-guard.mjs --paths-only", "npm test", "npm run lint"],
