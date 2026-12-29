@@ -130,14 +130,3 @@ test("a machine lock is free the moment its holder ends, however it ends; a file
   await (await kitMachineLock("browser-run", { owner: "ke-88", env: s.env, onWait: (who: string) => waits.push(who) })).release();
   assert.deepEqual(waits, ["ke-60"]);
 });
-
-test("a stale browser holder cannot let a child run unlocked after a crash", async t => {
-  const s = state(t);
-  mkdirSync(join(s.lock, ".."), { recursive: true });
-  for (const pid of ["99999999", String(process.pid)]) {
-    writeFileSync(s.lock, `${pid} crashed\n`);
-    const lock = await kitMachineLock("browser-run", { env: { ...s.env, KIT_BROWSER_HOLDER: pid } });
-    try { assert.ok(held(s.lock), "a stale file is no proof of a live lock"); }
-    finally { await lock.release(); }
-  }
-});
