@@ -337,6 +337,15 @@ test("a piece in no map is filed under the card its branch or PR names, and its 
   // A text that names two cards names none.
   kitScore({ branch: "fix/both", about: ["TOOLS-1 and TOOLS-2"], root: f.root }, add);
   assert.equal(rounds("_untracked/fix%2Fboth.json"), 1);
+  // PR text can place today's brief, but cannot identify another branch's brief by filename.
+  const brief = { ticket: "brief.md", root: f.root };
+  kitScore({ ...brief, branch: "fix/other" }, add);
+  kitScore({ ...brief, branch: "fix/current", about: ["TOOLS-700"] }, add);
+  assert.equal(rounds("TOOLS-700/brief.json"), 1);
+  assert.equal(rounds("_untracked/brief.json"), 1);
+  kitScore({ ...brief, branch: "fix/other", card: "TOOLS-701" }, add);
+  assert.equal(rounds("TOOLS-701/brief.json"), 2);
+  assert.equal(existsSync(join(board, "_untracked/brief.json")), false);
 });
 
 test("scoreReview reads a notes-only result.md without findings.json as zero counts, not unreadable", t => {

@@ -2567,6 +2567,13 @@ test("a review with a generic ticket follows the branch card outside a map", t =
   f.git("checkout", "-qb", "fix/unrelated");
   const other = f.run(["--base", "HEAD^", "--ticket", "brief.md"]);
   assert.equal(other.status, 0, other.stdout + other.stderr);
-  for (const folder of ["TOOLS-646", "_untracked"])
-    assert.equal(JSON.parse(readFileSync(join(board, folder, "brief.json"), "utf8")).reviews.length, 1);
+  const untracked = join(board, "_untracked/brief.json"), before = readFileSync(untracked, "utf8");
+  f.git("checkout", "-qb", "build/TOOLS-700-x");
+  const next = f.run(["--base", "HEAD^", "--ticket", "brief.md"]);
+  assert.equal(next.status, 0, next.stdout + next.stderr);
+  assert.equal(readFileSync(untracked, "utf8"), before);
+  for (const [folder, run] of [["TOOLS-646", result], ["_untracked", other], ["TOOLS-700", next]] as const) {
+    const record = JSON.parse(readFileSync(join(board, folder, "brief.json"), "utf8"));
+    assert.deepEqual(record.reviews.map((review: { dir: string }) => review.dir), [f.evidence(run.stdout)]);
+  }
 });

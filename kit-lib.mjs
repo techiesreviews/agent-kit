@@ -999,15 +999,16 @@ export function scoreFiles(main, own) {
 /**
  * The scoreboard folder of a piece that is in no map: its card (`card`, else the one its name or PR text names), then the
  * card an earlier record of it is under, else _untracked. A record saved before its card was known moves to that card's
- * folder. A piece without a name of its own ("unknown", a detached HEAD) neither moves nor finds an earlier record.
+ * folder only when we can identify the piece.
  */
 function cardFolder(board, name, { card, branch, about, own, ticket }) {
   const file = `${name}.json`;
-  let key = card ? card.toUpperCase() : cardInName(name, own) || cardNamed(branch, own);
+  const named = card ? card.toUpperCase() : cardInName(name, own);
+  let key = named || cardNamed(branch, own);
   for (const text of [about].flat()) key ||= cardNamed(text, own);
-  if (name === "unknown") return key || "_untracked";
+  // Different branches can share a ticket filename. The branch and PR can place this review but cannot identify an older one.
+  if (name === "unknown" || (ticket && !named)) return key || "_untracked";
   if (!key) {
-    if (ticket) return "_untracked"; // Different branches can use the same brief filename.
     let folders = [];
     try { folders = readdirSync(board); } catch { /* No record yet. */ }
     const matches = folders.filter(folder => /^[A-Z][A-Z0-9_]*-\d+$/.test(folder) && existsSync(join(board, folder, file)));
