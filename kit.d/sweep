@@ -11,7 +11,7 @@ import { composeBundle, cssCounts } from "./ux";
 import { learn, learnUsage } from "../learn.mjs";
 import { checkSince, localDate } from "../dates.mjs";
 
-const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir } = await import(
+const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir, scoreFiles } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 
@@ -273,21 +273,20 @@ const reviewTime = (review, record) => {
 const countText = counts => Object.entries(counts).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(", ") || "none";
 
 /** Review findings by kind for reviews in the window, from main root .scratch/scoreboard/<map>/<piece>.json. */
-export function reviewSection(main, start) {
-  const folder = join(main, ".scratch/scoreboard"), kinds = {}, severities = {}, pieces = [];
+export function reviewSection(main, start, board) {
+  const kinds = {}, severities = {}, pieces = [];
   let reviews = 0, declined = 0;
   const add = (into, counts) => { for (const [key, count] of Object.entries(counts ?? {})) into[key] = (into[key] ?? 0) + (count || 0); };
-  const list = dir => { try { return readdirSync(dir).sort(); } catch { return []; } };
-  for (const map of list(folder)) for (const name of list(join(folder, map)).filter(name => name.endsWith(".json"))) {
+  for (const { map, piece, path } of scoreFiles(main, board)) {
     let record;
-    try { record = JSON.parse(readFileSync(join(folder, map, name), "utf8")); } catch { continue; }
+    try { record = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
     const recent = (record.reviews ?? []).filter(review => reviewTime(review, record) >= start.getTime());
     if (!recent.length) continue;
     const own = {};
     for (const review of recent) { add(kinds, review.counts?.kind); add(severities, review.counts?.severity); add(own, review.counts?.kind); }
     reviews += recent.length;
     declined += recent.reduce((sum, review) => sum + (review.declined?.length ?? 0), 0);
-    pieces.push(`- ${map}/${name.slice(0, -5)}: ${countText(own)} (${recent.length} review${recent.length === 1 ? "" : "s"})`);
+    pieces.push(`- ${map}/${piece}: ${countText(own)} (${recent.length} review${recent.length === 1 ? "" : "s"})`);
   }
   return { title: "Review findings by kind", priority: 7, lines: [`- ${reviews} reviews of ${pieces.length} pieces, ${declined} findings declined`,
     `- by kind: ${countText(kinds)}`, `- by severity: ${countText(severities)}`, ...pieces] };
@@ -468,7 +467,7 @@ function sweep(args) {
       ...warnings.length ? [{ title: "Sweep warnings", priority: 10, lines: warnings.map(warning => `- ${warning}`) }] : [],
       ...codeSections(nowTree, readTree(root, then, paths), pick("sharedFile")),
       ...testSections(prRuns(trees, start), Array.isArray(known) ? known : [], trees.length),
-      reviewSection(main, start),
+      reviewSection(main, start, settings.orbit?.project),
       grokSection(process.env, now, main, settings.project),
       flakySection(process.env, now, settings.project),
       correctionsSection(root, then, head, pick("maps")),

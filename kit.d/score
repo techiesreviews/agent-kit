@@ -8,7 +8,7 @@ import { writeAtomic } from "../atomic-write.mjs";
 import { allProjectsPage, scorePage } from "../score-page.mjs";
 import { feedbackKinds, loadFeedback, loadTickets } from "../tickets.mjs";
 
-const { kitRoot, kitMainRoot, kitMaps, kitProjects, kitResult, kitSettings, kitStateDir, costTotal } = await import(
+const { kitRoot, kitMainRoot, kitMaps, kitProjects, kitResult, kitSettings, kitStateDir, scoreFiles, costTotal } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const usage = "Usage: kit score [map] [--json] [--snapshot] [--html [--out FILE]]\n       kit score --all [--json] [--html [--out FILE]]\n" +
@@ -79,12 +79,11 @@ function totals(pieces, key) {
   return Object.fromEntries(Object.entries(groups).sort(([a], [b]) => a.localeCompare(b)));
 }
 
-function mapData(map, main, root, maps) {
-  const folder = join(main, ".scratch/scoreboard", map), pieces = [];
-  const names = existsSync(folder) ? readdirSync(folder).filter(name => name.endsWith(".json")).sort() : [];
-  for (const name of names) {
-    try { pieces.push(piece(name.slice(0, -5), JSON.parse(readFileSync(join(folder, name), "utf8")), main)); }
-    catch (error) { console.error(`problem: scoreboard ${join(folder, name)} unreadable (${error.message})`); }
+function mapData(map, main, root, maps, files) {
+  const pieces = [];
+  for (const { piece: name, path } of files) {
+    try { pieces.push(piece(name, JSON.parse(readFileSync(path, "utf8")), main)); }
+    catch (error) { console.error(`problem: scoreboard ${path} unreadable (${error.message})`); }
   }
   let feedback = null;
   // No maps folder: no feedback logs to read.
@@ -186,9 +185,7 @@ function projectData(project, entry) {
   try { if (!statSync(root).isDirectory()) return { project, root, problem: `${root} is not a folder` }; }
   catch { return { project, root, problem: `no folder ${root}` }; }
   try {
-    const parent = join(root, ".scratch/scoreboard");
-    const names = existsSync(parent) ? readdirSync(parent).filter(name => statSync(join(parent, name)).isDirectory()).sort() : [];
-    const pieces = names.flatMap(map => mapData(map, root, root, null).pieces);
+    const pieces = mapData(null, root, root, null, scoreFiles(root)).pieces;
     const { logs, problem } = feedbackLogs(project, root);
     const corrections = logs ? logs.entries.filter(entry => Object.hasOwn(feedbackKinds, entry.kind)).length : null;
     const group = items => ({ pieces: items.length, rounds: items.reduce((sum, item) => sum + (item.rounds ?? 0), 0),
@@ -235,12 +232,17 @@ function score(args) {
   catch (error) { process.stderr.write(usage); kitResult("fail", `score ${error.message}`); return 2; }
   try {
     if (flags.all) return scoreAll(flags);
-    const main = resolve(kitMainRoot()), root = resolve(kitRoot()), parent = join(main, ".scratch/scoreboard");
+    const main = resolve(kitMainRoot()), root = resolve(kitRoot());
     // Only --snapshot and --html need a maps folder; listing records works without one.
-    let mapsDir = null;
-    try { mapsDir = kitMaps(); } catch (error) { if (flags.snapshot || flags.html) throw error; }
-    const maps = flags.map ? [flags.map] : existsSync(parent) ? readdirSync(parent).filter(name => statSync(join(parent, name)).isDirectory()).sort() : [];
-    const data = maps.map(map => mapData(map, main, root, mapsDir)).filter(item => flags.map || item.pieces.length);
+    let mapsDir = null, own;
+    try {
+      const settings = kitSettings(root);
+      own = settings.orbit?.project;
+      mapsDir = kitMaps(settings);
+    } catch (error) { if (flags.snapshot || flags.html) throw error; }
+    const files = Map.groupBy(scoreFiles(main, own), file => file.map);
+    const maps = flags.map ? [flags.map] : [...files.keys()].sort();
+    const data = maps.map(map => mapData(map, main, root, mapsDir, files.get(map) ?? [])).filter(item => flags.map || item.pieces.length);
     if (flags.snapshot) {
       const map = join(root, mapsDir, flags.map);
       if (!existsSync(join(map, "build"))) throw new Error(`no build folder for map ${flags.map} (${mapsDir}/${flags.map}/build)`);

@@ -729,3 +729,31 @@ test("the all-projects page lists an unreadable project apart and says when none
   assert.match(html, /<strong>gone<\/strong><span class="fix">no folder \/x<\/span>/);
   assert.doesNotMatch(html, /<table>/);
 });
+
+test("score reads old untracked branch records under the one card they name without rewriting them", t => {
+  const f = fixture(t), old = join(f.main, ".scratch/scoreboard/_untracked");
+  mkdirSync(old);
+  const name = "chore%2Fsweep-paths-tools-646";
+  for (const piece of [name, "fix%2Ftools-7-vid-8", "release%2F20261224"])
+    writeFileSync(join(old, piece + ".json"), JSON.stringify({ rounds: 2 }));
+  const card = f.run("TOOLS-646", "--json");
+  assert.equal(card.status, 0, card.stderr);
+  assert.match(card.stdout, /"piece": "chore%2Fsweep-paths-tools-646"/);
+  const rest = f.run("_untracked", "--json");
+  assert.doesNotMatch(rest.stdout, /sweep-paths/);
+  assert.match(rest.stdout, /tools-7-vid-8/);
+  assert.match(rest.stdout, /release%2F20261224/);
+  assert.equal(readdirSync(old).length, 3);
+});
+
+test("score recognises the project's board even without a maps folder", t => {
+  const f = fixture(t), old = join(f.main, ".scratch/scoreboard/_untracked");
+  writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({
+    project: "kit-score", branches: { land: "dev" }, orbit: { project: "DEMO" },
+  }));
+  mkdirSync(old);
+  writeFileSync(join(old, "fix%2Fdemo-19.json"), JSON.stringify({ rounds: 2 }));
+  const card = f.run("DEMO-19", "--json");
+  assert.equal(card.status, 0, card.stderr);
+  assert.match(card.stdout, /"piece": "fix%2Fdemo-19"/);
+});
