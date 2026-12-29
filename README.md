@@ -133,9 +133,10 @@ failed spec file the change did not touch is rerun once alone: passing alone, it
 the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the change touched must pass in the full run,
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
 rest, each alone; with a `timing` list the selection is listed first, and a change that selects nothing takes no lock.
-While a spec file runs alone (timing file or rerun) no new kit job starts (`waiting for <owner>'s lone browser run`),
-except `wait`, `version`, `rulebook` and help; jobs already running carry on. The locks need `flock` (`kit doctor` says
-when it is missing; the runs then go unlocked). What `kit pr` reads from the project's specs command: `--list` prints
+While a timing file or rerun holds the quiet lock, new jobs wait. Jobs already running carry on.
+You can still use `bg --list`, `bg --stop`, `wait`, `version`, `rulebook` and help.
+If `flock` is missing, `kit doctor` warns you and runs go unlocked.
+The project's specs command reports its selection to `kit pr` with `--list`. It prints
 one `<file> [<groups>] …` line per selected file, or ends `RESULT: ok specs none affected` (or `0 selected`); a run
 prints `✓ <file> (…)` or `✗ <file>: <test> — <error>` per file and ends `RESULT: fail specs N of M failed` when any
 failed. The weekly `kit sweep` bundle names a file flaky 3 or more times in 7 days.
