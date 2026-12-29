@@ -208,7 +208,7 @@ export function prLine({ rounds, model, verdict = "approved" }) {
  * the marks that round's review gave the earlier ids. Outcomes are only what a review wrote: resolved, still open (reason),
  * or "not marked" for an id the next review left out; the last round's findings are "open at the end". Never guessed.
  */
-export function ledgerRows(chain) {
+export function ledgerRows(chain, { details = true } = {}) {
   const rows = [];
   // The word a mark's own severity gives ("gap" is a nit); a mark that names none leaves the severity known so far.
   const markWord = (mark, known) => mark.severity ? severityWord({ group: mark.severity === "GAP" ? "Validation gaps" : "Previous findings", severity: mark.severity === "GAP" ? null : mark.severity }) : known;
@@ -222,10 +222,10 @@ export function ledgerRows(chain) {
     if (!mark) return { severity, outcome: "not marked by the next review" };
     if (mark.status === "resolved") return { severity, outcome: "resolved" };
     const carried = (next.findings ?? []).find(item => isCarried(item) && String(item.text).startsWith(`${finding.id} still open`));
-    const reason = mark.reason || "no reason given";
-    if (!carried) return { severity: markWord(mark, severity), outcome: `still open: ${reason}` };
+    const open = details ? `still open: ${mark.reason || "no reason given"}` : "still open";
+    if (!carried) return { severity: markWord(mark, severity), outcome: open };
     const later = follow(carried, index + 1, severity);
-    return later.outcome === "open at the end" ? { severity: later.severity, outcome: `still open: ${reason}` } : later;
+    return later.outcome === "open at the end" ? { severity: later.severity, outcome: open } : later;
   };
   chain.forEach((record, index) => {
     for (const finding of record.findings ?? []) {
@@ -267,12 +267,12 @@ export function budgetReport({ rounds, limit, open, declined = [] }) {
  * Ledger rows for a second look's findings, which have no earlier or later round to mark them: the ids are SL-<n> (second look),
  * and the outcome says only what the landing did with each one. `waived` is the findings the lead waived to land.
  */
-export function secondLookRows(findings, { ids = new Map(), waived = [] } = {}) {
+export function secondLookRows(findings, { ids = new Map(), waived = [], details = true } = {}) {
   return findings.map((item, index) => {
-    const text = oneLine(item.text, 120), word = severityWord(item);
-    const outcome = waived.includes(item) ? `open, waived by the lead (second look): ${text}`
-      : word === "nit" ? `follow-up, nit (second look): ${text}` : `open, follow-up for Lex (second look): ${text}`;
-    return { id: ids.get(item) ?? `SL-${index + 1}`, severity: word, outcome };
+    const word = severityWord(item);
+    const outcome = waived.includes(item) ? "open, waived by the lead (second look)"
+      : word === "nit" ? "follow-up, nit (second look)" : "open, follow-up for Lex (second look)";
+    return { id: ids.get(item) ?? `SL-${index + 1}`, severity: word, outcome: details ? `${outcome}: ${oneLine(item.text, 120)}` : outcome };
   });
 }
 

@@ -50,6 +50,7 @@ const input = readFileSync(0, "utf8");
 if (process.env.FAKE_COPY_SINCE) { const since = /read "([^"]+since-last-review\\.patch)"/.exec(input); if (since) writeFileSync(process.env.FAKE_COPY_SINCE, readFileSync(since[1])); }
 // An unreadable diff makes kit review's evidence copy fail after the review itself worked.
 if (process.env.FAKE_LOCK_DIFF) chmodSync(/Read "([^"]+diff\\.patch)"/.exec(input)[1], 0);
+if (process.env.FAKE_STALE_REFS) writeFileSync(join(dirname(/Read "([^"]+diff\\.patch)"/.exec(input)[1]), "refs.txt"), process.env.FAKE_STALE_REFS);
 // A read-only .scratch/agent lets the review folder empty out but not go away.
 // A held ledger lock makes kit review's budget release fail after the call.
 if (process.env.FAKE_LOCK_LEDGER) mkdirSync(process.env.FAKE_LOCK_LEDGER, { recursive: true });
@@ -577,7 +578,7 @@ test("ticket brief keeps ticket links and implicit ../spec.md, supports position
   assert.match(f.calls().at(-1)!.input, /Spec axis: read tickets\/05.md, decision.md, spec.md/);
 });
 
-test("--pr posts the review with model, scope and recorded SHAs; gh failure retains evidence", (t) => {
+test("--pr posts counts even on private repos and retains evidence on gh failure", (t) => {
   const f = fixture(t);
   for (const fail of [false, true]) {
     const result = f.run(["--base", "HEAD^", "--pr", "123"], { FAKE_GH_EXIT: fail ? "1" : "0" });
@@ -586,7 +587,7 @@ test("--pr posts the review with model, scope and recorded SHAs; gh failure reta
     const posted: { args: string[]; body: string; cwd: string } = JSON.parse(readFileSync(f.ghFile, "utf8"));
     assert.deepEqual(posted.args.slice(0, 4), ["pr", "comment", "123", "--body-file"]);
     assert.equal(posted.cwd, f.root);
-    assert.equal(posted.body, `Model: claude-opus-5-5\nScope: git diff ${f.commits[1]}...HEAD\nHEAD: ${f.commits[2]}\nBase: ${f.commits[1]}\n\n${complete}\n`);
+    assert.equal(posted.body, "Review: complete\nModel: claude-opus-5-5\nfindings 0\n");
     assert.equal(readFileSync(join(evidence, "result.md"), "utf8").trimEnd(), complete.trimEnd());
   }
 });
@@ -635,8 +636,7 @@ test("--pr without gh posts through GitHub's API with a token, and without one s
   const posted = f.run(["--base", "HEAD^", "--pr", "7"], { ...noGh, GH_TOKEN: token });
   assert.equal(posted.status, 0, posted.stdout + posted.stderr);
   // The PR is read once, for the card it names; the stub has no answer to that, and the review is posted all the same.
-  const [read, visibility, comment, ...more] = github.requests();
-  assert.equal(visibility.path, "/repos/acme/site");
+  const [read, comment, ...more] = github.requests();
   assert.equal(`${read.method} ${read.path}`, "GET /repos/acme/site/pulls/7");
   assert.deepEqual(more, []);
   assert.equal(comment.authorization, `Bearer ${token}`);
@@ -2315,13 +2315,13 @@ test("a crash on a later call, after the first call used the review, is a failed
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
 });
 
-test("kit review --second-look --pr posts a comment that names the second look's kind and model", (t) => {
+test("kit review --second-look --pr posts the second look's outcome and model", (t) => {
   const f = fixture(t); withOpencode(f);
   const result = f.run(["--base", "HEAD~1", "--second-look", "--pr", "7"], { ASE_SECOND_LOOK: lookTable(f) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const posted = JSON.parse(readFileSync(f.ghFile, "utf8"));
   assert.deepEqual(posted.args.slice(0, 3), ["pr", "comment", "7"]);
-  assert.ok(posted.body.startsWith("Second look: code\nModel: grok-4.7\n"), posted.body);
+  assert.ok(posted.body.startsWith("Second look: complete\nModel: grok-4.7\n"), posted.body);
 });
 
 test("a second look that fails before its CLI starts is a failed review, not a handover or a skip", (t) => {
@@ -2544,11 +2544,19 @@ test("review loop: a re-cut release after dev changed is a later round on what d
   assert.match(f.calls().at(-1)!.input, new RegExp(`Changes since the last review \\(the earlier release cut ${first} to this one, git diff: what dev changed since then and the merge itself\\)`));
 });
 
-test("public review comments give only the outcome, model and counts for both looks", t => {
-  for (const second of [false, true]) {
+test("standalone review comments give only the outcome, model and counts for both looks", t => {
+  const stale = fixture(t);
+  const moved = stale.run(["--base", "HEAD^", "--pr", "7"], { FAKE_STALE_REFS: "LOCAL_ONLY_672" });
+  assert.equal(moved.status, 1, moved.stdout + moved.stderr);
+  assert.equal(existsSync(stale.ghFile), false);
+  const unreadable = fixture(t);
+  const bad = unreadable.run(["--base", "HEAD^", "--pr", "7"], { FAKE_REPORT: "REVIEW_STATUS: complete\nLOCAL_ONLY_672\n" });
+  assert.equal(bad.status, 0, bad.stdout + bad.stderr);
+  assert.equal(JSON.parse(readFileSync(unreadable.ghFile, "utf8")).body, "Review: unreadable\nModel: claude-opus-5-5\nfindings unreadable\n");
+  for (const visibility of ["PRIVATE", "PUBLIC", "UNKNOWN"]) for (const second of [false, true]) {
     const f = fixture(t), report = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 fault: private-detail.\n";
     const result = f.run(["--base", "HEAD^", "--pr", "7", ...(second ? ["--second-look"] : [])],
-      { FAKE_VISIBILITY: "PUBLIC", FAKE_REPORT: report });
+      { FAKE_VISIBILITY: visibility, FAKE_REPORT: report });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const posted = JSON.parse(readFileSync(f.ghFile, "utf8"));
     assert.match(posted.body, new RegExp(`^${second ? "Second look" : "Review"}: complete\\nModel: [^\\n]+\\nfindings 1: fault 1; P1 1\\n$`));

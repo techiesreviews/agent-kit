@@ -26,8 +26,8 @@ detail](#the-steps-in-detail) below hold what each step uses and when it is done
    T3 helper in its own worktree.
    The helper builds, runs the quick checks and writes one proof line per "Done when" item, what it
    really tried on the real thing (`Done when <n>: met — <proof>`: the test that failed first, the command
-   and what it printed, what it clicked on the preview), in its report and the PR text. Checks passing is
-   not proof on its own; a bug fix shows its failing test first. A change to what a person sees gets
+   and what it printed, what it clicked on the preview), in its private report. Only the results go in the PR.
+   Show the failing test first for a bug fix. A change to what a person sees gets
    `kit ux`, the automatic UX check, before it lands.
 5. **Land.** `kit pr`: the checks, the UX check's result for a visible change, the main review, the
    second look, GitHub's checks, merge. A direct project is live here.
@@ -152,11 +152,11 @@ undoes a newer rule.
 
 ## Review loop
 
-<!-- review-loop:start v5 -->
+<!-- review-loop:start v6 -->
 - Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
-- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `second look: skipped (<reason>)`, never a silent swap. For a big or risky change, `kit review --second gpt` asks GPT.
+- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `Second look: skipped.` The reason stays in the local log. For a big or risky change, `kit review --second gpt` asks GPT.
 - The builder checks each finding and its severity itself (blocker, should or nit), downgrades the rare-path ones, fixes with the smallest change, and declines with evidence.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
@@ -167,8 +167,7 @@ undoes a newer rule.
 `kit pr` counts the fix rounds from the review records (each earlier head at which a review, Claude's or a second
 look, left a finding above a nit), and the second look follows the same budget: once it is used, only blockers block
 (TOOLS-287). Known gap since the factory cut (2026-11-15): nothing hands a helper's declined findings to the next
-review: a decline goes, with its reason, in the helper's report and the PR text, and the lead waives a declined
-finding by id.
+review. Give the reason in the private report. The lead can waive a declined finding by id.
 
 A diff with no change has nothing to review and a reviewer whose CLI crashes counts as unavailable (`kit review --help`);
 what the PR's review block says after a rebase, and how a lead answers a builder's rounds: the README's Review loop
@@ -192,7 +191,7 @@ for all of Lex's projects.
 | Builder, every build | `claude-opus-5-5`, high; medium for small docs/CSS (TOOLS-514) | a T3 helper thread with the `kit brief` output (Lex, 2026-11-13: Opus builds everything) |
 | Review, every change | `claude-opus-5-5`, high | `claude-sonnet-5-5` when Opus co-authored the commits (Lex, 2026-12-12); `kit review` (`ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
 | Second opinion: a big or risky change, on purpose | `gpt-6.1-sol`, high, through Codex (GPT may review since 2026-11-09, Lex) | `kit review --second gpt [--pr N]`: the kind's GPT model from [`second-look.json`](../second-look.json), even when the PR already had its GPT look (never for a docs-only change), and no other model in its place; it is the PR's second look, which `kit pr` reuses on the same HEAD |
-| Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block and get fix rounds like Claude's, and the PR says which model looked. Cost guard: GPT never for a docs-only change (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`, even when the project sets `paths.docs`) and once per PR, except as the last resort after the free OpenCode model fails (Lex, 2026-11-12); a model that cannot run hands over to the next; none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`): `second look: skipped (<reason>)`. The whole order and its limits: `kit review --help`. The lead updates the table when new models appear |
+| Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block and get fix rounds like Claude's, and the PR says which model looked. Cost guard: GPT never for a docs-only change (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`, even when the project sets `paths.docs`) and once per PR, except as the last resort after the free OpenCode model fails (Lex, 2026-11-12); a model that cannot run hands over to the next; none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`): the local log gives the reason and the PR says `Second look: skipped.` The whole order and its limits: `kit review --help`. The lead updates the table when new models appear |
 | UX and design review | `claude-opus-5-5`, medium | `kit ux` (step 4) |
 
 Sol never builds. `kit review` counts GPT and Grok reviews per week for the whole computer and refuses at the limit; on
@@ -277,7 +276,7 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   name. A visible change (one matching `paths.visible`) gets `kit ux` once it is built and the
   feature list is updated: the builder fixes what it calls broken or looks off, or says why not.
 - **Decides:** the builder, inside the card's scope; anything outside it goes back to the lead.
-- **Proof:** one proof line per Done when item in the report and the PR text (step 4 of
+- **Proof:** one proof line per Done when item in the private report and only the results in the PR (step 4 of
   [the road](#the-road-seven-steps)).
 - **Closing a ticket file:** `status: closed` needs a `## Done (YYYY-MM-DD)` with one line per `## Done when` item,
   `Done when <n>: met — <evidence>` (a builder whose item is not met writes `not met — <why>` and leaves it open);
@@ -302,16 +301,17 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
 - **Waivers** (lead only): `--waive "<reason>"` for the findings that stop the landing (above P3; once the fix rounds
   are used up, only P0 and P1) names each by id (`--waive "R1-2, SL-1: <reason>"`) or starts with their number
   (`--waive "2 findings: <reason>"`); a finding it leaves out, or one new at a head a rebase brought, stops `kit pr`
-  with a plain reason. P3 findings, test gaps and docs wording need no names; the waiver text stays in the PR. A project
+  with a plain reason. P3 findings, test gaps and docs wording need no names; the waiver reason stays local. A project
   with a feature list (`featureList` in the settings) stops a visible change unless it updated the list or its Done
   says `Feature list: no change (<reason>)`.
 - **Browser runs on a busy machine:** `kit pr`'s browser step runs one at a time per machine; a failed spec file the
-  change did not touch is rerun once alone and, passing alone, lands as `flaky under load: <file>` (the weekly
+  change did not touch is rerun once alone. If it passes, the local result names the file and the PR counts the retry (the weekly
   `kit sweep` names a file flaky 3 or more times in 7 days: give it a fix card). The locks, timing files and what
   `kit pr` reads from the project's specs command: the README's Browser runs section.
 - **Evidence:** the main root's `.scratch/reviews/<owner>/<time>/`, with `findings.json` listing each finding's kind
-  (real fault, mismatch with the ticket, timing/race, style); a helper's declined findings and their reasons are in its
-  report and the PR text.
+  (real fault, mismatch with the ticket, timing/race, style). Keep reviewer notes and reasons in the private report.
+  On every repository, GitHub gets the verdict, validated IDs, outcomes, counts and check results. See the
+  [review loop](../README.md#review-loop) for the local files and how to verify the first submission.
 - **Never:** a raw `git push` to the release branch (or a landing branch that is also the release branch, like a live
   site); the hook refuses it, naming `kit pr` (`directPush.paths` notes excepted).
 - **Done when:** the PR is merged into the landing branch; on Orbit `kit pr` moves the card to Done with the PR and its

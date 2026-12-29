@@ -89,7 +89,6 @@ test("kit pr with no ticket keeps no notes and closes nothing", async t => {
   assert.equal(ticket.path, undefined);
   assert.equal(ticket.cardKey, null);
   assert.equal(ticket.keepsNotes, false);
-  ticket.noteFollowups(["- later"]);
   assert.equal(await ticket.land({ pr: "https://github.com/x/y/pull/1", sha: "abc" }), null);
   assert.equal(await ticket.queued({ pr: "https://github.com/x/y/pull/1", number: "1", folder: root, comment: async () => {} }), null);
 });
@@ -113,7 +112,7 @@ test("kit pr in a files project takes a card's brief as a file, as before: no ca
   assert.equal(ticket.path, brief);
 });
 
-test("on Orbit kit pr reads a KEY into its run folder's brief and closes the card on landing with its follow-ups", async t => {
+test("on Orbit kit pr reads a KEY into its run folder's brief and closes the card on landing", async t => {
   const o = await orbitProject(t);
   const { root, settings } = project(t, orbitSettings);
   const task = o.card({ title: "Straight from the card", description: "Claimed by: kit-1\n\nDone when: it works." }, "In Progress");
@@ -125,40 +124,38 @@ test("on Orbit kit pr reads a KEY into its run folder's brief and closes the car
   assert.ok(existsSync(join(folder, "KIT-1.md")));
   assert.ok(!existsSync(join(root, ".scratch/kit-tickets/KIT-1.md")), "kit pr never saves a worktree brief");
   assert.match(readFileSync(join(root, ticket.path!), "utf8"), /^---\ntitle: Straight from the card\norbit: KIT-1\n/);
-  ticket.noteFollowups(["- R1-3 (P2): tidy the loop"]);
   const landed = await ticket.land({ pr: "https://github.com/x/y/pull/7", sha: "abcdef0" });
   assert.equal(landed?.line, "card: KIT-1 Done (https://github.com/x/y/pull/7)");
   assert.equal(landed?.suffix, " (card KIT-1 Done)");
   assert.equal(o.orbit.statusOf(task), "Done");
   const notes = o.orbit.comments[task.id].map((note: { body: string }) => note.body).join("\n");
   assert.match(notes, /Landed in https:\/\/github\.com\/x\/y\/pull\/7 \(merge commit abcdef0\)/);
-  assert.match(notes, /Follow-ups from https:\/\/github\.com\/x\/y\/pull\/7:\n- R1-3 \(P2\): tidy the loop/);
+  assert.doesNotMatch(notes, /Follow-ups from/);
 });
 
-test("on Orbit a queued PR leaves the card open and puts its follow-ups on the card, or in a PR comment when Orbit refuses them", async t => {
+test("on Orbit a queued PR leaves the card open and keeps its UX notes local when Orbit refuses them", async t => {
   const o = await orbitProject(t);
   const { root, file, settings } = project(t, orbitSettings);
   const task = o.card({ title: "Queued", description: "Claimed by: kit-1\n\nDone when: it works." }, "In Progress");
-  const brief = file(".scratch/kit-tickets/KIT-1.md", "---\ntitle: Queued\norbit: KIT-1\n---\n\n### UX follow-ups\n\n- the button sits low\n");
+  const brief = file(".scratch/kit-tickets/KIT-1.md", "---\ntitle: Queued\norbit: KIT-1\n---\n\n### Review follow-ups\n\n- LOCAL_ONLY_672\n\n### UX follow-ups\n\n- the button sits low\n");
   const ticket = await prTicket({ root, settings, ticket: brief, who: "kit-1", folder: root, env: o.env });
-  ticket.noteFollowups(["- R1-1 (P2): name the step"]);
   const posted: string[] = [];
   const queued = await ticket.queued({ pr: "https://github.com/x/y/pull/8", number: "8", folder: root, comment: async (path: string) => { posted.push(path); } });
   assert.equal(queued?.line, "card: KIT-1 stays open: nothing here waits for the queue; run kit ticket update KIT-1 --status Done once #8 lands");
   assert.equal(queued?.words, "; card KIT-1 stays open: close it once #8 lands");
   assert.equal(o.orbit.statusOf(task), "In Progress");
-  assert.equal(o.orbit.comments[task.id][0].body.replace(/^\d{4}-\d{2}-\d{2} /, ""), "Follow-ups from https://github.com/x/y/pull/8:\n- R1-1 (P2): name the step\n- the button sits low");
+  assert.equal(o.orbit.comments[task.id][0].body.replace(/^\d{4}-\d{2}-\d{2} /, ""), "Follow-ups from https://github.com/x/y/pull/8:\n- the button sits low");
   assert.deepEqual(posted, []);
 
   o.orbit.controls.refuseComments = /Follow-ups/;
   const again = await prTicket({ root, settings, ticket: brief, who: "kit-1", folder: root, env: o.env });
   const refused = await again.queued({ pr: "https://github.com/x/y/pull/8", number: "8", folder: root, comment: async (path: string) => { posted.push(path); } });
-  assert.match(refused!.line, /; run kit ticket update KIT-1 --status Done once #8 lands \(its follow-ups were not added: .*; they are in a PR comment\)$/);
-  assert.deepEqual(posted, [join(root, "card-followups.md")]);
-  assert.equal(readFileSync(posted[0], "utf8"), "Follow-ups for card KIT-1 (Orbit did not take them):\n- the button sits low\n");
+  assert.match(refused!.line, /; run kit ticket update KIT-1 --status Done once #8 lands \(its follow-ups were not added: .*; they are only in .*card-followups\.md\)$/);
+  assert.deepEqual(posted, []);
+  assert.equal(readFileSync(join(root, "card-followups.md"), "utf8"), "Follow-ups for card KIT-1 (Orbit did not take them):\n- the button sits low\n");
 });
 
-test("on Orbit a queued PR from a KEY adds only its review follow-ups: the run folder's brief adds none of its own", async t => {
+test("on Orbit a queued PR from a KEY never copies its saved brief back to the card", async t => {
   const o = await orbitProject(t);
   const { root, settings } = project(t, orbitSettings);
   const task = o.card({ title: "From a key", description: "Claimed by: kit-1\n\n### UX follow-ups\n\n- the button sits low\n\nDone when: it works." }, "In Progress");
@@ -167,11 +164,9 @@ test("on Orbit a queued PR from a KEY adds only its review follow-ups: the run f
   const ticket = await prTicket({ root, settings, ticket: "KIT-1", who: "kit-1", folder, env: o.env });
   assert.match(readFileSync(join(root, ticket.path!), "utf8"), /### UX follow-ups\n\n- the button sits low/, "the brief holds the card's own UX line");
   const before = readFileSync(join(root, ticket.path!), "utf8");
-  ticket.noteFollowups(["- R1-1 (P2): x"]);
   await ticket.queued({ pr: "https://github.com/x/y/pull/9", number: "9", folder, comment: async () => {} });
   assert.equal(readFileSync(join(root, ticket.path!), "utf8"), before);
-  assert.deepEqual(o.orbit.comments[task.id].map((note: { body: string }) => note.body.replace(/^\d{4}-\d{2}-\d{2} /, "")),
-    ["Follow-ups from https://github.com/x/y/pull/9:\n- R1-1 (P2): x"]);
+  assert.deepEqual(o.orbit.comments[task.id] ?? [], []);
 });
 
 test("the files adapter writes follow-ups into the ticket's last Done section, once", () => {

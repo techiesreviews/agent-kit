@@ -28,7 +28,32 @@ test("a clean review passes with nothing said, and the verdict is approved with 
   assert.ok(g.verdict({ review: true, tier: "full", base: "dev", head })!.block.endsWith(`\n\nReviewed head: ${head}\n<!-- /review-loop -->`));
   const empty = gate();
   empty.nothingToReview();
+  assert.throws(() => empty.verdict({ review: true, head: ["a".repeat(40)] }), /invalid reviewed commit/);
   assert.ok(empty.verdict({ review: true, tier: "full", base: "dev", head })!.block.endsWith(`is empty).\n\nReviewed head: ${head}\n<!-- /review-loop -->`));
+});
+
+test("the PR verdict accepts no prose from models, old ids, second looks or skip reasons", () => {
+  const empty = gate();
+  empty.nothingToReview();
+  assert.doesNotMatch(empty.verdict({ review: true, tier: "full", base: "LOCAL_ONLY_672" }).block, /LOCAL_ONLY_672/);
+  for (const skip of [false, true]) {
+    const g = gate(), secret = "LOCAL_ONLY_672", finds = [nit(secret)];
+    const previous = record(1, finds, { model: "claude-" + secret });
+    previous.findings[0].id = "R1-2 " + secret;
+    const next = record(2, finds);
+    next.marks.set(previous.findings[0].id, { status: "open", reason: secret });
+    g.weigh({ second: false, findings: finds, chain: [previous, next], rounds: () => 0 });
+    if (skip) g.secondLookSkipped(secret);
+    else {
+      g.secondLookModel("gpt-" + secret);
+      g.weigh({ second: true, findings: finds, chain: [], rounds: () => 0 });
+    }
+    const { block } = g.verdict({ review: true, tier: "full", base: "dev", head: "a".repeat(40) });
+    assert.doesNotMatch(block, /LOCAL_ONLY_672/);
+    assert.match(block, /\| unknown \| nit \| still open \|/);
+    assert.match(block, /Verdict: approved/);
+    assert.match(block, skip ? /Second look: skipped/ : /Second look: complete \(model unknown\)\./);
+  }
 });
 
 test("a blocker with no waiver stops the landing; nits alone go to follow-ups", () => {
@@ -104,8 +129,8 @@ test("the verdict says what the review did when there was none to make", () => {
   const nothing = gate();
   nothing.nothingToReview();
   assert.deepEqual(nothing.verdict({ review: true, tier: "full", base: "dev" }), {
-    line: "Review: nothing to review (the diff against dev is empty).",
-    block: "<!-- review-loop -->\nReview: nothing to review (the diff against dev is empty).\n<!-- /review-loop -->" });
+    line: "Review: nothing to review (the diff is empty).",
+    block: "<!-- review-loop -->\nReview: nothing to review (the diff is empty).\n<!-- /review-loop -->" });
   const docs = gate();
   docs.secondLookModel("gpt-6.1-sol");
   docs.weigh({ second: true, findings: [], chain: [], rounds: () => 0 });

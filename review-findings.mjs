@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
+import { defaultReviewers } from "./model-names.mjs";
 
 export const FIX_ROUNDS = 3;
 export const afterFixRounds = rounds => rounds >= FIX_ROUNDS;
@@ -224,9 +225,13 @@ export function countsLine({ findings, counts, unreadable }) {
   return `findings ${findings.length}${findings.length ? `: ${nonzero(counts.kind)}; ${nonzero(counts.severity)}` : ""}`;
 }
 
-// A public report is built from counts, never by trimming a reviewer's free text.
+// A model can come from an environment override or an old review record. Only publish known labels.
+const reviewers = new Set([...defaultReviewers, "gpt-6.1-sol", "grok-4.7", "opencode/deepseek-v4.1-flash-free"]);
+export const publicModel = model => reviewers.has(model) ? model : "unknown";
+
+// Build every GitHub review from counts, even when the repository is private.
 export function publicReview(report, model, second, earlier = []) {
   const record = findingsRecord(report, {}, earlier);
   const outcome = record.unreadable ? "unreadable" : "complete";
-  return `${second ? "Second look" : "Review"}: ${outcome}\nModel: ${model || "unknown"}\n${countsLine(record)}\n`;
+  return `${second ? "Second look" : "Review"}: ${outcome}\nModel: ${publicModel(model)}\n${countsLine(record)}\n`;
 }

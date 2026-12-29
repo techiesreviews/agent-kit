@@ -7,7 +7,7 @@ import { dirname } from "node:path";
 import { failedSpecs, isTiming, listedSpecs, nothingSelected, timingList, wholeReport } from "./browser-runs.mjs";
 
 /**
- * The browser specs of one landing, as lines for the PR body, and the files forgiven as flaky under load.
+ * The browser specs of one landing, as lines for the local record, and the files forgiven as flaky under load.
  *
  * One full run per machine at a time (the full-run lock in the kit's state folder, waited for); a project whose
  * specs open no browser says `"specs": { "browser": false }` and takes no such lock. With a `timing` list
@@ -35,12 +35,12 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     listed = listedSpecs(list);
     // An empty list counts as nothing selected only when the command says so; any other output is unreadable.
     if (!listed.length && !nothingSelected(list)) throw new Error(`kit specs --list named no spec files and did not say none were selected (${result(list)})`);
-    if (!listed.length) return { lines: [`- kit ${base.join(" ")}: ${result(list)}`], flaky };
+    if (!listed.length) return { lines: [`- kit ${base.join(" ")}: ${result(list)}`], flaky, empty: true };
     alone = listed.filter(file => isTiming(file, timing));
     if (alone.length) main = listed.length > alone.length ? ["specs", ...listed.filter(file => !alone.includes(file))] : null;
   }
   // While the quiet lock is held, every run says so to the kit jobs it starts (KIT_QUIET_HOLDER).
-  let quiet;
+  let quiet, empty = false, unlocked = false;
   const runEnv = () => ({ ...full?.env, ...(quiet && { KIT_QUIET_HOLDER: String(process.pid) }) });
   // A run's failed files, with the highest load seen while it ran; a failed run that did not report every file
   // it ran (a crash, a server that never started) fails as before.
@@ -50,7 +50,10 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     let ran;
     try { ran = await io.exec(argv, runEnv()); } finally { clearInterval(timer); }
     lines.push(`- kit ${label}: ${result(ran.text)}`);
-    if (ran.status === 0) return [];
+    if (ran.status === 0) {
+      if (argv === base && nothingSelected(ran.text)) empty = true;
+      return [];
+    }
     const files = failedSpecs(ran.text);
     if (!files.length || !wholeReport(ran.text, expected)) throw new Error(io.failure(ran));
     return files.map(file => ({ ...file, load: Math.max(peak, loadavg()[0]) }));
@@ -58,6 +61,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
   const blame = file => failed.push(`${file} (this change touches it)`);
   // A machine without flock runs the specs as before, unlocked, and says so.
   const noFlock = () => {
+    unlocked = true;
     const line = "specs: problem: flock is not installed, so browser runs are not kept one at a time (install util-linux)";
     if (!lines.includes(`- ${line.slice("specs: ".length)}`)) { log(line); lines.push(`- ${line.slice("specs: ".length)}`); }
   };
@@ -107,5 +111,5 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     await full?.release();
   }
   if (failed.length) throw new Error(`${failed.length} spec file${failed.length === 1 ? "" : "s"} failed: ${failed.join(", ")}`);
-  return { lines, flaky };
+  return { lines, flaky, ...(empty && { empty }), ...(unlocked && { unlocked }) };
 }

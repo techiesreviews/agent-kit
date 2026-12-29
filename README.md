@@ -75,10 +75,27 @@ only a small launcher and its own settings; the kit itself lives here, once.
 
 ## Review loop
 
-On public repositories, `kit review --pr` and `kit pr` post the outcome, model and counts for each review.
-The PR also records the reviewed commit so the release check can verify it. The full report, findings,
-follow-ups and waiver reasons stay local. The kit includes details in comments, the PR's findings table
-and ticket updates only when GitHub confirms the repository is private.
+`kit review --pr` and `kit pr` use the same format on every repository, even when GitHub cannot
+report its visibility. A review comment shows whether the report was readable, a known model name
+(or `unknown`) and counts. A complete report can still contain blockers. The PR's review block
+gives the verdict and the exact commit for the release check. The findings table uses IDs, severity
+and fixed outcomes. Follow-ups and waivers show counts. When a PR enters the queue, the waiver says `Queued`.
+
+The Tests section lists which checks ran, which were skipped and whether any spec files needed
+a retry. The run folder under `.scratch/pr/` holds `local-checks.md` with commands and output details,
+and `local-follow-ups.md` when there are notes. Full reviews stay under `.scratch/reviews/` in
+the main checkout. Kit keeps review notes out of tracked tickets and card updates. If Orbit refuses
+a queued brief's UX notes, Kit saves them in the run folder and prints the file name.
+
+**Before the first PR using a new Kit version**, verify the actual outgoing requests with the fake
+GitHub tests in `tests/kit-pr-cases.ts` and `tests/kit-review.test.ts`. Check the first create or update,
+both review comments and retries. Editing an unsafe post afterward can leave it in GitHub history.
+For Kit's own PR, set `KIT_HOME` to the absolute path of the tested checkout. In a consuming project
+such as Draw on Screen, use that same verified version once authorized. Check `scripts/agents/kit --home`
+and the Kit commit before running the project's doctor, independent review and normal landing checks.
+Keep the same `KIT_HOME` for every command, including `kit go` and retries. Check the title, commit
+subjects, tracked changes and human sections separately. Kit publishes these as project content.
+A dry run shows the proposed opening text only. Neither `--no-merge` nor `review --pr` is a preview.
 
 When a change needs a fresh review, `kit pr` checks the weekly allowance before running project tests.
 It reserves a review only when the reviewer starts, so another run can still use the last slot during tests.
@@ -92,13 +109,14 @@ findings ledger in the PR, and an out-of-budget run is reported, never approved.
 `docs/kitchen.md`; briefs carry it and `kit init` points projects at it. Its last step is a retro: a finding that came back
 becomes a check the kit runs every time, listed in `docs/repeat-findings.md`.
 
-The PR's review block says "Verdict: pending" while a new head (after a "behind" rebase) is reviewed and "not approved" when that review stops the landing or does not finish; a review with only nits is reused after a rebase with the same patch; the ledger lists the second look's findings as SL-<n> rows; an out-of-budget report counts every open item and shows the builder's declined findings with their reasons. A second look that no model could take is written into the PR block as "second look: skipped (<reason>)"; one that ran is named there in plain words, such as "Second look by gpt-6.1-sol (GPT through Codex).". An out-of-budget should lands as a follow-up. A look that read another commit than the pushed one (a commit made in the worktree while kit pr ran) stops the landing; the next run pushes and reviews that commit (TOOLS-662).
+The PR's review block says "Verdict: pending" while a new head (after a "behind" rebase) is reviewed and "not approved" when that review stops the landing or does not finish; a review with only nits is reused after a rebase with the same patch; the ledger lists the second look's findings as SL-<n> rows; the private report for an exhausted budget counts every open item and shows the builder's declined findings with their reasons. A second look that no model could take appears as "Second look: skipped." with the reason in the local log; one that ran is named there in plain words, such as "Second look by gpt-6.1-sol (GPT through Codex).". An out-of-budget should lands as a follow-up. A look that read another commit than the pushed one (a commit made in the worktree while kit pr ran) stops the landing; the next run pushes and reviews that commit (TOOLS-662).
 
-After a merge from the base, the "changes since the last review" file lists only the branch's own commits (merges left out, so a conflict fixed inside a merge commit is not in it). A lead who lands a builder's branch answers the builder's rounds, so the PR line counts them and names every model the rounds used. A ticket's risk comes from its title and its whole text (an Orbit card's description and Done when line too) and the files it names, never from the follow-ups `kit pr` adds later.
+After a merge from the base, the "changes since the last review" file lists only the branch's own commits (merges left out, so a conflict fixed inside a merge commit is not in it). A lead who lands a builder's branch answers the builder's rounds, so the PR line counts them and names every model the rounds used. A ticket's risk comes from its title and its whole text (an Orbit card's description and Done when line too) and the files it names, excluding earlier follow-up notes.
 
-`kit pr` counts the fix rounds from the review records (TOOLS-287): each earlier head of the branch at which a review left a finding above a nit, Claude's rounds (the chain of `findings.json` records) and the branch's earlier second looks alike. Reviews at the same head (both looks, or a round after a decline) are one round, and a clean or nits-only review calls for no fix and counts none. Once 3 are used (5 for a risky change), only blockers (P0, P1) block, for both looks, and the shoulds left land as follow-ups for Lex, never as approval. The count survives a rebase that keeps the patch only while the head stays (Claude's review is reused, and the second looks are found from the head it saw); the next commit after it starts the count again, as Claude's review starts again at round 1 once the old head is gone from the history. A rebase that changes the patch starts it again at once, and so does any rebase in the docs tier, which has no Claude review to anchor it. Rounds the cut `kit fix` saved (`.scratch/kit-fix`) still count. A lead may give `--waive` more than once: ids count in any of the reasons, and counts add up (once any reason names an id, the counts are not read). Nor does anything hand a helper's declined findings to the next review any more (`kit fix` set `ASE_REVIEW_DECLINED` and saved them; `kit review` no longer reads it, TOOLS-293): a decline goes, with its reason, in the helper's report and the PR text, and the lead waives it by id.
+`kit pr` counts the fix rounds from the review records (TOOLS-287): each earlier head of the branch at which a review left a finding above a nit, Claude's rounds (the chain of `findings.json` records) and the branch's earlier second looks alike. Reviews at the same head (both looks, or a round after a decline) are one round, and a clean or nits-only review calls for no fix and counts none. Once 3 are used (5 for a risky change), only blockers (P0, P1) block, for both looks, and the shoulds left land as follow-ups for Lex, never as approval. The count survives a rebase that keeps the patch only while the head stays (Claude's review is reused, and the second looks are found from the head it saw); the next commit after it starts the count again, as Claude's review starts again at round 1 once the old head is gone from the history. A rebase that changes the patch starts it again at once, and so does any rebase in the docs tier, which has no Claude review to anchor it. Rounds the cut `kit fix` saved (`.scratch/kit-fix`) still count. A lead may give `--waive` more than once: ids count in any of the reasons, and counts add up (once any reason names an id, the counts are not read). Nor does anything hand a helper's declined findings to the next review any more (`kit fix` set `ASE_REVIEW_DECLINED` and saved them; `kit review` no longer reads it, TOOLS-293): a decline goes, with its reason, in the helper's private report, and the lead waives it by id.
 
-On private repositories, a `--ticket` file outside the repo, or one git ignores (a brief `kit brief` wrote into `.scratch`), gets the follow-ups written into it and no commit, and no commit names its commits; the PR body and comment hold the follow-ups as for any ticket (TOOLS-337).
+Kit also saves full follow-ups in a local `--ticket` brief outside the repository or ignored by Git.
+It makes no commit for that brief.
 
 Known limits (waived follow-ups): a review that leaves an id out is rejected as incomplete: run `kit review` again by hand. The fix brief points at the newest complete review.
 
@@ -108,7 +126,7 @@ The OpenCode second look reads only: it may read, search and list files, nothing
 
 For projects with browser tests, `kit pr` runs the main review after the other local checks and before
 the browser tests. A blocking finding stops the run before the push. Once the tests pass, the kit posts
-the report on the PR and runs the second look. If the commit changes during testing, run `kit pr` again.
+the review outcome and counts on the PR and runs the second look. If the commit changes during testing, run `kit pr` again.
 After a rebase, a clean review or one with only nits can carry over if the same paths changed and each
 file matches the review in both versions, before and after the edit. File modes and spaces count.
 If an upstream commit changed another line of a file you edited, the kit reviews it again.
@@ -131,8 +149,8 @@ and reuses it for nested calls. A browser started outside kit or hidden in an un
 can still overlap another run. These locks need `flock` and do not apply on Windows.
 
 `kit pr` runs one browser step at a time per machine. A waiting job shows who holds the lock and since when. A
-failed spec file the change did not touch is rerun once alone: passing alone, it lands as `flaky under load: <file>` on
-the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the change touched must pass in the full run,
+failed spec file the change did not touch is rerun once alone. If it passes, the local `RESULT:` line and
+`flaky.jsonl` name the file. The PR shows the retry count. A file the change touched must pass in the full run,
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
 rest, each alone; with a `timing` list the selection is listed first, and a change that selects nothing takes no lock.
 While a timing file or rerun holds the quiet lock, new jobs wait. Jobs already running carry on.
@@ -202,8 +220,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   - `kit next`: the Board drive schedule picks the next cards; `kit ticket list` shows them. A ticket in a `group:`
     is briefed one at a time, or the whole group as one `kit brief --task`.
   - `kit heartbeat`: the Board drive schedule (a T3 `schedule_task` every 2 hours) checks the helper threads.
-  - `kit pr` on a merge queue leaves the card open and says to close it once the PR lands, with its follow-ups on the
-    card at once (no slice waits for the queue any more).
+  - `kit pr` on a merge queue leaves the card open and says to close it once the PR lands, with the brief’s UX notes on
+    the card at once. Review notes stay local.
 - `kit version` stays as an inside helper: `kit doctor` shows the kit's commit and age, and the doctor's kit home check
   still runs it. A file in `kit.d/` whose header says `# kit-inside: <summary>` runs by name and stays out of the list.
 
@@ -213,8 +231,8 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   delegated child from the ticket, the project's settings and the rules: owner, worktree setup, pins, commands and
   evidence, the house rules, the wait rule, the skills for the ticket's files (the skills map, `skills.json`), the
   talk style (plain English; very short English with `KIT_TALK_STYLE=en`) and the report's last line. A build brief also carries the grill and prototype step and
-  asks for proof lines: per "Done when" item, what the builder really tried on the real thing, in its report and the
-  PR text. It ends with a marker line, `kit-brief: <kit version> <ticket> <stage>`.
+  asks for proof of each "Done when" item in the private report. Only the results go in the PR.
+  It ends with a marker line, `kit-brief: <kit version> <ticket> <stage>`.
   A lead passes it to `delegate_task`; a rule changes once, here. The ticket may be an Orbit card key in any project; in
   one that keeps ticket files the kit neither claims nor closes the card, so the build brief has the builder ask the lead
   to close it after the merge.
@@ -717,7 +735,7 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
   cut, opens the PR and, once CI passes, lands it with `gh pr merge --merge --match-head-commit <head>`: a merge
   commit, never a rebase, squash or cherry-pick. `--no-merge` only opens it and names the `kit pr` run that lands it:
   the same options (a waiver, the ticket, the title) without `--no-merge`, never a `gh pr merge` command to run by hand
-  (TOOLS-360). If the run moved the cut (by merging main, or by a follow-ups commit), the line first does a
+  (TOOLS-360). If merging main moved the cut, the line first does a
   `git reset --keep` back to where the run started: origin/dev in an ordinary release (see "Re-cutting a release"
   above). A dry run
   without `--no-merge` says the real run lands it as a merge commit. The line
@@ -772,13 +790,12 @@ two split, the next release conflicted, and a "sync main into dev" PR had to be 
   stops with the same merge to make by hand. Kit makes its own merge dated by its parents, so a rerun on the same dev
   and main makes the same commit and one on a newer dev or main makes it again there. The empty diff has nothing to
   review, so the review and the second look say so, and CI still gates the merge. A branch with work of its own is
-  refused, with advice to cut a new branch at `origin/dev`. Kit's own follow-ups commits on the merge (a run with
-  `--ticket <tracked file>` that stopped short of landing, `--no-merge` among them, writes the review's notes there) are no such work (TOOLS-352): only
+  refused, with advice to cut a new branch at `origin/dev`. Kit still recognizes older ticket-only follow-up commits (TOOLS-352), only
   one-parent commits with kit's exact message that change the ticket alone, held by neither dev nor main, on a merge
   dev does not hold.
   A rerun sets them aside while it weighs the merge or makes it again, then puts them back on it (`sync: kit's own
   follow-ups commit <sha> from an earlier run stays on the merge`); one that no longer applies on a merge made again
-  (each is put back on its own) is left out, as the PR's comments hold its notes. It needs `branches.release` apart from `branches.land`.
+  (each is put back on its own) is left out. The original commit keeps its notes. It needs `branches.release` apart from `branches.land`.
 - A merge of main into dev made by hand (TOOLS-341): when the branch's tip is a merge whose first parent is
   `origin/dev` and whose second is in main's history, `kit pr --sync-main` lands that merge as it was made, never made
   again: at once when it changes dev's files, and, when it keeps them, only once kit's own merge fails. Its diff

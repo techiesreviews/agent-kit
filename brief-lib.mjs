@@ -114,7 +114,7 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
         ...(card && !onOrbit(settings) ? [`\`kit pr\` does not close the card in this project (it keeps ticket files): put this line in your report: "Lead: close ${ticket} (Done, with a dated note naming the PR and its merge SHA)".`] : []),
       ] : [
         // kit fix, which handed declined findings to kit review, was cut (TOOLS-235): nothing passes them on yet.
-        "For each finding you decline, give it with its reason in your report and the PR text: the next review does not see it yet, so it may report the finding again; answer it the same way, and the lead waives it by id.",
+        "Keep each declined finding and your reason in the private report. The next review may raise it again. The lead can waive it by id.",
         task ? "The findings are in the newest complete review's `findings.json` under the main checkout's `.scratch/reviews/<owner>/` (a record marked `incomplete: true` is not one) (the note below holds the task)."
           : "The findings are in the note below, else in the newest complete review's `findings.json` under the main checkout's `.scratch/reviews/<owner>/` (a record marked `incomplete: true` is not one).",
       ]),
@@ -146,7 +146,7 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
     "Paid skills never go in a repo: name a skill, never copy its text (`skill-guard.mjs` runs in `kit pr`).",
     `Second look: ${lookModels(order)}; ${reviewersRule}; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails; \`second look: skipped (<reason>)\` when none can run.`,
     // kit pr counts the fix rounds from the review records (TOOLS-287).
-    `\`kit pr\` counts your fix rounds from your reviews (each earlier review, Claude's or a second look, that left a finding above a nit): within the budget a blocker or should blocks; once it is used only blockers (P0, P1) block, for Claude's review and the second look alike, and the shoulds left go to the lead. P3 findings and test gaps never block. Fix with the smallest change, or decline with evidence in your report and the PR text (the next review does not see a decline yet); once you have used 3 fix rounds (5 for a risky change), hand what is left to the lead with both sides, who may land with \`ASE_OWNER=<lead> scripts/agents/kit pr … --waive "<id>: <reason>"\`; say so in ${task || card ? "your report" : "the ticket's Done"}.`,
+    `\`kit pr\` counts your fix rounds from your reviews (each earlier review, Claude's or a second look, that left a finding above a nit): within the budget a blocker or should blocks; once it is used only blockers (P0, P1) block, for Claude's review and the second look alike, and the shoulds left go to the lead. P3 findings and test gaps never block. Fix with the smallest change, or decline with evidence in your private report (the next review does not see a decline yet); once you have used 3 fix rounds (5 for a risky change), hand what is left to the lead with both sides, who may land with \`ASE_OWNER=<lead> scripts/agents/kit pr … --waive "<id>: <reason>"\`; say so in ${task || card ? "your report" : "the ticket's Done"}.`,
     "Anything a person sees: No toasts or explainers; show state on the control itself. Reuse the theme tokens and components.",
     "House rules beat skill advice: where a skill suggests something a house rule forbids (a toast, say), the house rule wins.",
     "Commits use the repo's or the machine's set git identity; never borrow another person's name.",
@@ -169,7 +169,7 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
     out.push("", "## Skills", `Use these for the parts of the ${task ? "task" : card ? "card" : "ticket"} they fit${family === "none" ? " (in the kit's own words; this model has no skills)" : ""}:`,
       ...skills.map(entry => `- ${skillLine(entry, family)}`));
   }
-  // A review's findings are posted to GitHub, so they stay plain English (reviewFormat's own line).
+  // Reviewers write for people, so their findings stay in plain English (reviewFormat's own line).
   out.push("", "## Talk style", reviewing ? plainEnglish : talkStyleLine(style));
   if (note) out.push("", "## Note from the lead", `Note from the lead: ${note}`);
   if (card) {
@@ -180,8 +180,8 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   if (reviewing) out.push(reviewFormat.trimEnd());
   else if (stage === "fix") out.push("Report each finding as fixed or declined (with the reason), the RESULT lines, and the new head.", "Last line: FIXED <n>, DECLINED <n>, head <SHA>.");
   else out.push(task
-    ? "Proof: for each thing the note asks for, one line: `<what>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `<what>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Put the same lines in the PR text."
-    : "Proof: for each \"Done when\" item, one line: `Done when <n>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `Done when <n>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Put the same lines in the PR text.",
+    ? "Proof: for each thing the note asks for, one line: `<what>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `<what>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Include the results in the PR. Keep reviewer notes, paths, waiver reasons and raw output out of the PR."
+    : "Proof: for each \"Done when\" item, one line: `Done when <n>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `Done when <n>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Include the results in the PR. Keep reviewer notes, paths, waiver reasons and raw output out of the PR.",
   "Report the proof lines, the RESULT lines, the PR URL and the merge SHA.", "Last line: PR <full URL>, head <SHA>, checks and reviews <state>.");
   out.push("", `kit-brief: ${version} ${ticket} ${stage}`);
   return out.join("\n");

@@ -1,10 +1,11 @@
 // kit pr's review gate: how the open findings of Claude's review and the second look are weighed, which ones a lead's
 // --waive lets through, and the verdict the PR says. kit pr runs the looks and does the GitHub side; everything here works
 // on what the looks found, so the gate is tested without a PR, a model or a project.
+import { publicModel } from "./review-findings.mjs";
 import { lookFamilyWords } from "./pr-tier.mjs";
 import { budgetReport, isNit, ledgerRows, modelsLine, prLine, renderLedger, roundLimit, secondLookRows, stoppingFindings, waiverCheck, waiverRefusal } from "./review-loop.mjs";
 
-// Short form of a finding for the console, PR body and PR comment; the ticket keeps the full text.
+// Short form for the local console. Full text stays in the review records.
 // The cut counts graphemes, so it never splits an emoji, flag or accented letter.
 const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
 export const findingsWord = count => `${count} open finding${count === 1 ? "" : "s"}`;
@@ -34,9 +35,9 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
     },
     // A diff with no change has nothing to review; the PR says so in place of a verdict.
     nothingToReview() { nothing = true; },
-    // No model could take the second look (`text` says why), or the model that took it.
-    secondLookSkipped(text) { secondSkipped = text; },
-    secondLookModel(model) { secondModel = typeof model === "string" && model ? model : null; },
+    // The skip reason stays in the local log.
+    secondLookSkipped() { secondSkipped = true; },
+    secondLookModel(model) { secondModel = publicModel(model); },
     /**
      * One look's open findings. `chain` is the look's review records (Claude's ids and what the builder declined; empty for a
      * second look), `rounds()` works out the fix rounds used (asked once per head: both looks share the budget), `saved` says the
@@ -94,9 +95,15 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       if (open.length && relaxed) budgetUsed = true;
       // A second look has no rounds to mark its findings, so its rows only say what the landing did with them; the builder's side stays the first look's.
       if (!second) declined = chain.flatMap(record => record.declined);
-      if (second) secondRows = secondLookRows(findings, { ids, waived: blocking });
+      if (second) secondRows = secondLookRows(findings, { ids, waived: blocking, details: false });
       // The PR line and the ledger come from the first review's own evidence and are written once both looks have passed.
-      else if (chain.length) summary = { rounds: chain.length, model: modelsLine(chain), rows: ledgerRows(chain) };
+      else if (chain.length) {
+        const rows = ledgerRows(chain, { details: false });
+        for (const row of rows) {
+          if (typeof row.id !== "string" || !/^R[1-9]\d{0,5}-[1-9]\d{0,5}$/.test(row.id)) row.id = "unknown";
+        }
+        summary = { rounds: chain.length, model: modelsLine(chain.map(({ model }) => ({ model: publicModel(model) }))), rows };
+      }
       return { lines, refusal: null, rest: findings.filter(item => !blocking.includes(item)), relaxed };
     },
     // Once both looks have run, the waiver is checked against every finding it lets through, so a count covers both looks
@@ -109,11 +116,12 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
     },
     /**
      * Rule: the PR says how it was reviewed. The line and the block (between review-loop markers) for this head, or null when
-     * there is nothing to say. `review` is whether the tier has Claude's review, `tier` the PR's tier, `base` the landing branch,
+     * there is nothing to say. `review` is whether the tier has Claude's review, `tier` the PR's tier,
      * `head` the commit the PR lands with, which the review covered apart from kit's own ticket commits on top: kit
      * release-check compares it with the commit that landed.
      */
-    verdict({ review, tier, base, head, privateRepo = true }) {
+    verdict({ review, tier, head }) {
+      if (head != null && (typeof head !== "string" || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(head))) throw new Error("invalid reviewed commit");
       // A tier with no Claude review (docs) still says what the second look did; with nothing to say, no block.
       const skippedTier = !review && !summary && !nothing && Boolean(secondModel || secondSkipped);
       if (!summary && !nothing && !skippedTier) return null;
@@ -123,18 +131,14 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       // A PR whose diff is empty was never reviewed: it says so in place of a verdict and a ledger.
       // A tier with no Claude review still shows what its second look found: the verdict and the ledger rows.
       const line = summary ? prLine({ ...summary, verdict })
-        : skippedTier ? `Review: Claude's review skipped (${tier} tier).${secondRows.length ? ` Verdict: ${verdict}.` : ""}`
-        : `Review: nothing to review (the diff against ${base} is empty).`;
+        : skippedTier ? `Review: Claude's review skipped (${tier === "docs" ? "docs" : "unknown"} tier).${secondRows.length ? ` Verdict: ${verdict}.` : ""}`
+        : "Review: nothing to review (the diff is empty).";
       // A second look that no model could take is said in the PR too, so the PR never reads as fully double-checked.
-      const skipped = secondSkipped ? `${secondSkipped}\n\n` : "";
+      const skipped = secondSkipped ? "Second look: skipped.\n\n" : "";
       // The model that took the second look, in plain words, so the PR says who looked after Claude.
-      const looked = secondModel ? `Second look by ${secondModel} (${lookFamilyWords(secondModel)}).\n\n` : "";
+      const looked = secondModel === "unknown" ? "Second look: complete (model unknown).\n\n"
+        : secondModel ? `Second look by ${secondModel} (${lookFamilyWords(secondModel)}).\n\n` : "";
       const headLine = head ? `\n\nReviewed head: ${head}` : "";
-      // The release check still needs the exact head. Ledger reasons and skip errors can quote findings.
-      if (!privateRepo) {
-        const second = secondSkipped ? "Second look: skipped." : looked.trim();
-        return { line, block: `<!-- review-loop -->\n${line}${second ? `\n\n${second}` : ""}${headLine}\n<!-- /review-loop -->` };
-      }
       const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}${headLine}\n<!-- /review-loop -->`
         : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}${headLine}\n<!-- /review-loop -->`;
       return { line, block };

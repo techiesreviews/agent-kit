@@ -98,7 +98,7 @@ test("timing files run after the rest, each alone under the quiet lock; nothing 
   assert.deepEqual(h.events, [`list ${full.join(" ")} --list`, "lock browser-run", "exec specs a.spec.ts", "lock quiet", "exec specs slow.spec.ts (quiet)",
     "release quiet", "release browser-run"]);
   const none = harness(t, () => { throw new Error("no run"); }, { list: "RESULT: ok specs none affected\n" });
-  assert.deepEqual(await none.run([], { timing: ["slow"] }), { lines: ["- kit specs --affected --base origin/dev: RESULT: ok specs none affected"], flaky: [] });
+  assert.deepEqual(await none.run([], { timing: ["slow"] }), { lines: ["- kit specs --affected --base origin/dev: RESULT: ok specs none affected"], flaky: [], empty: true });
   assert.deepEqual(none.events, [`list ${full.join(" ")} --list`]);
 });
 

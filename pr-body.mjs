@@ -3,6 +3,36 @@
 // The cap leaves room under the limit, and the body is measured in UTF-8 bytes: never fewer than the characters GitHub
 // counts, however it counts them, so a body under the cap is under GitHub's limit too.
 export const bodyCap = 60000;
+export const claudeCredit = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
+
+// Keep the author's sections on a rerun. Older Kit versions put diagnostics under Tests and
+// appended notes and waivers outside the review block. Never copy those sections into a new request.
+export function humanSections(body) {
+  const text = body.replace(/\r\n?/g, "\n");
+  const markers = text.match(/<!-- \/?review-loop -->/g) ?? [];
+  if (markers.length % 2 || markers.some((marker, index) => marker !== (index % 2 ? "<!-- /review-loop -->" : "<!-- review-loop -->")))
+    throw new Error("cannot separate the old review from the PR description");
+  // A note an author adds below the checks or below the verdict need not have its own heading.
+  const parts = text.split(/<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->/);
+  const [before, ...after] = parts[0].split("<!-- /kit-tests -->");
+  if (after.length > 1) throw new Error("cannot separate the old checks from the PR description");
+  if (/^## Tests\n+Tier: /m.test(before)) {
+    const start = before.search(/^## Tests\n+Tier: /m);
+    // A human may have edited the summary or inserted a section before Tests. Drop the
+    // old ticket path independently. Replace only the generated list nearest the checks.
+    let intro = before.slice(0, start).replace(/^Ticket: [^\n]*\n+(?=## Summary\n)/m, "");
+    const summary = [...intro.matchAll(/^## Summary\n+(?:(?:- [^\n]*\n)+|This joins origin\/[^\n]*\n)\n*(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
+    if (summary) intro = intro.slice(0, summary.index) + intro.slice(summary.index + summary[0].length);
+    // A legacy PR has no end marker. Its next heading starts the author's own section.
+    const extra = after.length ? after[0].trimStart()
+      : before.slice(start).replace(/^## Tests\n+Tier: [\s\S]*?(?=^#{1,6} |(?![\s\S]))/m, "");
+    parts[0] = intro + (extra.startsWith(claudeCredit) ? extra.slice(claudeCredit.length).trimStart() : extra);
+  } else if (after.length) throw new Error("cannot separate the old checks from the PR description");
+  return parts.map(part => part
+    .replace(/^(?:Second-look follow-ups|Follow-ups) \(non-blocking [^\n]*[\s\S]*?(?=^#{1,6} |(?![\s\S]))/gm, "")
+    .replace(/^(?:merged|queued) (?:with \d+ waived findings?|without a feature-list update)[\s\S]*?(?=^#{1,6} |(?![\s\S]))/gm, "")
+    .trim()).filter(Boolean).join("\n\n");
+}
 
 const size = text => Buffer.byteLength(text, "utf8");
 const moreLine = (count, range) => `- …and ${count} more commit${count === 1 ? "" : "s"} (git log --oneline ${range})`;
