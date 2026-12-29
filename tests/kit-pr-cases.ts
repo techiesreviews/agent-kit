@@ -58,6 +58,7 @@ if (tool === "gh" && env.FAKE_GH_SWAP) for (const name of require("node:fs").rea
 if (failPending) { console.error("api unavailable"); process.exit(1); }
 // FAKE_FAIL_BODY: a gh call whose body matches this pattern fails, as a comment GitHub refuses does.
 if (tool === "gh" && env.FAKE_FAIL_BODY && bodyPath && new RegExp(env.FAKE_FAIL_BODY).test(readFileSync(bodyPath, "utf8"))) { console.error("comment refused"); process.exit(1); }
+if (env.FAKE_LOSE_BODY && bodyPath?.endsWith("/review.md")) require("node:fs").renameSync(join(bodyPath, "../body.md"), bodyPath + ".backup");
 if (tooLong) { console.error("Body is too long (maximum is 65536 characters)"); process.exit(1); }
 if (env.FAKE_FAIL === action) {
   for (let i = 1; i <= 35; i++) console.error("failure line " + i);
@@ -6506,4 +6507,26 @@ if (mine()) test("an unavailable visibility lookup keeps waiver details off the 
   const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
   assert.doesNotMatch(published, /private-reason|REVIEW_STATUS/);
   assert.match(published, /1 waived finding/);
+});
+
+if (mine()) test("a failed follow-up after the review was posted names the right failure on the PR", t => {
+  const f = fixture(t), report = cleanReview.replace("Spec: none.", "Spec: P3: shorten the label.");
+  const result = f.run([], { FAKE_REVIEW: report, FAKE_FAIL_BODY: "^Follow-ups" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(f.ghCalls("comment")[0].body?.includes(report));
+  const body = reviewBodies(f).at(-1)!;
+  assert.match(body, /Verdict: not approved \(the review follow-ups could not be saved/);
+  assert.doesNotMatch(result.stdout + body, /the review report could not be posted/);
+  assert.match(result.stdout, /RESULT: fail follow-ups: .*comment refused/);
+  assert.equal(f.ghCalls("merge").length, 0);
+});
+
+if (mine()) test("a local failure before the follow-up API call does not blame a successful review post", t => {
+  const f = fixture(t), report = cleanReview.replace("Spec: none.", "Spec: P3: shorten the label.");
+  const result = f.run([], { FAKE_REVIEW: report, FAKE_LOSE_BODY: "1" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.ok(f.ghCalls("comment")[0].body?.includes(report));
+  assert.doesNotMatch(result.stdout, /the review report could not be posted/);
+  assert.match(result.stdout, /RESULT: fail follow-ups: .*ENOENT/);
+  assert.equal(f.ghCalls("merge").length, 0);
 });

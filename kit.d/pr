@@ -1479,16 +1479,13 @@ async function main(args) {
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
       // The head can move while the looks run (kit pr's own follow-ups commit), so the block names the head as it is then.
-      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`); };
-      let publishing = false;
+      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`, Boolean(early?.stage)); };
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
         if (early) {
-          // Recheck both ends of the diff just before posting, even after the pre-push HEAD check.
+          // Keep this guard in case a future step moves the head or base after the pre-push check.
           if (early.head !== head || early.base !== base) throw new Error("The reviewed change moved during checks. Run kit pr again.");
-          publishing = true;
           await early.publish?.();
-          publishing = false;
           early = undefined;
         } else if (review && !await lookAt(base, false)) { await stopped("open findings", "see the review comments"); return false; }
         if (!await lookAt(base, true)) { await stopped("open findings", "see the review comments"); return false; }
@@ -1502,10 +1499,12 @@ async function main(args) {
         }
       } catch (error) {
         // A look that failed to run or to save leaves no "pending" behind either; the run still ends with the failure.
-        const why = !publishing ? "the review did not finish"
-          : step === "review" ? "the review report could not be posted" : "the review follow-ups could not be saved";
+        const failed = early?.stage || step;
+        const why = !early?.stage ? "the review did not finish"
+          : failed === "review" ? "the review report could not be posted" : "the review follow-ups could not be saved";
         await stopped(why, "see the kit pr run for the error").catch(() => {}); // A failed verdict update must leave the original failure visible.
-        if (publishing && step === "review") throw new Error(`${why}: ${error.message}`, { cause: error });
+        step = failed;
+        if (early?.stage === "review") throw new Error(`${why}: ${error.message}`, { cause: error });
         throw error;
       }
       await recordReviewLoop();
@@ -1522,12 +1521,13 @@ async function main(args) {
       await patchBody("summary", number);
     }
     // The text between the review-loop markers of a PR that already has them; `text` null takes the block away. Nothing else
-    // is touched, and a PR with no block gets none here (recordReviewLoop writes the first one).
-    async function replaceBlock(text) {
+    // is touched. A failed early post may need the first block before recordReviewLoop runs.
+    async function replaceBlock(text, create = false) {
       const marked = /\n*<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->\n*/;
       const current = readFileSync(body, "utf8");
-      if (!marked.test(current)) return;
-      const next = current.replace(marked, () => text === null ? "\n" : `\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`);
+      if (!create && !marked.test(current)) return;
+      const block = text === null ? "\n" : `\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`;
+      const next = marked.test(current) ? current.replace(marked, () => block) : current + block;
       if (next === current) return;
       writeFileSync(body, next);
       await patchBody("review-loop", number);
@@ -1643,7 +1643,12 @@ async function main(args) {
       const followups = () => recordFollowups(rest, name, relaxed, rest.every(isNit));
       if (early) {
         const source = saved ? `Reused review: ${folder}` : `Model: ${chain.at(-1)?.model ?? "unknown"}\nBase: ${base}`;
-        early.publish = async () => { await post(source, resultMd); await followups(); };
+        early.publish = async () => {
+          early.stage = "review";
+          await post(source, resultMd);
+          early.stage = "follow-ups";
+          await followups();
+        };
       } else await followups();
       ok(name);
       return true;
