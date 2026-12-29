@@ -36,6 +36,7 @@ import { basename, dirname, join } from "node:path";
 const cli = basename(process.argv[1]);
 const args = process.argv.slice(2);
 if (cli === "gh") {
+  if (args[0] === "repo") { console.log(JSON.stringify({ visibility: process.env.FAKE_VISIBILITY || "PRIVATE" })); process.exit(0); }
   if (args[1] === "view") { console.log(process.env.FAKE_GH_PR || "{}"); process.exit(0); }
   writeFileSync(process.env.FAKE_GH, JSON.stringify({ args, body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8"), cwd: process.cwd(), repo: process.env.GH_REPO, host: process.env.GH_HOST }));
   process.exit(Number(process.env.FAKE_GH_EXIT || 0));
@@ -634,11 +635,12 @@ test("--pr without gh posts through GitHub's API with a token, and without one s
   const posted = f.run(["--base", "HEAD^", "--pr", "7"], { ...noGh, GH_TOKEN: token });
   assert.equal(posted.status, 0, posted.stdout + posted.stderr);
   // The PR is read once, for the card it names; the stub has no answer to that, and the review is posted all the same.
-  const [read, comment, ...more] = github.requests();
+  const [read, visibility, comment, ...more] = github.requests();
+  assert.equal(visibility.path, "/repos/acme/site");
   assert.equal(`${read.method} ${read.path}`, "GET /repos/acme/site/pulls/7");
   assert.deepEqual(more, []);
   assert.equal(comment.authorization, `Bearer ${token}`);
-  assert.match(comment.body.body, /^Model: claude-opus-5-5\nScope: git diff /);
+  assert.equal(comment.body.body, "Review: complete\nModel: claude-opus-5-5\nfindings 0\n");
   assert.ok(!(posted.stdout + posted.stderr).includes(token), "the token is printed");
 });
 
@@ -2540,4 +2542,16 @@ test("review loop: a re-cut release after dev changed is a later round on what d
   assert.match(since, /^\+landed on dev later$/m, "what dev changed since the reviewed cut");
   assert.match(since, /^\+resolved twice$/m, "the merge itself");
   assert.match(f.calls().at(-1)!.input, new RegExp(`Changes since the last review \\(the earlier release cut ${first} to this one, git diff: what dev changed since then and the merge itself\\)`));
+});
+
+test("public review comments give only the outcome, model and counts for both looks", t => {
+  for (const second of [false, true]) {
+    const f = fixture(t), report = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 fault: private-detail.\n";
+    const result = f.run(["--base", "HEAD^", "--pr", "7", ...(second ? ["--second-look"] : [])],
+      { FAKE_VISIBILITY: "PUBLIC", FAKE_REPORT: report });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const posted = JSON.parse(readFileSync(f.ghFile, "utf8"));
+    assert.match(posted.body, new RegExp(`^${second ? "Second look" : "Review"}: complete\\nModel: [^\\n]+\\nfindings 1: fault 1; P1 1\\n$`));
+    assert.match(readFileSync(join(f.evidence(result.stdout), "result.md"), "utf8"), /private-detail/);
+  }
 });

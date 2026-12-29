@@ -6,13 +6,13 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSyn
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { completedFixRounds, openFindings, reviewCoversHead } from "../review-findings.mjs";
+import { completedFixRounds, openFindings, publicReview, reviewCoversHead } from "../review-findings.mjs";
 import { branchRisk, fixRoundsDone, isAncestorOf, isNit, roundLimit } from "../review-loop.mjs";
 import { reviewGate, shortText } from "../review-gate.mjs";
 import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
 import { projectCommand, spoken } from "../review-brief.mjs";
 import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
-import { checkMainReviewBudget, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
+import { checkMainReviewBudget, confirmedPrivate, visibilityArgs, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
@@ -1246,7 +1246,7 @@ async function main(args) {
       console.log(line); tests.push(`- ${line}`);
     }
     // A saved review costs nothing. Only search the records here when the allowance would stop us.
-    let number, early;
+    let number, early, privateRepo;
     const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
     const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
     if (needsReview && changes.length) {
@@ -1401,6 +1401,15 @@ async function main(args) {
       if (refusal) throw new Error(refusal);
     }
     await push();
+    const visibility = await execute("review", "gh", visibilityArgs(ghEnv));
+    privateRepo = confirmedPrivate(visibility.status, visibility.text);
+    if (!privateRepo && flags.waive) {
+      // These checks can quote a review in the waiver reason before the first PR comment exists.
+      let text = readFileSync(body, "utf8");
+      if (features.line?.startsWith("Feature list: waived")) text = text.replaceAll(features.line, "Feature list: waived");
+      if (releaseCheck.startsWith("waived by ")) text = text.replaceAll(releaseCheck, "waived by the lead");
+      writeFileSync(body, text);
+    }
     const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number"]));
     number = existing[0]?.number;
     // `gh pr edit` fails on this repo: it queries the retired Projects (classic) field
@@ -1421,6 +1430,8 @@ async function main(args) {
       if (!findings.length) return;
       const reviewedHead = head, second = name !== "review";
       console.log(`${name}: ${findings.length} follow-ups ${budgetUsed ? `after ${roundLimit(loopRisk.risky)} fix rounds` : nitsOnly ? "(nits only)" : "(no reason given)"} (non-blocking)`);
+      // A tracked ticket and a queued landing can publish follow-ups too. Keep those notes in the local record.
+      if (!privateRepo) return;
       const label = item => `- ${item.group} (${item.severity || "gap"}${second ? ", second look" : ""}): `;
       const fullLines = findings.map(item => label(item) + item.text);
       const shortLines = findings.map(item => label(item) + shortText(item.text));
@@ -1524,7 +1535,7 @@ async function main(args) {
     // Rule: the PR says how it was reviewed. The block sits between markers, so a later run (a "behind" merge, a new head)
     // replaces it instead of adding a second line and ledger.
     async function recordReviewLoop() {
-      const said = gate.verdict({ review, tier: plan.tier, base: flags.base, head });
+      const said = gate.verdict({ review, tier: plan.tier, base: flags.base, head, privateRepo });
       if (!said) { await replaceBlock(null); return; }
       const { line, block } = said;
       const current = readFileSync(body, "utf8");
@@ -1556,7 +1567,9 @@ async function main(args) {
       const saved = await savedReview(base, second);
       const post = async (source, report) => {
         const comment = join(directory, second ? "second-look.md" : "review.md");
-        writeFileSync(comment, `${source}\nHEAD: ${head}\n\n${report}`);
+        const chain = reviewChain(folder);
+        const model = second ? secondLookMark(folder)?.model : chain.at(-1)?.model;
+        writeFileSync(comment, privateRepo ? `${source}\nHEAD: ${head}\n\n${report}` : publicReview(report, model, second, chain.at(-2)?.findings));
         await gh("review", ["pr", "comment", number, "--body-file", comment]);
       };
       let folder, resultPath;
@@ -1569,7 +1582,7 @@ async function main(args) {
         if (!early) await post(`Reused ${name}: ${folder}`, readReviewReport(folder));
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: early ? base : `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+        const look = { base: early ? base : `origin/${flags.base}`, pr: number, privateRepo, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
           ...(number && ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);
@@ -1655,7 +1668,7 @@ async function main(args) {
     const waivedAny = () => gate.waived || featuresWaived ? flags.waive : null;
     async function recordWaiver() {
       if (!waivedAny()) return;
-      const reason = flags.waive.replace(/[\r\n]+/g, " ");
+      const reason = privateRepo ? flags.waive.replace(/[\r\n]+/g, " ") : "waived by the lead";
       const { waived } = gate;
       const what = [waived && `with ${waived} waived findings`, featuresWaived && "without a feature-list update"].filter(Boolean).join(" and ");
       appendFileSync(body, `\nmerged ${what}: ${reason}\n`);

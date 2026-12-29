@@ -223,3 +223,10 @@ export function countsLine({ findings, counts, unreadable }) {
   const nonzero = values => Object.entries(values).filter(([, count]) => count).map(([name, count]) => `${name} ${count}`).join(", ");
   return `findings ${findings.length}${findings.length ? `: ${nonzero(counts.kind)}; ${nonzero(counts.severity)}` : ""}`;
 }
+
+// A public report is built from counts, never by trimming a reviewer's free text.
+export function publicReview(report, model, second, earlier = []) {
+  const record = findingsRecord(report, {}, earlier);
+  const outcome = record.unreadable ? "unreadable" : "complete";
+  return `${second ? "Second look" : "Review"}: ${outcome}\nModel: ${model || "unknown"}\n${countsLine(record)}\n`;
+}
