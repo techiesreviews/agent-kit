@@ -108,7 +108,7 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
     /^Proof: for each "Done when" item, one line: `Done when <n>: met — <what you really tried on the real thing>`/m,
     /checks passing is not proof on its own/,
     /A bug fix shows its failing test first/,
-    /Put the same lines in the PR text\./,
+    /Keep reviewer notes, paths, waiver reasons and raw output out of the PR\./,
     // TOOLS-235 (item G): every screen change gets the automatic UX check before it lands, as kit slice gave it.
     /^- UX check: a change to what a person sees gets `scripts\/agents\/kit ux` once it is built/m,
     /fix what it calls broken or looks off, or say why not, and run it again after any later visible change or edit to the change's features in the feature list \(so update the feature list first\)\./,
@@ -195,7 +195,7 @@ test("brief: each stage has its own brief", t => {
   assert.match(review.stdout, /Make no changes/);
   assert.match(review.stdout, /REVIEW_STATUS: complete/);
   assert.match(review.stdout, /kit-brief: \S+ docs\/tickets\/07-panel\.md review$/m);
-  // A review's findings go to GitHub, so they are people text whatever the talk style.
+  // The local review is for people whatever the talk style.
   assert.match(review.stdout, /Write in plain English/);
   const second = f.run(["docs/tickets/07-panel.md", "--stage", "second-look"]);
   assert.match(second.stdout, /grok-4\.7/);
@@ -208,9 +208,9 @@ test("brief: each stage has its own brief", t => {
   assert.match(fix.stdout, /Fix round/);
   assert.match(fix.stdout, /P1 fault: src\/ui\/panel\.css:3 wrong token/);
   assert.match(fix.stdout, /declined/);
-  // kit fix, which handed declined findings to kit review, was cut (TOOLS-235): a decline goes in the report and the PR text.
+  // kit fix, which handed declined findings to kit review, was cut (TOOLS-235): a decline stays in the private report.
   assert.doesNotMatch(fix.stdout, /reads declined findings/);
-  assert.match(fix.stdout, /For each finding you decline, give it with its reason in your report and the PR text: the next review does not see it yet/);
+  assert.match(fix.stdout, /Keep each declined finding and your reason in the private report/);
   assert.match(fix.stdout, /kit-brief: \S+ docs\/tickets\/07-panel\.md fix$/m);
   // Builders may push back on a review point (Lex, 2026-11-13); reviewers get no such line.
   const pushBack = "If a review point is not worth fixing, say so with the reason instead of changing the code.";
@@ -752,7 +752,9 @@ test("brief: every stage carries the Review loop rule from the rulebook, the one
   return import("../kit-lib.mjs").then(({ kitReviewLoopRule }: { kitReviewLoopRule: (home: string) => { rule: string; version: number } }) => {
     const { rule, version } = kitReviewLoopRule(resolve("."));
     assert.ok(readFileSync(resolve("docs/kitchen.md"), "utf8").includes(rule), "the rule is the rulebook's own text");
-    assert.equal(version, 5);
+    assert.equal(version, 6);
+    assert.match(rule, /The reason stays in the local log/);
+    assert.doesNotMatch(rule, /the PR says .second look: skipped \(<reason>\)/);
     const f = fixture(t);
     for (const stage of ["build", "review", "second-look", "fix"]) {
       const output = f.run(["docs/tickets/07-panel.md", "--stage", stage]);

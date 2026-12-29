@@ -128,14 +128,14 @@ export async function cardBriefFor({ root, key, settings, who, folder, env }) {
   return { path, arg: cardBriefArg(key), key: task.identifier };
 }
 
-const followupList = name => new RegExp(`^### ${name} follow-ups[ \\t]*\\r?\\n([\\s\\S]*?)(?=^#{1,3} |$(?![\\s\\S]))`, "m");
-/** The follow-up lines kept in a card's brief: "### Review follow-ups" and "### UX follow-ups" (both written by the cut kit slice and older kit pr runs). */
+// Older briefs also contain private review notes. Only the separate UX list belongs on the card.
 export function briefFollowups(text) {
-  return ["Review", "UX"].flatMap(name => (followupList(name).exec(String(text ?? ""))?.[1] ?? "").split(/\r?\n/))
+  const section = /^### UX follow-ups[ \t]*\r?\n([\s\S]*?)(?=^#{1,3} |$(?![\s\S]))/m.exec(String(text ?? ""));
+  return (section?.[1] ?? "").split(/\r?\n/)
     .map(line => line.trimEnd()).filter(line => line.startsWith("- "));
 }
 /**
- * Closes a landed card: status Done and a dated comment naming the PR and its merge SHA, then its follow-ups (review and UX) as
+ * Closes a landed card: status Done and a dated comment naming the PR and its merge SHA, then its UX follow-ups as
  * one comment, added once (a rerun adds only what is missing, never the follow-ups twice). The merge already happened, so a failure is
  * returned as words for the caller to show, with the command that closes the card by hand.
  */
@@ -148,7 +148,7 @@ export async function closeLandedCard({ settings, key, pr, sha, followups = [], 
     const lines = [...new Set(followups)];
     const closed = await opened.store.close(key, landing, { followups: lines.length ? `Follow-ups from ${pr}:\n${lines.join("\n")}` : undefined });
     let extra = closed.landingNotAdded ? `; the landing comment was not added (${orbitProblem(closed.landingNotAdded, redact)}): add it with kit ticket note ${key} "${landing}"` : "";
-    if (closed.followupsNotAdded) extra += `; its follow-ups were not added (${orbitProblem(closed.followupsNotAdded, redact)}): they are in ${pr}`;
+    if (closed.followupsNotAdded) extra += `; its follow-ups were not added (${orbitProblem(closed.followupsNotAdded, redact)}): see the local brief`;
     return { closed: true, line: `card: ${key} Done (${pr})${extra}`, suffix: ` (card ${key} Done)` };
   } catch (error) {
     const why = orbitProblem(error, redact);
@@ -158,10 +158,10 @@ export async function closeLandedCard({ settings, key, pr, sha, followups = [], 
 
 /**
  * A PR a merge queue took leaves its card open: its follow-ups go on the card now as one comment, since no later step reads
- * the brief. When Orbit refuses them they are saved in `folder` and `comment` posts that file on the PR. The line names who
+ * the brief. When Orbit refuses them they stay in `folder`. The line names who
  * closes the card and where the follow-ups are.
  */
-export async function queuedCardFollowups({ settings, key, pr, number, followups = [], who, env, folder, comment }) {
+export async function queuedCardFollowups({ settings, key, pr, number, followups = [], who, env, folder }) {
   const lines = [...new Set(followups)];
   let where = "";
   if (lines.length) {
@@ -171,11 +171,9 @@ export async function queuedCardFollowups({ settings, key, pr, number, followups
       redact = opened.redact;
       await opened.store.comment(key, `Follow-ups from ${pr}:\n${lines.join("\n")}`);
     } catch (error) {
-      // The brief's UX follow-ups are in no PR comment yet, so all of them go there now, and the line names where they are.
       const problem = orbitProblem(error, redact), file = join(folder, "card-followups.md");
       writeFileSync(file, `Follow-ups for card ${key} (Orbit did not take them):\n${lines.join("\n")}\n`);
-      try { await comment(file); where = ` (its follow-ups were not added: ${problem}; they are in a PR comment)`; }
-      catch { where = ` (its follow-ups were not added: ${problem}; they are only in ${file})`; }
+      where = ` (its follow-ups were not added: ${problem}; they are only in ${file})`;
     }
   }
   return { line: `card: ${key} stays open: nothing here waits for the queue; run kit ticket update ${key} --status Done once #${number} lands${where}`,

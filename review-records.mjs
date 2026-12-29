@@ -84,7 +84,7 @@ const savedDeclined = record => (Array.isArray(record.declined) ? record.decline
 // A round's findings with their ids; a review saved before ids existed gets the ids a new one would have been given.
 const withIds = (findings, round) => findings.map((item, index) => ({ ...item, id: item.id ?? `R${round}-${index + 1}` }));
 
-/** The path of a record's report, the file kit pr names in its RESULT line and PR comment. */
+/** The path of a record's report, the file kit pr names in its local RESULT line. */
 export const reviewReportPath = folder => join(folder, "result.md");
 
 /** A record's report text; throws as readFileSync does when it is missing. */

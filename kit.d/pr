@@ -9,13 +9,13 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { completedFixRounds, openFindings, publicReview, reviewCoversHead } from "../review-findings.mjs";
 import { branchRisk, fixRoundsDone, isAncestorOf, isNit, roundLimit } from "../review-loop.mjs";
-import { reviewGate, shortText } from "../review-gate.mjs";
+import { reviewGate } from "../review-gate.mjs";
 import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
 import { projectCommand, spoken } from "../review-brief.mjs";
 import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
-import { checkMainReviewBudget, confirmedPrivate, visibilityArgs, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
+import { checkMainReviewBudget, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
-import { fitBody } from "../pr-body.mjs";
+import { claudeCredit, fitBody, humanSections } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
@@ -27,7 +27,7 @@ const { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, don
 const { coverageHash, readUxResult, uxGuard, visibleFiles } = await import(pathToFileURL(resolve(import.meta.dirname, "../ux-gate.mjs")).href);
 const { checkLock, keyGuardOn, openLocalPushTarget, runPath, runProgram, startCommand } = await import(pathToFileURL(resolve(import.meta.dirname, "../key-guard.mjs")).href);
 const { folderRemote, gitCommonDir, gitNetworkCall, gitSafety, gitTop, loopbackRemote } = await import(pathToFileURL(resolve(import.meta.dirname, "../git-safety.mjs")).href);
-const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3; once the fix rounds are used up, P0 and P1) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason in the PR text (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nWith unit.local \"affected\" in scripts/agents/kit.json and a CI workflow for PRs, the full tier runs only the unit files the change reaches. All of them run when a changed file reaches none, or when other code imports it. CI runs the whole suite before the merge; --full runs it here too.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no model can take it, the PR lands and says "second look: skipped (<reason>)".\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its follow-ups on the card, and says to close it once the PR lands.\nWithout gh (Windows), kit pr talks to GitHub\'s API itself with GH_TOKEN or the token git keeps for the host; with neither, it pushes the branch,\nprints the PR\'s title and body and fails with the link that opens the PR (a release or a sync stops before pushing).\n';
+const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3; once the fix rounds are used up, P0 and P1) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason kept in the local log (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nWith unit.local \"affected\" in scripts/agents/kit.json and a CI workflow for PRs, the full tier runs only the unit files the change reaches. All of them run when a changed file reaches none, or when other code imports it. CI runs the whole suite before the merge; --full runs it here too.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no model can take it, the PR says "Second look: skipped." The local log gives the reason.\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its UX notes on the card and review notes local, and says to close it once the PR lands.\nWithout gh (Windows), kit pr talks to GitHub\'s API itself with GH_TOKEN or the token git keeps for the host; with neither, it pushes the branch,\nprints the PR\'s title and body and fails with the link that opens the PR (a release or a sync stops before pushing).\n';
 const kit = process.env.KIT_PR_KIT || resolve(import.meta.dirname, "../kit");
 // The kit's own steps kit pr calls in this process (the release check, the review and the second look); tests replace any
 // of them with KIT_PR_CALLS, a module exporting releaseCheck, review or secondLook, as KIT_PR_KIT replaces the kit program.
@@ -56,7 +56,7 @@ function options(args) {
   if (waives.length && !kitOwner().endsWith("-lead")) throw new Error("--waive requires a *-lead owner");
   if (flags["--not-visible"] && flags["--release"]) throw new Error("--not-visible has no use with --release: a release carries what each PR already passed");
   if (flags["--sync-main"] && flags["--release"]) throw new Error("--sync-main has no use with --release: a sync lands main into the land branch, a release the other way");
-  // `waive` is every reason as one text (the PR, the RESULT line, the release check); `waives` keeps them apart for the waiver check.
+  // `waive` is every reason as one text (the local record, the RESULT line, the release check); `waives` keeps them apart for the waiver check.
   return { base: flags["--base"], title: flags["--title"], ticket: flags["--ticket"], waive: waives.length ? waives.join("; ") : undefined, waives, notVisible: flags["--not-visible"],
     noMerge: flags["--no-merge"], dryRun: flags["--dry-run"], release: flags["--release"], syncMain: flags["--sync-main"], full: flags["--full"] };
 }
@@ -548,7 +548,7 @@ async function main(args) {
     flags.base ??= kitBranch("land", settings);
     if ([kitBranch("land", settings), release, flags.base].includes(branch)) throw new Error(`refusing branch ${branch}`);
     // The ticket this PR lands (ticket.mjs): on Orbit a card, whose KEY is read into a brief in this run's folder and which
-    // closes on landing; otherwise a ticket file, which keeps kit's notes (follow-ups, commits by subject).
+    // closes on landing; otherwise a ticket file, which can list commits by subject.
     const ticket = await prTicket({ root, settings, ticket: flags.ticket, who: kitOwner(), folder: directory });
     flags.ticket = ticket.path;
     // The scoreboard's landing record for this piece.
@@ -634,10 +634,10 @@ async function main(args) {
     // The rerun keeps every option this run was given (a waiver, the ticket, the title) and drops only --no-merge and
     // --dry-run, so it passes the release check and keeps the PR text as this run did.
     const rerun = args.filter(arg => arg !== "--no-merge" && arg !== "--dry-run").map(arg => /^[\w@%+=:,./-]+$/.test(arg) ? arg : quote(arg));
-    // A release whose run moved the cut (its merge of origin/<release>, or a follow-ups commit to a tracked ticket) is ahead of
+    // A release whose run moved the cut (its merge of origin/<release>, or a ticket's commit list) is ahead of
     // where it started, which the release check refuses, so the line cuts it again first: back to the cut as this run started
     // (origin/<land> in an ordinary run; a waived cut keeps its own commits). The same cut and release branch make the same
-    // merge (README, "Re-cutting a release"), and the rerun's review writes the follow-ups again.
+    // merge (README, "Re-cutting a release").
     let cutStart = "";
     const landHint = () => {
       const recut = cutStart && gitSync(["rev-parse", "HEAD"]) !== cutStart ? `git reset --keep ${cutStart} && ` : "";
@@ -971,7 +971,7 @@ async function main(args) {
           return;
         }
         // The merge was made again on a newer dev or main: the notes go on it one by one, as they were. One that no longer
-        // applies (or has nothing left to add) is left out: the PR's comments hold it, and this run's reviews write their follow-ups again.
+        // applies (or has nothing left to add) is left out. The original commit and the local review records still hold the notes.
         const kept = [], left = [];
         for (const note of notes) {
           const before = await git("sync", ["rev-parse", "HEAD"]);
@@ -981,7 +981,7 @@ async function main(args) {
           left.push(note);
         }
         if (kept.length) console.log(`sync: ${commits(kept)} ${kept.length === 1 ? "is" : "are"} put back on the merge made again`);
-        if (left.length) console.log(`sync: ${commits(left)} no longer ${left.length === 1 ? "applies" : "apply"} on the merge made again, so ${left.length === 1 ? "it is" : "they are"} left out; the PR's comments hold ${left.length === 1 ? "its" : "their"} follow-ups`);
+        if (left.length) console.log(`sync: ${commits(left)} no longer ${left.length === 1 ? "applies" : "apply"} on the merge made again, so ${left.length === 1 ? "it is" : "they are"} left out; see the original ticket commit`);
         return;
       }
       const result = await execute("rebase", "git", ["rebase", `origin/${flags.base}`]);
@@ -1156,7 +1156,7 @@ async function main(args) {
         record: { owner: kitOwner(), branch },
       } });
       flaky.push(...specs.flaky);
-      return specs.lines;
+      return specs;
     }
 
     // A repo without GitHub workflows has no CI to fall back on; it is read again after every rebase.
@@ -1217,13 +1217,21 @@ async function main(args) {
     if (ux.line) console.log(ux.line);
     const tests = [`Tier: ${plan.tier} (${plan.reason})`, ...(features.line ? [features.line] : []), ...(ux.line ? [ux.line] : []), "",
       `- skill guard: ok${guardNote ? ` — ${guardNote}` : ""}`, `- repeat guard: ${repeatNote.startsWith("skipped") ? repeatNote : `ok${repeatNote ? ` — ${repeatNote}` : ""}`}`, ...(releaseCheck ? [`- kit release-check --land: ${releaseCheck}`] : [])];
+    // Keep diagnostics, paths and command output in the run folder. Only fixed labels and counts go to GitHub.
+    const evidence = [`Tier: ${plan.tier} (${changes.length} file${changes.length === 1 ? "" : "s"})`];
+    if (features.line) evidence.push(features.line.startsWith("Feature list: waived") ? "Feature list: waived"
+      : features.line.startsWith("Feature list: updated") ? "Feature list: updated" : "Feature list: no change");
+    if (ux.line) evidence.push(["not visible", "skipped", "nothing to try", "ok"].map(status => `UX check: ${status}`)
+      .find(label => ux.line.startsWith(label)) ?? "UX check: unknown");
+    evidence.push("", "- skill guard: ok", repeatNote.startsWith("skipped") ? "- repeat guard: skipped" : "- repeat guard: ok");
+    if (releaseCheck) evidence.push(releaseWaived() ? "- release check: waived" : "- release check: ok");
     const sources = unitSources;
     // The project's own check commands (checks in scripts/agents/kit.json): a missing one is skipped with a line.
     const parse = text => {
       const [name, ...argv] = typeof text === "string" ? text.trim().split(/\s+/) : [];
       return name ? [[name, argv]] : [];
     };
-    // Shared helpers come from KIT_HOME; one inside this project keeps its short path in the PR body
+    // Shared helpers come from KIT_HOME. One inside this project keeps its short path in the local log
     // (a helper at the top folder gets ./ so execvp finds it in the worktree instead of searching PATH).
     const shared = name => {
       const path = resolve(kitHome(), name), local = relative(root, path);
@@ -1245,10 +1253,10 @@ async function main(args) {
     // checks.extra runs only for kit plumbing (paths.kit); without that key it never runs, and says so.
     if (plan.tier === "full" && extra.length && !settings.paths?.kit?.length) {
       const line = "kit-clean: skipped (no paths.kit in scripts/agents/kit.json)";
-      console.log(line); tests.push(`- ${line}`);
+      console.log(line); tests.push(`- ${line}`); evidence.push("- kit-clean: skipped");
     }
     // A saved review costs nothing. Only search the records here when the allowance would stop us.
-    let number, early, privateRepo, publishStage;
+    let number, early, publishStage, unreadable;
     const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
     const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
     if (needsReview && changes.length) {
@@ -1298,25 +1306,30 @@ async function main(args) {
     for (const id of steps) {
       if (id === "specs" && !hasSpecs) {
         const line = `specs: skipped (no specs command in ${settings.commands || "the project's commands folder"})`;
-        console.log(line); tests.push(`- ${line}`);
+        console.log(line); tests.push(`- ${line}`); evidence.push("- specs: skipped");
         continue;
       }
       if (id === "specs") {
-        // Run the first look locally. Only publish its report and follow-ups once every check passes.
+        // Run the first look locally. Publish only the outcome and counts, once every check passes.
         if (beforeSpecs && needsReview) {
           early = { head, base: await reviewBase() };
           gate.newHead();
           if (!await lookAt(early.base, false)) return 1;
         }
-        tests.push(...await browserSpecs(changes, settings));
+        const specs = await browserSpecs(changes, settings);
+        tests.push(...specs.lines);
+        evidence.push(specs.empty ? "- specs: none selected" : specs.flaky.length
+          ? `- specs: ok after retry (${specs.flaky.length} passed alone)` : "- specs: ok");
+        if (specs.unlocked) evidence.push("- specs: browser lock unavailable");
         ok("specs");
         continue;
       }
       const name = id === "unit-files" ? "unit" : id, list = await commands[id]();
-      if (!list.length && id === "unit-files" && hasUnitTests) { console.log("unit: no affected unit tests"); tests.push("- unit: no affected unit tests"); continue; }
+      if (!list.length && id === "unit-files" && hasUnitTests) { console.log("unit: no affected unit tests"); tests.push("- unit: no affected unit tests"); evidence.push("- unit: none affected"); continue; }
       if (!list.length) {
         console.log(`${name}: skipped (no ${setting[id]} in scripts/agents/kit.json)`);
         tests.push(`- ${name}: skipped (no ${setting[id]} in scripts/agents/kit.json)`);
+        evidence.push(`- ${name}: skipped`);
         continue;
       }
       for (const command of list) {
@@ -1337,21 +1350,27 @@ async function main(args) {
         } else {
           const note = `${name}: no browser lock at the start. Kit reserves the browser when a step asks for it.`;
           console.log(note);
-          if (name !== "lint") tests.push(`- ${note}`);
+          if (name !== "lint") { tests.push(`- ${note}`); evidence.push(`- ${note}`); }
           if (process.platform === "linux" && !env.KIT_BROWSER_SOCKET) await withBrowserRequests(take, check);
           else await check();
         }
         ok(name);
+        evidence.push(id === "unit-files" ? `- affected unit: ok (${command[1].length} selected)` : `- ${name}: ok`);
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }
     }
     tests.push(...lockNotes);
+    if (lockNotes.length) evidence.push("- checks: not locked");
     const skipped = Object.entries({ check: checks.check, unit: checks.test && `${checks.test} (all unit tests)`, lint: checks.lint, specs: hasSpecs && "kit specs --affected" })
       .filter(([id, label]) => label && !steps.includes(id)).map(([, label]) => label).concat(review ? [] : ["kit review"]);
     // Name only the checks this project sets; CI is expected to run the same ones.
     const ciChecks = [checks.check && "check", checks.test && "unit tests", checks.lint && "lint", hasSpecs && "browser tests"].filter(Boolean);
     const backstop = !await prWorkflow() ? "no CI workflow runs them" : ciChecks.length ? `CI still runs ${spoken(ciChecks)}` : "CI still runs its workflows";
     if (skipped.length) tests.push(`- skipped for the ${plan.tier} tier (${backstop}): ${skipped.join(", ")}`);
+
+    const skippedNames = [checks.check && !steps.includes("check") && "check", checks.test && !steps.includes("unit") && "all unit tests",
+      checks.lint && !steps.includes("lint") && "lint", hasSpecs && !steps.includes("specs") && "specs", !review && "kit review"].filter(Boolean);
+    if (skippedNames.length) evidence.push(`- skipped for the ${plan.tier} tier (${backstop}): ${skippedNames.join(", ")}`);
 
     step = "body";
     if (head !== await git("body", ["rev-parse", "HEAD"])) throw new Error("HEAD changed during checks. Run kit pr again.");
@@ -1366,19 +1385,30 @@ async function main(args) {
         ? `This joins ${joins} and changes ${changed.length} file${changed.length === 1 ? "" : "s"} on ${flags.base}: ${few(changed)}. It joins ${commits} of ${release}.`
         : `This joins ${joins} and changes no file on ${flags.base}. It adds no new work: the ${count === 1 ? "1 commit" : `${count} commits`} it joins ${count === 1 ? "is" : "are"} already in ${flags.base}'s files.`;
     };
-    const summary = flags.syncMain ? await syncSummary() : subjects.map(subject => `- ${subject}`).join("\n");
+    let summary = flags.syncMain ? await syncSummary() : subjects.map(subject => `- ${subject}`).join("\n");
     const trailers = await git("body", ["log", "--format=%(trailers:key=Co-Authored-By,valueonly)", range]);
     const claude = env.CLAUDECODE === "1" || /^\s*Claude\b/im.test(trailers);
     const body = join(directory, "body.md");
     // GitHub refuses a body over its limit: a long Summary keeps the subjects that fit and names the range for the rest (TOOLS-495).
-    // The range is worked out at each write: the head moves after the first one (a follow-ups commit, a "behind" rebase).
+    // The range is worked out at each write: the head can move after a "behind" rebase.
     const fitted = async text => fitBody(text, { range: `${(await git("body", ["rev-parse", `origin/${flags.base}`])).slice(0, 12)}..${head.slice(0, 12)}` });
-    // Every PATCH sends the body cut to fit the same way, so a review-loop block or a ledger added later never passes the limit.
+    writeFileSync(join(directory, "local-checks.md"), `## Tests\n\n${tests.join("\n")}\n`);
+    const ticketLine = flags.ticket && title && title === prTitle ? `Ticket: ${title}\n\n` : "";
+    const followups = new Set();
+    let kept = "", verdict = "", waiver = "";
+    // Rebuild every request from this run's data. The previous body file is never an input.
+    const writeBody = async () => {
+      // A subject can discuss the review-loop markers. It must not create one for release-check to read.
+      const content = `${ticketLine}## Summary\n\n${summary}`.replaceAll("<!--", "&lt;!--");
+      const initial = `${content}\n\n## Tests\n\n${evidence.join("\n")}\n<!-- /kit-tests -->\n${claude ? `\n${claudeCredit}\n` : ""}`;
+      const extra = [kept, ...followups, verdict, waiver].filter(Boolean).map(section => `\n${section}\n`).join("");
+      writeFileSync(body, await fitted(initial + extra));
+    };
     const patchBody = async (name, pr) => {
-      writeFileSync(body, await fitted(readFileSync(body, "utf8")));
+      await writeBody();
       await gh(name, ["api", "--method", "PATCH", `repos/{owner}/{repo}/pulls/${pr}`, "-F", `body=@${body}`]);
     };
-    writeFileSync(body, await fitted(`${flags.ticket ? `Ticket: ${title || prTitle} (${flags.ticket})\n\n` : ""}## Summary\n\n${summary}\n\n## Tests\n\n${tests.join("\n")}\n${claude ? "\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n" : ""}`));
+    await writeBody();
     ok("body");
     const pushArgs = () => ["push", `--force-with-lease=refs/heads/${branch}:${pushed}`, "origin", `${head}:refs/heads/${branch}`];
     const createArgs = ["pr", "create", "--base", flags.base, "--head", branch, "--title", prTitle, "--body-file", body];
@@ -1434,21 +1464,15 @@ async function main(args) {
       if (refusal) throw new Error(refusal);
     }
     await push();
-    const visibility = await execute("review", "gh", visibilityArgs(ghEnv));
-    privateRepo = confirmedPrivate(visibility.status, visibility.text);
-    if (!privateRepo && flags.waive) {
-      // These checks can quote a review in the waiver reason before the first PR comment exists.
-      let text = readFileSync(body, "utf8");
-      if (features.line?.startsWith("Feature list: waived")) text = text.replaceAll(features.line, "Feature list: waived");
-      if (releaseCheck.startsWith("waived by ")) text = text.replaceAll(releaseCheck, "waived by the lead");
-      writeFileSync(body, text);
-    }
-    const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number"]));
+    const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number,body"]));
     number = existing[0]?.number;
     // `gh pr edit` fails on this repo: it queries the retired Projects (classic) field
     // (repository.pullRequest.projectCards). The REST endpoint updates only the body.
-    if (number) await patchBody("open", number);
-    else {
+    if (number) {
+      kept = humanSections(existing[0].body ?? "");
+      await patchBody("open", number);
+    } else {
+      await writeBody();
       const created = await gh("open", createArgs);
       number = /\/pull\/(\d+)/.exec(created)?.[1];
     }
@@ -1458,61 +1482,46 @@ async function main(args) {
     land({ pr: Number(number), tier: plan.tier });
     step = "review";
     console.log(`PR #${number}; ${early ? "posting review" : review ? "review running" : `review: skipped (${plan.tier} tier)`}`);
-    // `name` is "review" (Claude's) or "second look", whose lines and summary say so.
-    async function recordFollowups(findings, name = "review", budgetUsed = true, nitsOnly = true) {
+    // Keep the full notes next to this run. A tracked ticket or a queued card could publish them.
+    async function recordFollowups(findings, name, budgetUsed, nitsOnly) {
       if (!findings.length) return;
       const reviewedHead = head, second = name !== "review";
-      console.log(`${name}: ${findings.length} follow-ups ${budgetUsed ? `after ${roundLimit(loopRisk.risky)} fix rounds` : nitsOnly ? "(nits only)" : "(no reason given)"} (non-blocking)`);
-      // A tracked ticket and a queued landing can publish follow-ups too. Keep those notes in the local record.
-      if (!privateRepo) return;
+      const why = budgetUsed ? `after ${roundLimit(loopRisk.risky)} fix rounds` : nitsOnly ? "nits only" : "no reason given";
+      console.log(`${name}: ${findings.length} follow-ups ${budgetUsed ? why : `(${why})`} (non-blocking)`);
       const label = item => `- ${item.group} (${item.severity || "gap"}${second ? ", second look" : ""}): `;
       const fullLines = findings.map(item => label(item) + item.text);
-      const shortLines = findings.map(item => label(item) + shortText(item.text));
-      // Before 2026-10-27 kit pr cut each finding to 160 UTF-16 units with no mark. A rerun counts such a
-      // PR comment as posted and swaps such a ticket bullet for the full text. A cut through a surrogate
-      // pair was written as U+FFFD, so the old cut is compared after the same trip through UTF-8.
-      const oldLines = findings.map(item => label(item) + Buffer.from(item.text.slice(0, 160)).toString());
-      const heading = `${second ? "Second-look follow-ups" : "Follow-ups"} (non-blocking ${budgetUsed ? `after ${roundLimit(loopRisk.risky)} fix rounds` : nitsOnly ? "nits only" : "no reason given"}):\n`;
-      const summary = heading + shortLines.join("\n");
-      const oldSummary = heading + oldLines.join("\n");
-      if (!readFileSync(body, "utf8").includes(summary)) appendFileSync(body, `\n${summary}\n`);
+      appendFileSync(join(directory, "local-follow-ups.md"), `${name} at ${head}\n${fullLines.join("\n")}\n`);
+      const summary = `${second ? "Second-look follow-ups" : "Follow-ups"} (non-blocking ${why}): ${findings.length}`;
+      followups.add(summary);
       await patchBody("follow-ups", number);
       const comments = JSON.parse(await gh("follow-ups", ["pr", "view", number, "--json", "comments"]));
-      if (!comments.comments?.some(comment => [summary, oldSummary].includes(comment.body))) {
+      if (!comments.comments?.some(comment => comment.body === summary)) {
         const comment = join(directory, "follow-ups.md");
         writeFileSync(comment, summary);
         await gh("follow-ups", ["pr", "comment", number, "--body-file", comment]);
       }
-      // A card keeps them for its closing comment; a ticket file gets them in its last Done section.
-      ticket.noteFollowups(fullLines);
       if (!ticket.keepsNotes) return;
-      const current = args => gitSync(args);
-      // Recheck the captured proof after network awaits, immediately before writing.
-      if (current(["branch", "--show-current"]) !== branch || current(["rev-parse", "HEAD"]) !== reviewedHead ||
-          current(["status", "--porcelain"])) throw new Error("worktree changed before recording follow-ups");
+      // Recheck the branch after the network calls, before writing to any local brief.
+      if (gitSync(["branch", "--show-current"]) !== branch || gitSync(["rev-parse", "HEAD"]) !== reviewedHead ||
+          gitSync(["status", "--porcelain"])) throw new Error("worktree changed before recording follow-ups");
+      const whyLocal = notRepoFile();
+      if (!whyLocal) return;
       const file = resolve(root, flags.ticket), original = readFileSync(file, "utf8");
-      const followed = withFollowups(original, { lines: fullLines, cut: oldLines });
-      if (followed === original) return;
-      const why = notRepoFile();
-      if (why) {
-        writeFileSync(file, followed);
-        console.log(`follow-ups: ${flags.ticket} ${why}, so its follow-ups note is written there and not committed`);
-        return;
-      }
-      // The follow-ups commit carries the Done "Commits:" line as "this commit", naming every commit before it.
-      const updated = commitsBySubject(followed, subjectsTo(reviewedHead, false));
-      writeFileSync(file, updated);
-      head = commitFollowups({ root, branch, head: reviewedHead, ticket: flags.ticket, content: updated, env, git: gitSync });
-      await push();
+      // Upgrade the old 160-unit cuts only in the local brief, preserving its line endings.
+      const cut = findings.map(item => label(item) + Buffer.from(item.text.slice(0, 160)).toString());
+      const next = withFollowups(original, { lines: fullLines, cut });
+      if (next !== original) writeFileSync(file, next);
+      console.log(`follow-ups: ${flags.ticket} ${whyLocal}, so its follow-ups note is written there and not committed`);
     }
     // Claude's review (none in the docs tier), then the second look on every change; both weigh findings the same way.
     async function reviewHead() {
+      unreadable = false;
+      followups.clear();
       if (!early) gate.newHead();
       const base = await reviewBase();
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
-      // The head can move while the looks run (kit pr's own follow-ups commit), so the block names the head as it is then.
-      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`, Boolean(publishStage)); };
+      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${unreadable ? "unreadable review" : why} at the new head ${head.slice(0, 7)}; ${see})`, true); };
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
         if (early) {
@@ -1543,42 +1552,19 @@ async function main(args) {
       await recordReviewLoop();
       return true;
     }
-    // A sync made again on a moved dev and main (a "behind" retry) joins other commits: its Summary is written again from the new
-    // merge, and nothing else in the PR text is touched (TOOLS-380).
-    async function refreshSyncSummary() {
-      if (!flags.syncMain) return;
-      const summary = await syncSummary(), current = readFileSync(body, "utf8");
-      const next = current.replace(/(## Summary\n\n)[\s\S]*?(\n\n## Tests)/, (_, open, close) => `${open}${summary}${close}`);
-      if (next === current) return;
-      writeFileSync(body, next);
-      await patchBody("summary", number);
-    }
-    // The text between the review-loop markers of a PR that already has them; `text` null takes the block away. Nothing else
-    // is touched. A failed early post may need the first block before recordReviewLoop runs.
+    // Send the verdict and the sync summary together, so a retry never republishes an earlier approval.
     async function replaceBlock(text, create = false) {
-      const marked = /\n*<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->\n*/;
-      const current = readFileSync(body, "utf8");
-      if (!create && !marked.test(current)) return;
-      const block = text === null ? "\n" : `\n<!-- review-loop -->\n${text}\n<!-- /review-loop -->\n`;
-      const next = marked.test(current) ? current.replace(marked, () => block) : current + block;
-      if (next === current) return;
-      writeFileSync(body, next);
+      if (!create && !verdict) return;
+      verdict = `<!-- review-loop -->\n${text}\n<!-- /review-loop -->`;
       await patchBody("review-loop", number);
     }
-    // Rule: the PR says how it was reviewed. The block sits between markers, so a later run (a "behind" merge, a new head)
-    // replaces it instead of adding a second line and ledger.
     async function recordReviewLoop() {
-      const said = gate.verdict({ review, tier: plan.tier, base: flags.base, head, privateRepo });
-      if (!said) { await replaceBlock(null); return; }
-      const { line, block } = said;
-      const current = readFileSync(body, "utf8");
-      const next = /<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->/.test(current)
-        ? current.replace(/<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->/, () => block) : `${current.replace(/\n*$/, "\n")}\n${block}\n`;
-      if (next !== current) {
-        writeFileSync(body, next);
-        await patchBody("review-loop", number);
-      }
-      console.log(line);
+      const said = gate.verdict({ review, tier: plan.tier, head });
+      if (said) console.log(said.line);
+      const next = said?.block ?? "";
+      if (next === verdict) return;
+      verdict = next;
+      await patchBody("review-loop", number);
     }
     // HEAD without kit's own trailing ticket-only commits, down to the merge base at most. The subject alone is
     // trusted only because such a commit may change nothing but the ticket, which a review never covers.
@@ -1598,11 +1584,11 @@ async function main(args) {
     async function lookAt(base, second) {
       const name = second ? "second look" : "review";
       const saved = await savedReview(base, second);
-      const post = async (source, report) => {
+      const post = async report => {
         const comment = join(directory, second ? "second-look.md" : "review.md");
         const chain = reviewChain(folder);
         const model = second ? secondLookMark(folder)?.model : chain.at(-1)?.model;
-        writeFileSync(comment, privateRepo ? `${source}\nHEAD: ${head}\n\n${report}` : publicReview(report, model, second, chain.at(-2)?.findings));
+        writeFileSync(comment, publicReview(report, model, second, chain.at(-2)?.findings));
         await gh("review", ["pr", "comment", number, "--body-file", comment]);
       };
       let folder, resultPath;
@@ -1612,10 +1598,10 @@ async function main(args) {
         else if (second) console.log(`second look: reused (${saved.folder})`);
         folder = saved.folder;
         resultPath = reviewReportPath(folder);
-        if (!early) await post(`Reused ${name}: ${folder}`, readReviewReport(folder));
+        if (!early) await post(readReviewReport(folder));
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: early ? base : `origin/${flags.base}`, pr: number, privateRepo, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+        const look = { base: early ? base : `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
           ...(number && ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);
@@ -1629,11 +1615,11 @@ async function main(args) {
           gate.nothingToReview();
           return true;
         }
-        // The second look's kind, model and any fallback, as the look said them.
+        // The second look's kind, model and any fallback stay in the local log.
         if (second) for (const line of outcome.notes ?? []) console.log(line);
         // No model could take the second look: it never blocks on availability.
         if (second && outcome.exit === 3) {
-          gate.secondLookSkipped(outcome.skipped ?? "second look: skipped (no reason was given)");
+          gate.secondLookSkipped();
           return true;
         }
         // With nothing on stderr, the outcome's own words: those of kit review's RESULT line.
@@ -1652,7 +1638,8 @@ async function main(args) {
       let resultMd = "";
       try { resultMd = readReviewReport(folder); }
       catch { /* Missing or unreadable evidence fails closed through openFindings. */ }
-      const { findings } = openFindings(resultMd);
+      const { findings, readable } = openFindings(resultMd);
+      if (!readable) unreadable = true;
       // The review's own record: the ids it gave its findings (a second look's are SL-<n>), and what the builder declined along the chain.
       const chain = reviewChain(folder);
       // The fix rounds used (TOOLS-287), from the review records: the earlier heads at which Claude's rounds or the branch's second
@@ -1679,10 +1666,9 @@ async function main(args) {
         publishStage = undefined;
       };
       if (early) {
-        const source = saved ? `Reused review: ${folder}` : `Model: ${chain.at(-1)?.model ?? "unknown"}\nBase: ${base}`;
         early.publish = async () => {
           publishStage = "review";
-          await post(source, resultMd);
+          await post(resultMd);
           await followups();
         };
       } else await followups();
@@ -1707,15 +1693,15 @@ async function main(args) {
     // A lead's waiver of the feature-list guard is recorded like waived review findings.
     const featuresWaived = features.line?.startsWith("Feature list: waived");
     const waivedAny = () => gate.waived || featuresWaived ? flags.waive : null;
-    async function recordWaiver() {
+    async function recordWaiver(queued = false) {
       if (!waivedAny()) return;
-      const reason = privateRepo ? flags.waive.replace(/[\r\n]+/g, " ") : "waived by the lead";
+      const reason = "waived by the lead";
       const { waived } = gate;
-      const what = [waived && `with ${waived} waived findings`, featuresWaived && "without a feature-list update"].filter(Boolean).join(" and ");
-      appendFileSync(body, `\nmerged ${what}: ${reason}\n`);
+      const what = [waived && `with ${waived} waived finding${waived === 1 ? "" : "s"}`, featuresWaived && "without a feature-list update"].filter(Boolean).join(" and ");
+      waiver = `${queued ? "queued" : "merged"} ${what}: ${reason}`;
       await patchBody("waiver", number);
       const comment = join(directory, "waiver.md");
-      writeFileSync(comment, `Merged ${what}: ${reason}`);
+      writeFileSync(comment, `${queued ? "Queued" : "Merged"} ${what}: ${reason}`);
       await gh("waiver", ["pr", "comment", number, "--body-file", comment]);
     }
     // GitHub's rebase merge writes every commit anew, ending at the merge commit: the PR's commits are the last
@@ -1765,13 +1751,12 @@ async function main(args) {
       const refusal = joins ? await queueRefusal({ owner, name }) : "";
       if (refusal) throw new Error(refusal);
       await gh("merge", ["pr", "merge", number, "--auto", method, "--match-head-commit", head, "--repo", target]); ok("merge");
-      await recordWaiver();
+      await recordWaiver(true);
       land({ queued: true, waived: waivedAny() });
       // Nothing here waits for the queue (kit slice, which did, was cut in TOOLS-235): the card stays open, the line says
-      // who closes it, and its follow-ups (the brief's UX ones too) go on the card now, since no later step reads the brief.
+      // who closes it. The brief's UX notes go on the card now, since no later step reads the brief.
       let queuedWords = "";
-      const queued = await ticket.queued({ pr: `https://${target.split("/").length === 3 ? target.split("/")[0] : "github.com"}/${repo}/pull/${number}`, number, folder: directory,
-        comment: file => gh("follow-ups", ["pr", "comment", number, "--body-file", file]) });
+      const queued = await ticket.queued({ pr: `https://${target.split("/").length === 3 ? target.split("/")[0] : "github.com"}/${repo}/pull/${number}`, number, folder: directory });
       if (queued) {
         console.log(queued.line);
         queuedWords = queued.words;
@@ -1824,7 +1809,7 @@ async function main(args) {
       // The base may have changed a visible file this PR changes too: what kit ux checked is then no longer what lands.
       if (!flags.release) uxCheck();
       await push();
-      await refreshSyncSummary();
+      if (flags.syncMain) summary = await syncSummary();
       if (head !== reviewedHead && !await reviewHead()) return 1;
     }
   } catch (error) {

@@ -9,7 +9,7 @@ import { pathToFileURL } from "node:url";
 import { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, featureListGuard, focusedUnitFiles, parseChanges, visiblePath, withLocalImports } from "../pr-tier.mjs";
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
-import { bodyCap, fitBody } from "../pr-body.mjs";
+import { bodyCap, fitBody, humanSections } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
 import { kitEnv } from "./support/kit-env.ts";
@@ -59,7 +59,9 @@ if (tool === "gh" && env.FAKE_GH_SWAP) for (const name of require("node:fs").rea
 if (failPending) { console.error("api unavailable"); process.exit(1); }
 // FAKE_FAIL_BODY: a gh call whose body matches this pattern fails, as a comment GitHub refuses does.
 if (tool === "gh" && env.FAKE_FAIL_BODY && bodyPath && new RegExp(env.FAKE_FAIL_BODY).test(readFileSync(bodyPath, "utf8"))) { console.error("comment refused"); process.exit(1); }
-if (env.FAKE_LOSE_BODY && bodyPath?.endsWith("/review.md")) require("node:fs").renameSync(join(bodyPath, "../body.md"), bodyPath + ".backup");
+if (env.FAKE_LOSE_BODY && bodyPath?.endsWith("/review.md")) require("node:fs").mkdirSync(join(bodyPath, "../local-follow-ups.md"));
+if (env.FAKE_STALE_BODY && bodyPath?.endsWith("/review.md")) writeFileSync(join(bodyPath, "../body.md"), env.FAKE_STALE_BODY);
+if (env.FAKE_DIRTY_FOLLOWUP && bodyPath?.endsWith("/follow-ups.md")) writeFileSync("new-work.txt", "uncommitted work");
 if (tooLong) { console.error("Body is too long (maximum is 65536 characters)"); process.exit(1); }
 if (env.FAKE_FAIL === action) {
   for (let i = 1; i <= 35; i++) console.error("failure line " + i);
@@ -99,9 +101,9 @@ if (tool === "fake-kit" && action === "specs" && env.FAKE_SPECS) {
   console.log(failed.length ? "RESULT: fail specs " + failed.length + " of " + files.length + " failed" : "RESULT: ok specs " + files.length + "/" + files.length + " passed");
   process.exit(failed.length ? 1 : 0);
 }
-if (tool === "fake-kit") console.log("RESULT: ok " + args[0] + " done");
+if (tool === "fake-kit") console.log("RESULT: ok " + args[0] + " " + (env.FAKE_OUTPUT || "done"));
 else if (tool === "gh") {
-  if (action === "pr-list") console.log(env.FAKE_EXISTING ? '[{"number":73}]' : "[]");
+  if (action === "pr-list") console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, body: env.FAKE_BODY || "" }]) : "[]");
   else if (action === "pr-create") console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
   else if (action === "repo-view") {
     // FAKE_REPO_ERROR: gh cannot name the repo.
@@ -231,6 +233,7 @@ export async function review(flags, io) {
   const count = looks(false), folder = join(env.KIT_MAIN_ROOT, ".scratch/reviews", env.ASE_OWNER, count === 1 ? "fresh" : "fresh-" + count);
   mkdirSync(folder, { recursive: true });
   lateCommit("review");
+  if (env.FAKE_RECORD) writeFileSync(join(folder, "findings.json"), env.FAKE_RECORD);
   if (!env.FAKE_REVIEW_MISSING) writeFileSync(join(folder, "result.md"), (count > 1 && env.FAKE_REBASED_REVIEW) || env.FAKE_REVIEW || clean);
   writeFileSync(join(folder, "refs.txt"), refs());
   return { exit: 0, status: "ok", text: "review git diff base...HEAD evidence " + folder, evidence: folder };
@@ -456,7 +459,7 @@ if (mine()) test("dry-run builds the body, shows next commands and neither pushe
   assert.ok(result.stdout.indexOf("'review'") < result.stdout.indexOf("'push'"));
   assert.equal(f.calls().some(claudeReview), false);
   assert.equal(f.gitAt(f.origin, "show-ref"), refs); assert.equal(f.calls().some(call => call.tool === "gh"), false);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket: Ticket title \(ticket.md\)/);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket: Ticket title/);
 });
 
 if (mine()) test("checks come from the settings file: every extra runs in order, a missing one is skipped with a line", t => {
@@ -484,14 +487,14 @@ if (mine()) test("a project without checks.css skips the colour step with its li
   assert.match(result.stdout, /^tier: css \(1 file, all css\)$/m);
   assert.match(result.stdout, /^colours: skipped \(no checks\.css in scripts\/agents\/kit\.json\)$/m);
   assert.equal(f.calls().some(call => call.tool === "check-colours.mjs"), false);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- colours: skipped \(no checks\.css in scripts\/agents\/kit\.json\)$/m);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /^- colours: skipped \(no checks\.css in scripts\/agents\/kit\.json\)$/m);
 });
 
 if (mine()) test("with a PR workflow but no checks or specs command set, the body says CI still runs its workflows", t => {
   const f = fixture(t, { "docs/guide.md": "# Guide\n" }, {}, { settings: { project: "kit-bare", branches: { land: "dev" }, paths: { docs: ["^docs/"] } } });
   const result = f.run(["--dry-run"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- skipped for the docs tier \(CI still runs its workflows\): kit review$/m);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /^- skipped for the docs tier \(CI still runs its workflows\): kit review$/m);
 });
 
 if (mine()) test("a project's own checks.css command runs in the css tier instead of check-colours.mjs", t => {
@@ -506,7 +509,7 @@ if (mine()) test("a project's own checks.css command runs in the css tier instea
   assert.match(result.stdout, /^tier: css \(1 file, all css\)$/m);
   assert.match(result.stdout, /^colours: ok$/m);
   assert.deepEqual(f.calls().filter(call => ["colours.mjs", "check-colours.mjs"].includes(call.tool)).map(call => call.tool), ["colours.mjs"]);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- node tools\/colours\.mjs: ok$/m);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /^- node tools\/colours\.mjs: ok$/m);
 });
 
 if (mine()) test("docs guards need paths.unitTests: without it the docs tier skips its unit step with a line", t => {
@@ -580,10 +583,10 @@ if (mine()) test("a project with only checks.test: pr --dry-run runs only npm te
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock at the start\. Kit reserves the browser when a step asks for it\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock at the start\. Kit reserves the browser when a step asks for it\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
-if (mine()) test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
+if (mine()) test("with local skill folders and a clean change, the local record says how many lines the skill guard checked", t => {
   // Made-up skill text in a fake skill folder, named by KIT_SKILL_DIRS; the change holds none of it.
   const home = mkdtempSync(join(tmpdir(), "kit-pr-skills-"));
   t.after(() => rmSync(home, { recursive: true, force: true }));
@@ -592,16 +595,16 @@ if (mine()) test("with local skill folders and a clean change, the PR body says 
   const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: false });
   const result = f.run(["--dry-run"], { FAKE_BASE: "main", KIT_SKILL_DIRS: home }, true);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"),
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"),
     /\n- skill guard: ok — line check: \d+ lines against 1 skill lines from 1 skill files\n/);
 });
 
-if (mine()) test("a project's own skill in skillGuard.allow passes, and the PR body names it beside the line check", t => {
+if (mine()) test("a project's own skill in skillGuard.allow passes, and the local record names it beside the line check", t => {
   const f = fixture(t, { "src/app.js": "export const app = 1;\n", ".claude/skills/heron/SKILL.md": "x\n" }, {},
     { settings: { ...playground, skillGuard: { allow: [".claude/skills/heron"] } }, workflows: false });
   const result = f.run(["--dry-run"], { FAKE_BASE: "main" }, true);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.ok(readFileSync(join(f.logDir(), "body.md"), "utf8").includes(
+  assert.ok(readFileSync(join(f.logDir(), "local-checks.md"), "utf8").includes(
     "\n- skill guard: ok — line check: skipped (no local skill folders); allowed own skills: .claude/skills/heron (skillGuard.allow; lines still checked)\n"));
 });
 
@@ -751,7 +754,7 @@ if (mine()) test("only a workflow that runs for a PR branch is CI to wait for; d
 if (mine()) test("with no CI workflow the PR body does not claim CI runs the skipped checks", t => {
   const f = fixture(t, { "docs/note.md": "note\n" }, {}, { workflows: false });
   assert.equal(f.run(["--dry-run"]).status, 0);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /^- skipped for the docs tier \(no CI workflow runs them\): /m);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /^- skipped for the docs tier \(no CI workflow runs them\): /m);
 });
 
 if (mine()) test("a repo with no remote gets no GitHub repo from pr before any check runs", t => {
@@ -946,8 +949,8 @@ if (mine()) test("PR body includes ordered commits, checks, ticket and condition
     const result = f.run(["--ticket", "ticket.md", "--no-merge"], { CLAUDECODE: mode === "env" ? "1" : "" });
     assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}/);
     const body = f.body();
-    assert.match(body, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change/);
-    for (const line of ["- npm run check: ok", "- npm test: ok", "- npm run lint: ok", "- kit specs --affected --base origin/dev: RESULT: ok specs done"])
+    assert.match(body, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change/);
+    for (const line of ["- check: ok", "- unit: ok", "- lint: ok", "- specs: ok"])
       assert.ok(body.includes(line), line);
     assert.equal(body.includes("🤖 Generated with [Claude Code](https://claude.com/claude-code)"), mode !== "none");
     if (mode !== "none") assert.match(body.trimEnd(), /🤖 Generated with \[Claude Code\]\(https:\/\/claude.com\/claude-code\)$/);
@@ -974,7 +977,7 @@ if (mine()) test("a PR body whose Summary would pass GitHub's limit keeps the su
     assert.ok(kept > 50 && kept < 70, `kept ${kept}`);
     const more = 70 - kept;
     assert.ok(body.includes(`\n- …and ${more} more commits (git log --oneline ${base.slice(0, 12)}..${head.slice(0, 12)})\n\n## Tests\n`), body.slice(-2000));
-    assert.match(body, /- npm test: ok/);
+    assert.match(body, /- unit: ok/);
     // Every body kit pr sends (the PATCH of the open PR, and the review-loop block after it) stays under the cap.
     for (const call of f.apiCalls().filter(call => call.body)) assert.ok(Buffer.byteLength(call.body!) <= bodyCap);
   }
@@ -1001,13 +1004,13 @@ if (mine()) test("a release of thousands of commits opens its PR and updates an 
     assert.ok(sent.length > 0);
     for (const call of sent) assert.ok(Buffer.byteLength(call.body!) <= bodyCap, `body is ${Buffer.byteLength(call.body!)} bytes`);
     const body = existing ? f.apiCalls()[0].body! : f.ghCalls("create")[0].body!;
-    assert.match(body, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
+    assert.match(body, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
     const kept = body.split("\n").filter(line => /^- fix: change \d+ keeps /.test(line)).length;
     assert.ok(kept > 100 && kept < count, `kept ${kept}`);
     const base = f.git("rev-parse", "origin/main"), head = f.git("rev-parse", "HEAD");
     assert.ok(body.includes(`\n- fix: change ${kept} keeps `) && !body.includes(`\n- fix: change ${kept + 1} keeps `));
     assert.ok(body.includes(`\n- …and ${count - kept} more commits (git log --oneline ${base.slice(0, 12)}..${head.slice(0, 12)})\n\n## Tests\n\nTier: `), body.slice(-3000));
-    assert.match(body, /\n## Tests\n\nTier: [^\n]+\n\n(- [^\n]+\n)*- npm test: ok\n/);
+    assert.match(body, /\n## Tests\n\nTier: [^\n]+\n\n(- [^\n]+\n)*- unit: ok\n/);
   }
 });
 
@@ -1121,7 +1124,7 @@ if (mine()) test("a release skips the repeat guard: what it carries passed on it
   const result = f.run(["--base", "main", "--release"], { ...real, FAKE_LAND_MERGE: peer });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^repeats: skipped \(a release or sync carries changes that each passed it on their way in\)$/m);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /\n- repeat guard: skipped \(a release or sync carries/);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /\n- repeat guard: skipped \(a release or sync carries/);
 });
 
 // TOOLS-325: a release once landed on main as copied commits (a rebase merge), so dev and main split and the next release conflicted.
@@ -1906,7 +1909,7 @@ if (mine()) test("kit pr --sync-main lands a hand-made merge that changes dev's 
   const calls = f.calls(), first = calls.findIndex(claudeReview);
   const browser = calls.findIndex(call => call.tool === "fake-kit" && call.args[0] === "specs" && !call.args.includes("--list"));
   const opened = calls.findIndex(call => call.tool === "gh" && call.args[1] === "create");
-  const posted = calls.findIndex(call => call.tool === "gh" && call.args[1] === "comment" && call.body?.includes(cleanReview));
+  const posted = calls.findIndex(call => call.tool === "gh" && call.args[1] === "comment" && call.body?.startsWith("Review: complete"));
   assert.ok(first >= 0 && first < browser && browser < opened && opened < posted);
   assert.deepEqual(calls[first].args, ["review", "--base", base]);
   const reviews = f.calls().filter(call => call.tool === "fake-kit" && call.args[0] === "review");
@@ -1923,10 +1926,14 @@ if (mine()) test("kit pr --sync-main lands a hand-made merge that changes dev's 
   assert.match(result.stdout, new RegExp(`^landed: [a-f0-9]{7} merges ${merge.slice(0, 7)} into dev \\(a merge commit\\)$`, "m"));
 });
 
-// TOOLS-352 (#129 SL-1): a sync opened with --ticket on a tracked ticket and --no-merge gets kit's own follow-ups commit on
-// top of its merge; the rerun takes that commit as kit's, never as work of its own, and lands the join with it.
+// A rerun still handles ticket-only commits made by older Kit versions.
 const gapReview = cleanReview.replace("Validation gaps: none.", "Validation gaps: Add coverage.");
 const kitNote = ["-m", "docs: ticket follow-ups from review", "-m", "Co-Authored-By: Agent Kit <noreply@openai.com>"];
+const legacyTicketCommit = (f: ReturnType<typeof fixture>) => {
+  appendFileSync(join(f.root, "ticket.md"), "A legacy line.\n");
+  f.git("commit", "-qa", ...kitNote);
+};
+
 if (mine()) test("kit pr --sync-main lands a hand-made merge on a rerun with kit's own follow-ups commit from a --no-merge run on top (TOOLS-352)", t => {
   const f = fixture(t), peer = f.peer();
   f.gitAt(peer, "checkout", "-q", "main"); writeFileSync(join(peer, "hotfix.txt"), "hotfix\n");
@@ -1936,6 +1943,7 @@ if (mine()) test("kit pr --sync-main lands a hand-made merge on a rerun with kit
   const merge = f.git("rev-parse", "HEAD");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
   assert.equal(first.status, 0, first.stdout + first.stderr);
+  legacyTicketCommit(f);
   const note = f.git("rev-parse", "HEAD");
   assert.equal(f.git("rev-parse", "HEAD^"), merge);
   assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
@@ -1964,6 +1972,7 @@ if (mine()) test("kit pr --sync-main makes its merge again under kit's own follo
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
   assert.equal(first.status, 0, first.stdout + first.stderr);
+  legacyTicketCommit(f);
   const note = f.git("rev-parse", "HEAD"), merge = f.git("rev-parse", "HEAD^"), ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
   assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
   assert.equal(f.git("rev-parse", "HEAD^^2"), f.git("rev-parse", "origin/main"));
@@ -1985,11 +1994,12 @@ if (mine()) test("kit pr --sync-main makes its merge again under kit's own follo
   assert.equal(f.gitAt(f.origin, "rev-parse", "sync/main"), f.git("rev-parse", "HEAD"));
 });
 
-if (mine()) test("kit pr --sync-main leaves out kit's own follow-ups commit that no longer applies on the merge made again, and writes the follow-ups again (TOOLS-352)", t => {
+if (mine()) test("kit pr --sync-main leaves out kit's own follow-ups commit that no longer applies on the merge made again, and keeps the new follow-ups local (TOOLS-352)", t => {
   const f = fixture(t), peer = release(f);
   f.git("checkout", "-q", "dev"); f.git("pull", "-q", "--ff-only", "origin", "dev"); f.git("checkout", "-q", "-b", "sync/main");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
   assert.equal(first.status, 0, first.stdout + first.stderr);
+  legacyTicketCommit(f);
   const note = f.git("rev-parse", "HEAD");
   // dev rewrites the ticket's last line, so kit's note no longer applies on the newest dev.
   f.gitAt(peer, "checkout", "-q", "dev"); f.gitAt(peer, "pull", "-q", "--ff-only", "origin", "dev");
@@ -1997,11 +2007,11 @@ if (mine()) test("kit pr --sync-main leaves out kit's own follow-ups commit that
   f.gitAt(peer, "commit", "-q", "-am", "Ticket edit on dev"); f.gitAt(peer, "push", "-q", "origin", "dev");
   const moved = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview, FAKE_EXISTING: "1" });
   assert.equal(moved.status, 0, moved.stdout + moved.stderr);
-  assert.match(moved.stdout, new RegExp(`^sync: kit's own follow-ups commit ${note.slice(0, 7)} from an earlier run no longer applies on the merge made again, so it is left out; the PR's comments hold its follow-ups$`, "m"));
-  assert.equal(f.git("rev-parse", "HEAD^^1"), f.git("rev-parse", "origin/dev"));
-  assert.equal(f.git("rev-parse", "HEAD^^2"), f.git("rev-parse", "origin/main"));
-  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review", "this run's review writes its follow-ups again");
-  assert.match(readFileSync(join(f.root, "ticket.md"), "utf8"), /Task, edited on dev\n[\s\S]*### Follow-ups\n\n- Validation gaps \(gap\): Add coverage\./);
+  assert.match(moved.stdout, new RegExp(`^sync: kit's own follow-ups commit ${note.slice(0, 7)} from an earlier run no longer applies on the merge made again, so it is left out; see the original ticket commit$`, "m"));
+  assert.equal(f.git("rev-parse", "HEAD^1"), f.git("rev-parse", "origin/dev"));
+  assert.equal(f.git("rev-parse", "HEAD^2"), f.git("rev-parse", "origin/main"));
+  assert.match(readFileSync(join(f.root, "ticket.md"), "utf8"), /Task, edited on dev\n$/);
+  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /Add coverage/);
   assert.equal(f.git("status", "--porcelain"), "");
 });
 
@@ -2013,6 +2023,7 @@ if (mine()) test("kit pr --sync-main puts kit's own follow-ups commit back on th
   f.git("merge", "-q", "--no-ff", "-m", "Hand-made sync", "origin/main");
   const first = f.run(["--sync-main", "--ticket", "ticket.md", "--no-merge"], { FAKE_REVIEW: gapReview });
   assert.equal(first.status, 0, first.stdout + first.stderr);
+  legacyTicketCommit(f);
   const note = f.git("rev-parse", "HEAD");
   f.gitAt(peer, "checkout", "-q", "dev"); writeFileSync(join(peer, "later.txt"), "later\n");
   f.gitAt(peer, "add", "later.txt"); f.gitAt(peer, "commit", "-q", "-m", "Later on dev"); f.gitAt(peer, "push", "-q", "origin", "dev");
@@ -2469,7 +2480,7 @@ if (mine()) test("the real release check passes a release cut at origin/dev, fai
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^logs: .+\nrelease-check: ok \([a-f0-9]{7} is origin\/dev, nothing unsaved\)\n/);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} release\/cut -> main$/m);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /- kit release-check --land: [a-f0-9]{7} is origin\/dev, nothing unsaved/);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /- kit release-check --land: [a-f0-9]{7} is origin\/dev, nothing unsaved/);
   f.commit("Never landed", "extra.txt"); writeFileSync(join(f.root, "draft.txt"), "draft\n");
   result = f.run(["--base", "main", "--release", "--dry-run"], real);
   assert.equal(result.status, 1);
@@ -2479,7 +2490,7 @@ if (mine()) test("the real release check passes a release cut at origin/dev, fai
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /release-check: ok \(waived by ke-lead \(hotfix tonight\): HEAD [a-f0-9]{7} is 1 commit ahead of origin\/dev\)/);
   assert.deepEqual(f.calls().filter(call => call.args[0] === "release-check").at(-1)?.args, ["release-check", "--land", "--waive", "hotfix tonight"]);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /- kit release-check --land: waived by ke-lead \(hotfix tonight\): HEAD [a-f0-9]{7} is 1 commit ahead of origin\/dev/);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /- kit release-check --land: waived by ke-lead \(hotfix tonight\): HEAD [a-f0-9]{7} is 1 commit ahead of origin\/dev/);
 });
 
 if (mine()) test("a release cut at origin/dev passes the check before kit pr joins it with a main that has a commit dev lacks, by one merge", t => {
@@ -2788,7 +2799,7 @@ if (mine()) test("newest complete saved review of the whole PR is posted; incomp
   const f = fixture(t), parent = join(f.main, ".scratch/reviews/ak-14");
   const base = f.git("merge-base", "origin/dev", "HEAD"), parentCommit = f.git("rev-parse", "HEAD~1");
   const complete = (text: string) => `${cleanReview}Optional note: ${text}`;
-  for (const [name, head, reviewedBase, report] of [["20261016T100000Z", f.head, base, complete("old")], ["20261016T110000Z", f.head, base, complete("chosen")],
+  for (const [name, head, reviewedBase, report] of [["20261016T100000Z", f.head, base, complete("old").replace("Spec: none.", "Spec: P3: old")], ["20261016T110000Z", f.head, base, complete("chosen")],
     ["20261016T120000Z", "wrong-head", base, complete("wrong")], ["20261016T130000Z", f.head, base, ""],
     ["20261016T140000Z", f.head, base, "REVIEW_STATUS: incomplete\nhalf a report"], ["20261016T150000Z", f.head, parentCommit, complete("one commit only")]]) {
     const folder = join(parent, name); mkdirSync(folder, { recursive: true });
@@ -2797,7 +2808,8 @@ if (mine()) test("newest complete saved review of the whole PR is posted; incomp
   }
   const result = f.run(["--no-merge"]);
   assert.equal(result.status, 0, result.stderr); assert.equal(f.calls().some(claudeReview), false);
-  assert.equal(f.ghCalls("comment")[0].body, `Reused review: ${join(parent, "20261016T110000Z")}\nHEAD: ${f.head}\n\n${complete("chosen")}\n`);
+  assert.equal(f.ghCalls("comment")[0].body, "Review: complete\nModel: unknown\nfindings 0\n");
+  assert.doesNotMatch(f.ghCalls("comment")[0].body!, /chosen|old|wrong/);
 });
 
 if (mine()) test("an incomplete or single-commit review for this HEAD is not reused", t => {
@@ -2808,7 +2820,7 @@ if (mine()) test("an incomplete or single-commit review for this HEAD is not reu
     writeFileSync(join(folder, "result.md"), kind === "incomplete" ? "REVIEW_STATUS: incomplete\n" : "REVIEW_STATUS: complete\n");
     const result = f.run(["--no-merge"]); assert.equal(result.status, 0, result.stderr);
     assert.ok(f.calls().some(claudeReview), kind);
-    assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview), kind);
+    assert.ok(f.ghCalls("comment")[0].body?.startsWith("Review: complete"), kind);
   }
 });
 
@@ -2877,7 +2889,7 @@ if (mine()) test("a saved review for another HEAD triggers a fresh local review"
   mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "refs.txt"), "wrong\nbase\n"); writeFileSync(join(folder, "result.md"), "wrong report\n");
   const result = f.run(["--no-merge"]); assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(f.calls().find(claudeReview)?.args, ["review", "--base", f.git("rev-parse", "origin/dev")]);
-  assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview));
+  assert.ok(f.ghCalls("comment")[0].body?.startsWith("Review: complete"));
 });
 
 if (mine()) test("saved and fresh reviews stop on findings before CI or merge, capped at 15 and 160 characters", t => {
@@ -2949,7 +2961,7 @@ if (mine()) test("unreadable or missing review evidence stops with one finding",
   }
 });
 
-if (mine()) test("lead waiver merges saved or fresh findings, comments and patches the body with the reason", t => {
+if (mine()) test("lead waiver merges saved or fresh findings, comments and patches the body without the private reason", t => {
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n- Standards: none.\nValidation gaps: Add coverage.\nOptional nits: Rename a variable.\n";
   for (const source of ["saved", "fresh"]) {
     const f = fixture(t);
@@ -2960,13 +2972,14 @@ if (mine()) test("lead waiver merges saved or fresh findings, comments and patch
     assert.match(result.stdout, /RESULT: ok merged #73/);
     assert.equal(f.ghCalls("merge").length, 1);
     assert.ok(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"));
-    assert.equal(f.ghCalls("comment").at(-1)?.body, `Merged with 1 waived findings: ${reason}`);
+    assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
+    for (const call of f.calls().filter(call => call.tool === "gh")) assert.ok(!call.body?.includes(reason));
     const patches = f.apiCalls().filter(call => call.args[1] === "--method");
     // The opening body, then (when the review left its evidence) the review loop's PR line and ledger, then the waiver.
     assert.ok(patches.length >= 2 && patches.length <= 3, String(patches.length));
     assert.deepEqual(patches.at(-1)!.args.slice(0, 5), ["api", "--method", "PATCH", "repos/{owner}/{repo}/pulls/73", "-F"]);
     assert.match(patches.at(-1)!.args[5], /^body=@/);
-    assert.equal(patches.at(-1)!.body, `${patches.at(-2)!.body}\nmerged with 1 waived findings: ${reason}\n`);
+    assert.equal(patches.at(-1)!.body, `${patches.at(-2)!.body}\nmerged with 1 waived finding: waived by the lead\n`);
   }
 });
 
@@ -2986,7 +2999,7 @@ if (mine()) test("waiver uses kitOwner's worktree fallback", t => {
   writeFileSync(join(f.root, ".scratch/owner"), "2026-10-19T10:00:00Z ke-lead feature/kit-pr origin/dev\n");
   const result = f.run(["--waive", "1 finding: Follow up later"], { ASE_OWNER: "", FAKE_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n" });
   assert.equal(result.status, 0, result.stderr);
-  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings: 1 finding: Follow up later");
+  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
 });
 
 if (mine()) test("waiver does not claim a merge for no-merge, an unmerged release, clean reviews or failed CI", t => {
@@ -2996,7 +3009,7 @@ if (mine()) test("waiver does not claim a merge for no-merge, an unmerged releas
     const result = f.run(args, { ASE_OWNER: "ke-lead", FAKE_REVIEW: mode === "clean" ? cleanReview : "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n", FAKE_FAIL: mode === "ci-failure" ? "wait" : "" });
     assert.equal(result.status, mode === "ci-failure" ? 1 : 0, result.stderr);
     assert.equal(f.ghCalls("comment").some(call => call.body?.startsWith("Merged")), false);
-    assert.equal(f.apiCalls().some(call => call.body?.includes("waived findings")), false);
+    assert.equal(f.apiCalls().some(call => call.body?.includes("waived finding")), false);
   }
 });
 
@@ -3067,7 +3080,7 @@ if (mine()) test("behind retry reuses the same patch review before waiting again
   assert.deepEqual(actions.map(call => call.tool === "gh" ? "merge" : call.args.includes("--second-look") ? "second" : call.args[0]), ["review", "second", "wait", "merge", "wait", "merge"]);
   assert.match(result.stdout, /second look: reused \(same patch on new base\)/);
   assert.match(result.stdout, /review: reused \(same patch on new base\)/);
-  assert.ok(f.ghCalls("comment").some(call => call.body?.includes(`HEAD: ${head}`)));
+  assert.ok(f.ghCalls("comment").some(call => call.body?.startsWith("Second look: complete")));
 });
 
 if (mine()) test("findings in the rebased HEAD review stop before another CI wait or merge", t => {
@@ -3494,19 +3507,19 @@ if (mine()) test("a docs-only PR runs only doc guards, skips Claude's review but
   assert.deepEqual(calls.filter(call => call.tool === "fake-kit" && call.args[0] === "review").map(call => call.args), [["review", "--base", "origin/dev", "--pr", "73", "--second-look"]]);
   assert.match(result.stdout, /^second look: code \(feature\.txt\) grok-4\.7$/m);
   assert.ok(calls.some(call => call.tool === "fake-kit" && call.args[0] === "wait"));
-  assert.match(f.body(), /Tier: docs \(2 files, all docs\)/);
-  assert.match(f.body(), /skipped for the docs tier \(CI still runs check, unit tests, lint and browser tests\): npm run check, npm test \(all unit tests\), npm run lint, kit specs --affected, kit review/);
+  assert.match(f.body(), /Tier: docs \(2 files\)/);
+  assert.match(f.body(), /skipped for the docs tier \(CI still runs check, unit tests, lint and browser tests\): check, all unit tests, lint, specs, kit review/);
   // The PR text names the second look's model, and says plainly that Claude's review did not run.
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
   assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
-if (mine()) test("the review block names the commit that lands, kit's own follow-ups commit included (TOOLS-647)", t => {
+if (mine()) test("the review block names the commit that lands, without committing follow-ups (TOOLS-647)", t => {
   const f = fixture(t), reviewed = f.git("rev-parse", "HEAD"), path = f.saveReview(gapReview);
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: reviewed, findings: [] }));
   const result = f.run(["--ticket", "ticket.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
+  assert.equal(f.git("rev-parse", "HEAD"), reviewed);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").filter(text => text.includes("<!-- review-loop -->")).at(-1)!;
   const merges = f.ghCalls("merge");
   assert.equal(merges.length, 1);
@@ -3519,7 +3532,7 @@ if (mine()) test("a docs-only PR whose second look no model can take says so in 
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
   assert.doesNotMatch(block, /Verdict:/);
-  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nsecond look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReview: Claude's review skipped \(docs tier\)\.\n\nSecond look: skipped\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
 if (mine()) test("a docs-only PR's review block carries the second look's ledger rows and the verdict when it found something", t => {
@@ -3530,13 +3543,13 @@ if (mine()) test("a docs-only PR's review block carries the second look's ledger
   assert.match(block, /^Review: Claude's review skipped \(docs tier\)\./m);
   assert.match(block, /^Second look by grok-4\.7 \(Grok\)\.$/m);
   assert.match(block, /^Review: Claude's review skipped \(docs tier\)\. Verdict: approved\.$/m);
-  assert.match(block, /^\| SL-1 \| nit \| .*a second-look nit\. \|$/m);
+  assert.match(block, /^\| SL-1 \| nit \| .*\(second look\) \|$/m);
   assert.doesNotMatch(block, /Findings ledger: none/);
   const lead = fixture(t, files), waived = lead.run(["--waive", "SL-1: accepted for follow-up"], { ASE_OWNER: "ke-lead", FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n" });
   assert.equal(waived.status, 0, waived.stdout + waived.stderr);
   const waivedBlock = lead.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").findLast(text => text.includes("<!-- review-loop -->"))!;
   assert.match(waivedBlock, /Verdict: not approved \(1 open finding waived by the lead\)/);
-  assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\): .*the second look found this\. \|$/m);
+  assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\) \|$/m);
 });
 
 if (mine()) test("dry-run on a docs-only change leaves GPT out of the second look's order even with --full", t => {
@@ -3591,7 +3604,7 @@ if (mine()) test("a tests-only PR runs check, the affected unit files, lint, spe
   assert.deepEqual(calls.filter(call => call.tool === "npm").map(call => call.args), [["run", "check"], ["run", "lint"]]);
   assert.deepEqual(calls.filter(call => call.tool === "unit.sh").map(call => call.args), [["tests/a.test.ts", "tests/b.test.ts"]]);
   for (const name of ["specs", "review"]) assert.ok(calls.some(call => call.tool === "fake-kit" && call.args[0] === name), name);
-  assert.ok(f.body().includes("- scripts/agents/unit.sh tests/a.test.ts tests/b.test.ts: ok"));
+  assert.match(f.body(), /- affected unit: ok \(2 selected\)/);
 });
 
 if (mine()) test("a code PR that also changes a ticket file runs the ticket check, and a code-only PR does not", t => {
@@ -3599,13 +3612,13 @@ if (mine()) test("a code PR that also changes a ticket file runs the ticket chec
   const withTicket = docs.run(["--no-merge"]);
   assert.equal(withTicket.status, 0, withTicket.stderr); assert.match(withTicket.stdout, /^tier: full \(2 files, src\/app\.ts is code\)$/m);
   assert.deepEqual(docs.calls().filter(call => call.tool === "tickets.mjs").map(call => call.args), [["check", "--closed-since", "origin/dev"]]);
-  assert.match(docs.body(), /- node \S*tickets\.mjs check --closed-since origin\/dev: ok/);
+  assert.match(docs.body(), /- tickets: ok/);
   const code = fixture(t, { "src/app.ts": "export {};\n" });
   assert.equal(code.run(["--no-merge"]).status, 0);
   assert.deepEqual(code.calls().filter(call => call.tool === "tickets.mjs"), []);
 });
 
-if (mine()) test("a KIT_HOME outside the project runs its own unit.sh by absolute path, as the PR body says", t => {
+if (mine()) test("a KIT_HOME outside the project runs its own unit.sh by absolute path, without publishing the path", t => {
   const f = fixture(t, { "tests/a.test.ts": "// changed\n" });
   const home = join(f.dir, "kit-home");
   mkdirSync(home);
@@ -3614,7 +3627,7 @@ if (mine()) test("a KIT_HOME outside the project runs its own unit.sh by absolut
   const result = f.run(["--no-merge"], { KIT_HOME: home });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(f.calls().filter(call => call.tool === "unit.sh").map(call => call.args), [["tests/a.test.ts"]]);
-  assert.ok(f.body().includes(`- ${join(home, "unit.sh")} tests/a.test.ts: ok`), f.body());
+  assert.match(f.body(), /- affected unit: ok \(1 selected\)/);
 });
 
 if (mine()) test("a KIT_HOME at the project root runs ./unit.sh inside the key lock, including when KIT_HOME is relative", t => {
@@ -3634,7 +3647,7 @@ if (mine()) test("a KIT_HOME at the project root runs ./unit.sh inside the key l
     const unitCalls = f.calls().filter(call => call.tool === "unit.sh");
     assert.deepEqual(unitCalls.map(call => call.args), [["tests/a.test.ts"]]);
     assert.equal(unitCalls[0].script, join(f.root, "unit.sh"));
-    assert.ok(f.body().includes("- ./unit.sh tests/a.test.ts: ok"), f.body());
+    assert.match(f.body(), /- affected unit: ok \(1 selected\)/);
   }
   // A relative KIT_HOME outside the project still resolves to an absolute path.
   const outside = fixture(t, { "tests/a.test.ts": "// changed\n" });
@@ -3645,10 +3658,10 @@ if (mine()) test("a KIT_HOME at the project root runs ./unit.sh inside the key l
   const rel = outside.run(["--no-merge"], { KIT_HOME: "../kit-home" });
   assert.equal(rel.status, 0, rel.stdout + rel.stderr);
   assert.deepEqual(outside.calls().filter(call => call.tool === "unit.sh").map(call => call.args), [["tests/a.test.ts"]]);
-  assert.ok(outside.body().includes(`- ${join(home, "unit.sh")} tests/a.test.ts: ok`), outside.body());
+  assert.match(outside.body(), /- affected unit: ok \(1 selected\)/);
 });
 
-if (mine()) test("a docs-tier PR with a KIT_HOME outside the project runs that home's tickets.mjs, as the PR body says", t => {
+if (mine()) test("a docs-tier PR with a KIT_HOME outside the project runs that home's tickets.mjs, without publishing the path", t => {
   const f = fixture(t, { "docs/work/01-x.md": "---\ntitle: X\n---\n" });
   const home = join(f.dir, "kit-home");
   mkdirSync(home);
@@ -3658,7 +3671,7 @@ if (mine()) test("a docs-tier PR with a KIT_HOME outside the project runs that h
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^tier: docs /m);
   assert.deepEqual(f.calls().filter(call => call.tool === "tickets.mjs").map(call => [call.script, call.args]), [[join(home, "tickets.mjs"), ["check", "--closed-since", "origin/dev"]]]);
-  assert.ok(f.body().includes(`- node ${join(home, "tickets.mjs")} check --closed-since origin/dev: ok`), f.body());
+  assert.match(f.body(), /- tickets: ok/);
 });
 
 if (mine()) test("a CSS-only PR runs the colour check and specs, keeps the review and reminds about shots", t => {
@@ -3720,7 +3733,7 @@ if (mine()) test("a visible change proceeds with a features.md change, a Done li
     const f = fixture(t, changes), result = f.run(["--no-merge", ...args], overrides);
     assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /RESULT: ok opened #73/);
     assert.ok(result.stdout.includes(`${line}\n`), result.stdout);
-    assert.match(f.body(), new RegExp(`## Tests\\n\\nTier: css \\([^)]*\\)\\n${line.replace(/[()]/g, "\\$&")}\\n`));
+    assert.ok(f.body().includes(`\n${line.split(" (")[0]}\n`));
   }
 });
 
@@ -3826,7 +3839,7 @@ if (mine()) test("a visible change lands with a fresh kit ux result or a reason 
   assert.equal(landed.status, 0, landed.stdout + landed.stderr);
   const line = `UX check: ok (kit ux at ${head}: 1 features tried, 0 scripted findings, 1 fine, 0 looks off, 0 broken)`;
   assert.ok(landed.stdout.includes(`${line}\n`), landed.stdout);
-  assert.ok(checked.body().includes(`Feature list: updated (docs/agents/features.md)\n${line}\n`), checked.body());
+  assert.ok(checked.body().includes("Feature list: updated\nUX check: ok\n"), checked.body());
   // A commit that changes nothing a person sees keeps the result fresh.
   checked.commit("Notes", "docs/notes.md", "notes\n");
   assert.equal(checked.run(["--no-merge"]).status, 0);
@@ -3844,14 +3857,14 @@ if (mine()) test("a visible change lands with a fresh kit ux result or a reason 
   const marked = fixture(t, visibleChange);
   const reasoned = marked.run(["--no-merge", "--not-visible", "token rename only"]);
   assert.equal(reasoned.status, 0, reasoned.stdout + reasoned.stderr);
-  assert.ok(marked.body().includes("UX check: not visible (token rename only); src/styles/app.css is a visible path\n"), marked.body());
+  assert.ok(marked.body().includes("UX check: not visible\n"), marked.body());
   const bare = marked.run(["--not-visible"]);
   assert.equal(bare.status, 2); assert.match(bare.stdout, /RESULT: fail invalid arguments: --not-visible requires a value/);
   // A project with no feature list for kit ux says the check was skipped, and lands.
   const plain = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" }, { featureList: undefined });
   const skipped = plain.run(["--no-merge"]);
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
-  assert.ok(plain.body().includes("UX check: skipped (no docs/agents/features.md, so kit ux has nothing to try); src/styles/app.css is visible\n"), plain.body());
+  assert.ok(plain.body().includes("UX check: skipped\n"), plain.body());
   // A release carries what each PR already passed on its way into dev, so the option has no use there.
   const release = fixture(t, visibleChange);
   const cut = release.run(["--release", "--base", "main"]);
@@ -3903,7 +3916,7 @@ if (mine()) test("a visible file the branch deletes counts as checked once kit u
   uxResult(f);
   const gone = f.run(["--no-merge"]);
   assert.equal(gone.status, 0, gone.stdout + gone.stderr);
-  assert.ok(f.body().includes("UX check: ok (kit ux at "), f.body());
+  assert.ok(f.body().includes("UX check: ok"), f.body());
   // kit ux tried this very change and called it broken: --not-visible is refused, before any check or push.
   uxResult(f, { ok: false, summary: "1 features tried, 0 scripted findings, 0 fine, 0 looks off, 1 broken, broken: F-media-02" });
   const calls = f.calls().length;
@@ -3950,14 +3963,15 @@ if (mine()) test("a feature-list waiver at merge goes in a PR comment, the body 
   const css = { "src/styles/app.css": "a { color: var(--ink); }\n" };
   const f = fixture(t, css), result = f.run(["--waive", "Lead accepts"], { ASE_OWNER: "ke-lead" });
   assert.equal(result.status, 0, result.stdout + result.stderr); assert.match(result.stdout, /RESULT: ok merged #73/);
-  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged without a feature-list update: Lead accepts");
-  assert.match(f.apiCalls().at(-1)?.body ?? "", /\nmerged without a feature-list update: Lead accepts\n$/);
+  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged without a feature-list update: waived by the lead");
+  assert.match(f.apiCalls().at(-1)?.body ?? "", /\nmerged without a feature-list update: waived by the lead\n$/);
   const record = join(f.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json");
   assert.equal(JSON.parse(readFileSync(record, "utf8")).landed.waived, "Lead accepts");
   const both = fixture(t, css), report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 A defect.\n";
   const merged = both.run(["--waive", "1 finding: Lead accepts"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report, FAKE_QUEUE: "1" });
   assert.equal(merged.status, 0, merged.stdout + merged.stderr); assert.match(merged.stdout, /RESULT: ok queued #73/);
-  assert.equal(both.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings and without a feature-list update: 1 finding: Lead accepts");
+  assert.equal(both.ghCalls("comment").at(-1)?.body, "Queued with 1 waived finding and without a feature-list update: waived by the lead");
+  assert.doesNotMatch(both.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n"), /Lead accepts|merged with/i);
   assert.equal(JSON.parse(readFileSync(join(both.main, ".scratch/scoreboard/_untracked/feature%2Fkit-pr.json"), "utf8")).landed.waived, "1 finding: Lead accepts");
 });
 
@@ -4020,9 +4034,7 @@ for (const rounds of [0, 2]) if (mine()) test(`a review with only nits (a P3 and
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-// TOOLS-360 second look: a release's review that commits follow-ups to a tracked ticket moves the cut past origin/dev,
-// so the line it prints cuts it again first, and run as written lands the same PR with the follow-ups written again.
-if (mine()) test("a release whose review commits follow-ups to its tracked ticket names the re-cut, and the line run as written lands the same PR", t => {
+if (mine()) test("a release keeps private notes off the tracked ticket and lands the same cut on a rerun", t => {
   const f = fixture(t), real = { FAKE_RELEASE_CHECK: resolve("kit.d/release-check"), FAKE_BASE: "main" }, peer = f.peer();
   const nits = cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect.");
   f.git("checkout", "-q", "dev"); f.commit("Landed change", "landed.txt");
@@ -4032,19 +4044,15 @@ if (mine()) test("a release whose review commits follow-ups to its tracked ticke
   const start = f.git("rev-parse", "HEAD");
   const opened = f.run(["--base", "main", "--release", "--no-merge", "--ticket", "ticket.md"], { ...real, FAKE_REVIEW: nits });
   assert.equal(opened.status, 0, opened.stdout + opened.stderr);
-  assert.notEqual(f.git("rev-parse", "HEAD"), start, "the follow-ups commit moved the cut");
-  assert.match(f.git("show", "HEAD:ticket.md"), /### Follow-ups/);
-  assert.match(opened.stdout, new RegExp(`^merge: land it with git reset --keep ${start} && kit pr --base main --release --ticket ticket\\.md \\(a merge commit, never merged by hand\\)$`, "m"));
-  // The line as written, at once: its reset first (kit's follow-ups commit leaves the ticket's index entry fresh), then kit pr.
-  const recut = opened.stdout.match(/^merge: land it with git reset --keep ([a-f0-9]{40}) && /m);
-  assert.ok(recut, opened.stdout);
-  f.git("reset", "-q", "--keep", recut[1]);
+  assert.equal(f.git("rev-parse", "HEAD"), start);
+  assert.doesNotMatch(f.git("show", "HEAD:ticket.md"), /### Follow-ups/);
+  assert.match(opened.stdout, /^merge: land it with kit pr --base main --release --ticket ticket\.md /m);
   const created = f.ghCalls("create").length;
   const landed = f.run(rerunWords(opened.stdout), { ...real, FAKE_REVIEW: nits, FAKE_EXISTING: "1", FAKE_LAND_MERGE: peer });
   assert.equal(landed.status, 0, landed.stdout + landed.stderr);
   assert.doesNotMatch(landed.stdout, /RESULT: fail release-check/);
   assert.equal(f.ghCalls("create").length, created, "the open PR is reused, not opened again");
-  assert.match(f.git("show", "HEAD:ticket.md"), /### Follow-ups/, "the rerun writes the follow-ups again");
+  assert.doesNotMatch(f.git("show", "HEAD:ticket.md"), /### Follow-ups/);
   assert.match(landed.stdout, /RESULT: ok merged #73 [a-f0-9]{7}$/m);
 });
 
@@ -4064,7 +4072,7 @@ if (mine()) test("follow-ups for a --ticket file in an ignored folder are writte
   assert.match(result.stdout, /RESULT: ok merged #73/);
   assert.equal(f.git("rev-parse", "HEAD"), reviewed, "no commit is made for an ignored ticket");
   assert.match(readFileSync(join(f.root, brief), "utf8"), /### Follow-ups\n\n- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds):\n- Spec (P2): P2: Minor defect.\n- Validation gaps (gap): Add coverage.";
+  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1, "the PR holds the follow-ups");
   assert.equal(f.git("ls-files", "--", brief), "", "the brief stays out of the repo");
 });
@@ -4125,14 +4133,12 @@ for (const local of [false, true]) for (const source of ["saved", "fresh"]) if (
   assert.match(result.stdout, /review: 2 follow-ups after 3 fix rounds \(non-blocking\)/);
   assert.match(result.stdout, /RESULT: ok merged #73/);
   const head = f.git("rev-parse", "HEAD");
-  assert.notEqual(head, reviewed);
-  assert.equal(f.git("rev-parse", "HEAD^"), reviewed);
-  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
-  assert.equal(f.git("diff", "--name-only", reviewed, head), "ticket.md");
+  assert.equal(head, reviewed);
   assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), head);
   const updated = readFileSync(join(f.root, "ticket.md"), "utf8");
-  assert.match(updated, /### Follow-ups\n\n- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage.\n\n## Notes/);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds):\n- Spec (P2): P2: Minor defect.\n- Validation gaps (gap): Add coverage.";
+  assert.equal(updated, ticket);
+  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
+  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
   assert.ok(f.ghCalls("merge")[0].args.includes(head));
@@ -4165,16 +4171,16 @@ if (mine()) test("three rounds still fail closed on unreadable review", t => {
   assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
 });
 
-if (mine()) test("a follow-ups commit after the subjects commit names it and becomes this commit; a rerun adds nothing", t => {
+if (mine()) test("local follow-ups leave the ticket commit list intact on a rerun", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
   f.rounds(3);
   const result = f.run(["--ticket", "ticket.md"], { FAKE_REVIEW: minorReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.deepEqual(f.git("log", "--format=%s", "-2").split("\n"), ["docs: ticket follow-ups from review", "docs: ticket commits by subject"]);
+  assert.deepEqual(f.git("log", "--format=%s", "-2").split("\n"), ["docs: ticket commits by subject", "Close ticket"]);
   const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
-  assert.match(ticket, /^- Commits: "First change", "Second change", "Close ticket", "docs: ticket commits by subject" and this commit\.$/m);
-  assert.match(ticket, /### Follow-ups\n\n- Spec \(P2\): P2: Minor defect\./);
+  assert.match(ticket, /^- Commits: "First change", "Second change", "Close ticket" and this commit\.$/m);
+  assert.doesNotMatch(ticket, /### Follow-ups/);
   const head = f.git("rev-parse", "HEAD");
   const rerun = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1", FAKE_REVIEW: minorReview });
   assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
@@ -4195,20 +4201,20 @@ if (mine()) test("waiver and non-blocking follow-ups are recorded separately aft
   const report = minorReview.replace("Standards: none.", "Standards: P1: Serious defect.");
   const result = f.run(["--waive", "1 finding: Lead accepts risk"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings: 1 finding: Lead accepts risk");
+  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
   const body = f.apiCalls().at(-1)?.body || "";
   assert.match(body, /Follow-ups \(non-blocking after 3 fix rounds\):/);
-  assert.match(body, /merged with 1 waived findings: 1 finding: Lead accepts risk/);
+  assert.match(body, /merged with 1 waived finding: waived by the lead/);
 });
 
 
 if (mine()) test("follow-ups extend an existing subsection without duplicating existing lines", t => {
   const f = fixture(t); f.rounds(3);
-  f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n### Follow-ups\n\n- Spec (P2): P2: Minor defect.\n\n### Evidence\n\nKeep evidence.\n');
+  writeFileSync(join(f.root, ".scratch/brief.md"), '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n### Follow-ups\n\n- Spec (P2): P2: Minor defect.\n\n### Evidence\n\nKeep evidence.\n');
   f.saveReview(minorReview);
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
+  const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.equal(ticket.split("### Follow-ups").length, 2);
   assert.equal(ticket.split("- Spec (P2): P2: Minor defect.").length, 2);
   assert.match(ticket, /- Validation gaps \(gap\): Add coverage.\n\n### Evidence/);
@@ -4218,91 +4224,89 @@ const long = `P2: ${"Evidence names the file and line. ".repeat(6)}Fix: keep the
 const longGap = `${"Test to add: a case that names its fixture. ".repeat(4)}Assert the whole sentence.`;
 const followupTicket = (lines: string[]) => `---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n${lines.length ? `\n### Follow-ups\n\n${lines.join("\n")}\n` : ""}`;
 
-if (mine()) test("a follow-up longer than 160 characters reaches the ticket in full and the PR summary marks the cut", t => {
+if (mine()) test("a long follow-up reaches the local brief in full and the PR shows only a count", t => {
   const f = fixture(t); f.rounds(3);
-  f.commit("Close ticket", "ticket.md", followupTicket([]));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([]));
   assert.ok(long.length > 160);
   f.saveReview(minorReview.replace("P2: Minor defect.", long));
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
+  const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.ok(ticket.includes(`\n- Spec (P2): ${long}\n`), ticket);
-  const cut = `- Spec (P2): ${long.slice(0, 160).trimEnd()}…`;
-  const summary = `Follow-ups (non-blocking after 3 fix rounds):\n${cut}\n- Validation gaps (gap): Add coverage.`;
+  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.doesNotMatch(f.calls().map(call => call.body).join("\n"), /Evidence names|Add coverage/);
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
   const head = f.git("rev-parse", "HEAD");
-  const rerun = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const rerun = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
   assert.equal(f.git("rev-parse", "HEAD"), head);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), ticket);
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), ticket);
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
 });
 
-for (const [length, cut] of [[160, false], [161, true]] as const) if (mine()) test(`a ${length}-character follow-up ${cut ? "is" : "is not"} marked … in the PR summary`, t => {
+for (const [length, cut] of [[160, false], [161, true]] as const) if (mine()) test(`a ${length}-character follow-up ${cut ? "is" : "is not"} marked … in the local log`, t => {
   const f = fixture(t); f.rounds(3);
   const text = `P2: ${"x".repeat(length - 4)}`;
   f.saveReview(minorReview.replace("P2: Minor defect.", text));
   const result = f.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const expected = cut ? `- Spec (P2): ${text.slice(0, 160)}…\n` : `- Spec (P2): ${text}\n`;
-  assert.ok(f.ghCalls("comment").at(-1)?.body?.includes(expected), f.ghCalls("comment").at(-1)?.body);
+  assert.ok(result.stdout.includes(cut ? `${text.slice(0, 160)}…` : text), result.stdout);
+  assert.doesNotMatch(f.calls().map(call => call.body).join("\n"), /xxx/);
 });
 
-for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) if (mine()) test(`the PR summary cut keeps ${emoji} whole`, t => {
+for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) if (mine()) test(`the local console cut keeps ${emoji} whole`, t => {
   const f = fixture(t); f.rounds(3);
   const text = `P2: ${"x".repeat(155)}${emoji}${emoji} tail`;
   f.saveReview(minorReview.replace("P2: Minor defect.", text));
   const result = f.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const body = f.ghCalls("comment").at(-1)?.body || "";
-  assert.ok(body.includes(`- Spec (P2): P2: ${"x".repeat(155)}${emoji}…\n`), body);
+  assert.ok(result.stdout.includes(`P2: ${"x".repeat(155)}${emoji}…`), result.stdout);
+  assert.ok(!f.calls().some(call => call.body?.includes(emoji)));
 });
 
-if (mine()) test("a rerun swaps follow-ups cut before full follow-ups for the full text and posts no second comment", t => {
+if (mine()) test("a rerun upgrades an old local note and never copies a previous comment", t => {
   const f = fixture(t); f.rounds(3);
   const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`, oldGap = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
-  f.commit("Close ticket", "ticket.md", followupTicket([oldSpec, oldGap]));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, oldGap]));
   const oldSummary = `Follow-ups (non-blocking after 3 fix rounds):\n${oldSpec}\n${oldGap}`;
   const posted = { tool: "gh", args: ["pr", "comment", "73", "--body-file", "old.md"], body: oldSummary } satisfies Call;
   appendFileSync(f.env.FAKE_CALLS!, JSON.stringify(posted) + "\n");
   assert.deepEqual(f.ghCalls("comment"), [posted]);
   f.saveReview(minorReview.replace("P2: Minor defect.", long).replace("Add coverage.", longGap));
   const before = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), followupTicket([`- Spec (P2): ${long}`, `- Validation gaps (gap): ${longGap}`]));
-  assert.equal(f.git("rev-parse", "HEAD^"), before);
-  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
-  assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [oldSummary]);
-  const summary = `Follow-ups (non-blocking after 3 fix rounds):\n- Spec (P2): ${long.slice(0, 160).trimEnd()}…\n- Validation gaps (gap): ${longGap.slice(0, 160).trimEnd()}…`;
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), followupTicket([`- Spec (P2): ${long}`, `- Validation gaps (gap): ${longGap}`]));
+  assert.equal(f.git("rev-parse", "HEAD"), before);
+  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [oldSummary, summary]);
   const patched = f.apiCalls().findLast(call => call.body?.includes("Follow-ups"))?.body || "";
   assert.equal(patched.split(summary).length, 2, patched);
   assert.ok(!patched.includes(oldSummary), patched);
 });
 
-for (const eol of ["\n", "\r\n"]) if (mine()) test(`a rerun upgrades an old cut follow-up in place and adds a new one in full in one commit (${JSON.stringify(eol)})`, t => {
+for (const eol of ["\n", "\r\n"]) if (mine()) test(`a rerun upgrades a cut local follow-up in place and adds a new one without a commit (${JSON.stringify(eol)})`, t => {
   const f = fixture(t); f.rounds(3);
   const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`;
-  f.commit("Close ticket", "ticket.md", followupTicket([oldSpec, "", "Kept note."]).replaceAll("\n", eol));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, "", "Kept note."]).replaceAll("\n", eol));
   f.saveReview(minorReview.replace("P2: Minor defect.", long).replace("Add coverage.", longGap));
   const before = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"),
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"),
     followupTicket([`- Spec (P2): ${long}`, "", "Kept note.", `- Validation gaps (gap): ${longGap}`]).replaceAll("\n", eol));
-  assert.equal(f.git("rev-parse", "HEAD^"), before);
-  assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
+  assert.equal(f.git("rev-parse", "HEAD"), before);
 });
 
 if (mine()) test("findings that share their first 160 characters each upgrade one old cut bullet", t => {
   const f = fixture(t); f.rounds(3);
   const first = `${longGap} First.`, second = `${longGap} Second.`, old = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
-  f.commit("Close ticket", "ticket.md", followupTicket([old, old]));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([old, old]));
   f.saveReview(minorReview.replace("Validation gaps: Add coverage.", `Validation gaps:\n- ${first}\n- ${second}`));
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"),
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"),
     followupTicket([`- Validation gaps (gap): ${first}`, `- Validation gaps (gap): ${second}`, "- Spec (P2): P2: Minor defect."]));
 });
 
@@ -4310,11 +4314,11 @@ const minorLines = ["- Spec (P2): P2: Minor defect.", "- Validation gaps (gap): 
 
 if (mine()) test("a CRLF ticket without a Follow-ups section gets the new section in CRLF", t => {
   const f = fixture(t); f.rounds(3);
-  f.commit("Close ticket", "ticket.md", followupTicket([]).replaceAll("\n", "\r\n"));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([]).replaceAll("\n", "\r\n"));
   f.saveReview(minorReview);
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
+  const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.ok(ticket.startsWith(followupTicket(minorLines).replaceAll("\n", "\r\n")), JSON.stringify(ticket));
   assert.doesNotMatch(ticket, /(?<!\r)\n/);
 });
@@ -4322,32 +4326,32 @@ if (mine()) test("a CRLF ticket without a Follow-ups section gets the new sectio
 if (mine()) test("a CRLF Follow-ups section whose last bullet has no final newline gets new bullets in CRLF", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([minorLines[0]]).replaceAll("\n", "\r\n").replace(/\r\n$/, "");
-  f.commit("Close ticket", "ticket.md", original);
+  writeFileSync(join(f.root, ".scratch/brief.md"), original);
   f.saveReview(minorReview);
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), `${original}\r\n${minorLines[1]}`);
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), `${original}\r\n${minorLines[1]}`);
 });
 
 if (mine()) test("a ticket with any CRLF joins a new bullet with CRLF, even inside an LF Follow-ups section", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([minorLines[0]]).replace('---\ntitle: "Ticket title"\n---\n', '---\r\ntitle: "Ticket title"\r\n---\r\n');
-  f.commit("Close ticket", "ticket.md", original);
+  writeFileSync(join(f.root, ".scratch/brief.md"), original);
   f.saveReview(minorReview);
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), original.replace(`${minorLines[0]}\n`, `${minorLines[0]}\r\n${minorLines[1]}\n`));
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), original.replace(`${minorLines[0]}\n`, `${minorLines[0]}\r\n${minorLines[1]}\n`));
 });
 
 if (mine()) test("an old cut bullet beside its full line is left alone: file and HEAD unchanged, no third line", t => {
   const f = fixture(t); f.rounds(3);
   const original = followupTicket([`- Spec (P2): ${long.slice(0, 160)}`, `- Spec (P2): ${long}`, minorLines[1]]);
-  f.commit("Close ticket", "ticket.md", original);
+  writeFileSync(join(f.root, ".scratch/brief.md"), original);
   f.saveReview(minorReview.replace("P2: Minor defect.", long));
   const before = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), original);
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), original);
   assert.equal(f.git("rev-parse", "HEAD"), before);
 });
 
@@ -4357,19 +4361,19 @@ for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (min
   // The old run cut 🙂 at unit 160 and wrote its lone surrogate as U+FFFD.
   assert.equal(text.slice(0, 160).at(-1), "\uD83D");
   const oldSpec = `- Spec (P2): ${text.slice(0, 159)}\uFFFD`;
-  f.commit("Close ticket", "ticket.md", followupTicket([oldSpec, minorLines[1]]).replaceAll("\n", eol));
+  writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, minorLines[1]]).replaceAll("\n", eol));
   const heading = "Follow-ups (non-blocking after 3 fix rounds):\n";
   const oldSummary = `${heading}${oldSpec}\n${minorLines[1]}`;
   // Without an old comment only the ticket side can match, so each side is pinned on its own.
   if (commented) appendFileSync(f.env.FAKE_CALLS!, JSON.stringify({ tool: "gh", args: ["pr", "comment", "73", "--body-file", "old.md"], body: oldSummary } satisfies Call) + "\n");
   f.saveReview(minorReview.replace("P2: Minor defect.", text));
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1" });
+  const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
+  const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.equal(ticket, followupTicket([`- Spec (P2): ${text}`, minorLines[1]]).replaceAll("\n", eol));
   if (eol === "\r\n") assert.doesNotMatch(ticket, /(?<!\r)\n/);
-  const summary = `${heading}- Spec (P2): P2: ${"x".repeat(155)}🙂…\n${minorLines[1]}`;
-  assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [commented ? oldSummary : summary]);
+  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [...(commented ? [oldSummary] : []), summary]);
 });
 
 // Waits for a file that `run`, a started kit pr, writes part way; a run that ended without it fails at once with its output.
@@ -4392,10 +4396,10 @@ if (mine()) test("waiting for a file stops at once when the run ended without it
 });
 
 for (const phase of ["stage-before", "stage-after", "commit-before"]) for (const change of ["branch", "HEAD", "unrelated edit"])
-  if (mine()) test(`follow-up publication ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
+  if (mine()) test(`ticket commit ${change === "unrelated edit" ? "preserves" : "refuses"} ${change} changes during ${phase}`, async t => {
     const count = await forEachAwait(race => {
-      const f = fixture(t);
-      f.rounds(3); f.saveReview(minorReview);
+      const f = fixture(t, { "ticket.md": shaTicket("1111111", "2222222"), "feature.txt": "new" });
+      f.git("push", "origin", "HEAD");
       f.git("branch", "other-branch");
       const ready = join(f.dir, "ready"), release = join(f.dir, "release");
       const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
@@ -4456,11 +4460,11 @@ const staging = args.includes("add");
         return;
       }
       assert.equal(result.status, 1, result.stdout + result.stderr);
-      assert.match(result.stdout, /RESULT: fail follow-ups: worktree branch or HEAD changed during commit/);
+      assert.match(result.stdout, /RESULT: fail commits: worktree branch or HEAD changed during commit/);
       assert.equal(f.git("rev-parse", "refs/heads/other-branch"), f.head);
-      assert.equal(f.git("log", "-1", "--format=%s"), change === "HEAD" ? "Concurrent HEAD" : "Second change");
+      assert.equal(f.git("log", "-1", "--format=%s"), change === "HEAD" ? "Concurrent HEAD" : "Scoped change");
       assert.equal(f.git("rev-parse", "refs/heads/feature/kit-pr"), change === "HEAD" ? f.git("rev-parse", "HEAD") : f.head);
-      assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), f.head, "never push after a stale follow-up commit");
+      assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), f.head, "never push after a stale ticket commit");
       assert.equal(f.ghCalls("merge").length, 0);
       assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "wait"), false);
     });
@@ -4471,11 +4475,11 @@ const staging = args.includes("add");
 for (const eol of ["\n", "\r\n"]) if (mine()) test(`follow-ups create a dated Done section without changing Done when acceptance criteria (${JSON.stringify(eol)})`, t => {
   const f = fixture(t); f.rounds(3);
   const original = '---\ntitle: "Ticket title"\n---\n\n## Files\n\n- `file.txt`\n\n## Done when\n\n- Required behaviour is present.\n- Required coverage passes.\n'.replaceAll("\n", eol);
-  f.commit("Write acceptance criteria", "ticket.md", original);
+  writeFileSync(join(f.root, ".scratch/brief.md"), original);
   f.saveReview(minorReview);
-  const result = f.run(["--ticket", "ticket.md"]);
+  const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
+  const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.ok(ticket.startsWith(`${original.trimEnd()}${eol}${eol}## Done (`), ticket);
   const nl = eol === "\r\n" ? "\\r\\n" : "\\n";
   assert.match(ticket.slice(original.trimEnd().length), new RegExp(`^${nl}${nl}## Done \\(\\d{4}-\\d{2}-\\d{2}\\)${nl}${nl}### Follow-ups${nl}`));
@@ -4486,14 +4490,15 @@ for (const eol of ["\n", "\r\n"]) if (mine()) test(`follow-ups create a dated Do
 });
 
 
-if (mine()) test("a concurrent git add cannot publish non-ticket paths from the private follow-up index", t => {
-  const f = fixture(t); f.rounds(3); f.saveReview(minorReview);
-  // Just before the follow-ups commit, something stages another file in the index that commit uses.
+if (mine()) test("a concurrent git add cannot publish non-ticket paths from the private ticket index", t => {
+  const f = fixture(t, { "ticket.md": shaTicket("1111111", "2222222"), "feature.txt": "new" });
+  f.git("push", "origin", "HEAD");
+  // Just before the ticket commit, something stages another file in the index that commit uses.
   const realGit = spawnSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).stdout.trim();
   gitAround(f.bin, "commit", { before: `printf "hook's unrelated edit\\n" > file.txt && ${realGit} add -- file.txt` });
   const result = f.run(["--ticket", "ticket.md"]);
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /RESULT: fail follow-ups: follow-ups commit changed files outside the captured ticket update/);
+  assert.match(result.stdout, /RESULT: fail commits: follow-ups commit changed files outside the captured ticket update/);
   assert.equal(f.git("rev-parse", "HEAD"), f.head, "validate paths before publishing locally");
   assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), f.head);
   assert.equal(f.git("show", ":file.txt"), "base");
@@ -4557,7 +4562,7 @@ if (mine()) test("a no-code PR whose diff is empty lands: kit review skips as no
   assert.match(result.stdout, /^second look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)$/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /<!-- review-loop -->\nReview: nothing to review \(the diff against dev is empty\)\.\n\nsecond look: skipped \(nothing to review: git diff base\.\.\.HEAD is empty\)\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
+  assert.match(block, /<!-- review-loop -->\nReview: nothing to review \(the diff is empty\)\.\n\nSecond look: skipped\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
 if (mine()) test("review-run.mjs's own review and second look, called in kit pr's process, skip a no-code change and the PR lands", t => {
@@ -4589,7 +4594,7 @@ if (mine()) test("a skipped second look is written into the PR's review block, s
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
   assert.equal(f.run([], { FAKE_SECOND: "skip" }).status, 0);
   const block = f.apiCalls().filter(call => call.args[1] === "--method").map(call => call.body ?? "").find(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /Verdict: approved\n\nsecond look: skipped \(grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free out of credit\)\n\nFindings ledger: none\./);
+  assert.match(block, /Verdict: approved\n\nSecond look: skipped\.\n\nFindings ledger: none\./);
   // The second look ran in kit pr's process: its log keeps its notes and kit review's RESULT line.
   assert.match(readFileSync(join(f.logDir(), "second-look.log"), "utf8"), /second look: skipped \([^\n]+\)\nRESULT: skip second look \([^\n]+\)\n$/);
 });
@@ -4605,7 +4610,7 @@ if (mine()) test("a saved second look is reused only as a second look that ran; 
     assert.equal(result.status, 0, result.stderr);
     assert.ok(f.calls().some(claudeReview), String(ok));
     assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args.includes("--second-look")), !ok, String(ok));
-    assert.equal(f.ghCalls("comment").some(call => call.body?.startsWith(`Reused second look: ${folder}`)), ok, String(ok));
+    assert.equal(f.ghCalls("comment").some(call => call.body?.startsWith("Second look: complete")), ok, String(ok));
     assert.equal(result.stdout.includes(`second look: reused (${folder})`), ok, result.stdout);
   }
 });
@@ -4634,10 +4639,11 @@ if (mine()) test("after three rounds a second look's P2 and gap become follow-up
   assert.match(result.stdout, /^second look: 2 follow-ups after 3 fix rounds \(non-blocking\)$/m);
   assert.doesNotMatch(result.stdout, /^review: \d+ follow-ups/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
-  const summary = "Second-look follow-ups (non-blocking after 3 fix rounds):\n- Spec (P2, second look): P2: Minor defect.\n- Validation gaps (gap, second look): Add coverage.";
+  const summary = "Second-look follow-ups (non-blocking after 3 fix rounds): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
-  assert.match(readFileSync(join(f.root, "ticket.md"), "utf8"), /### Follow-ups\n\n- Spec \(P2, second look\): P2: Minor defect\.\n- Validation gaps \(gap, second look\): Add coverage\.\n/);
+  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /Spec \(P2, second look\): P2: Minor defect\./);
+  assert.doesNotMatch(f.git("show", "HEAD:ticket.md"), /Minor defect/);
   assert.ok(f.ghCalls("merge")[0].args.includes(f.git("rev-parse", "HEAD")));
 });
 
@@ -4651,12 +4657,13 @@ if (mine()) test("a saved second look of the HEAD before Claude's follow-ups com
   writeFileSync(join(folder, "refs.txt"), `${reviewed}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
   writeFileSync(join(folder, "result.md"), cleanReview);
   writeFileSync(join(folder, "second-look.json"), JSON.stringify({ kind: "code", model: "grok-4.7", ok: true }));
+  legacyTicketCommit(f);
   const result = f.run(["--ticket", "ticket.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.git("rev-parse", "HEAD^"), reviewed);
   assert.equal(f.git("log", "-1", "--format=%s"), "docs: ticket follow-ups from review");
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "review"), false);
-  assert.ok(f.ghCalls("comment").some(call => call.body?.startsWith(`Reused second look: ${folder}\nHEAD: ${f.git("rev-parse", "HEAD")}`)));
+  assert.ok(f.ghCalls("comment").some(call => call.body?.startsWith("Second look: complete\nModel: grok-4.7\nfindings 0")));
   assert.match(result.stdout, /RESULT: ok merged #73/);
 });
 
@@ -4685,7 +4692,7 @@ if (mine()) test("a spec file that fails in the full run but passes alone lets t
   assert.deepEqual(rest, { project: "native-site-editor", file: files[1], test: "a test", owner: "ak-14", branch: "feature/kit-pr" });
   assert.ok(Date.now() - Date.parse(time) < 60_000, time);
   assert.equal(typeof load, "number");
-  assert.match(f.body(), /^- flaky under load: tests\/native-save\/native-mcp-menu\.spec\.ts \(failed in the full run, passed alone\)$/m);
+  assert.match(f.body(), /^- specs: ok after retry \(1 passed alone\)$/m);
   for (const lock of ["browser-run", "quiet"]) assert.equal(lockHeld(f, lock), false, lock);
 });
 
@@ -4719,7 +4726,8 @@ if (mine()) test("timing spec files run after the rest, each alone, while no oth
     ["specs", spec("a"), spec("c")], ["specs", spec("native-boot-memory")], ["specs", spec("native-edit-latency")]]);
   // The selection is listed before the full-run lock, so a change with nothing to run never waits.
   assert.deepEqual(specs.map(call => [call.full, call.quiet]), [[false, false], [true, false], [true, true], [true, true]]);
-  const body = f.body();
+  assert.match(f.body(), /- specs: ok/);
+  const body = readFileSync(join(f.logDir(), "local-checks.md"), "utf8");
   for (const line of ["- kit specs <2 affected files without the timing ones>: RESULT: ok specs 2/2 passed",
     `- kit specs ${spec("native-boot-memory")} (timing, alone): RESULT: ok specs 1/1 passed`,
     `- kit specs ${spec("native-edit-latency")} (timing, alone): RESULT: ok specs 1/1 passed`]) assert.ok(body.includes(line), `${line}\n${body}`);
@@ -4777,7 +4785,7 @@ if (mine()) test("with a timing list, a change that selects no spec file takes n
   assert.doesNotMatch(result.stdout, /waiting for/);
   assert.notEqual(state(), "Z");
   assert.deepEqual(specsCalls(f).map(call => call.args), [["specs", "--affected", "--base", "origin/dev", "--list"]]);
-  assert.ok(f.body().includes("- kit specs --affected --base origin/dev: RESULT: ok specs 0 selected (list only)"), f.body());
+  assert.match(f.body(), /- specs: none selected/);
 });
 
 if (mine()) test("a run that broke part way is never forgiven, even when its one named failure passes alone", t => {
@@ -4798,7 +4806,7 @@ if (mine()) test("a timing file that fails alone and passes its rerun is flaky; 
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files, once: [files[1]] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(specsCalls(f).map(call => call.args).slice(1), [["specs", files[0]], ["specs", files[1]], ["specs", files[1]]]);
-  assert.match(f.body(), /^- flaky under load: tests\/native-save\/native-edit-latency\.spec\.ts \(failed in its timing run, passed alone\)$/m);
+  assert.match(f.body(), /^- specs: ok after retry \(1 passed alone\)$/m);
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7} \(flaky under load: tests\/native-save\/native-edit-latency\.spec\.ts\)$/m);
   assert.equal(readFileSync(join(f.env.XDG_STATE_HOME!, "agent-kit/flaky.jsonl"), "utf8").trim().split("\n").length, 1);
   const touched = fixture(t, { [files[1]]: "// changed\n" }, { timing: ["native-edit-latency"] });
@@ -4858,7 +4866,7 @@ if (mine()) test("a machine without flock runs the browser specs unlocked and sa
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(result.stdout.match(/^specs: problem: flock is not installed, so browser runs are not kept one at a time \(install util-linux\)$/gm)?.length, 1, result.stdout);
   assert.deepEqual(specsCalls(f).map(call => call.args), [["specs", "--affected", "--base", "origin/dev"], ["specs", files[1]]]);
-  assert.match(f.body(), /^- problem: flock is not installed, so browser runs are not kept one at a time \(install util-linux\)$/m);
+  assert.match(f.body(), /^- specs: browser lock unavailable$/m);
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7} \(flaky under load: tests\/native-save\/b\.spec\.ts\)$/m);
 });
 
@@ -5238,7 +5246,7 @@ if (mine()) test("on Orbit, a landed PR closes its card: Done, a note with the P
   assert.ok(!task.description.includes("Claimed by"));
   assert.ok(!task.description.includes("## Notes"), "the landing is a comment, not a Notes section");
   assert.match(log(), /card=KIT-1 action=close fields=status_id,description who=ak-14 result=ok/);
-  assert.match(body(), /^Ticket: Card title \(\.scratch\/kit-tickets\/KIT-1\.md\)$/m);
+  assert.match(body(), /^Ticket: Card title$/m);
   assert.doesNotMatch(git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
   assert.equal(JSON.parse(readFileSync(join(main, ".scratch/scoreboard/KIT-1/KIT-1.json"), "utf8")).landed.ci, "pass");
 });
@@ -5265,7 +5273,7 @@ if (mine()) test("on Orbit, kit pr --ticket KEY reads the card into its brief an
   assert.equal(finalLine(output), "RESULT: ok merged #73 abcdef0 (card KIT-1 Done)");
   // The brief stays in kit pr's own run folder, never the worktree's saved briefs.
   assert.ok(!existsSync(join(root, ".scratch/kit-tickets/KIT-1.md")));
-  assert.match(body(), /^Ticket: Straight from the card \(/m);
+  assert.match(body(), /^Ticket: Straight from the card$/m);
   assert.equal(orbit.statusOf(task), "Done");
 });
 
@@ -5308,7 +5316,7 @@ if (mine()) test("on Orbit, an unmerged PR (--no-merge) leaves its card as it is
   assert.equal(orbit.writes().length, 0);
 });
 
-if (mine()) test("on Orbit, a queued PR leaves its card open and says to close it once it lands; review follow-ups go on the card as one comment", async t => {
+if (mine()) test("on Orbit, a queued PR leaves its card open and says to close it once it lands; only UX follow-ups go on the card", async t => {
   const queued = await orbitPr(t);
   const open = queued.card({}, "In Progress");
   const output = await queued.pr(["--ticket", queued.brief()], { FAKE_QUEUE: "1" });
@@ -5318,7 +5326,7 @@ if (mine()) test("on Orbit, a queued PR leaves its card open and says to close i
   assert.match(output.stdout, /^card: KIT-1 stays open: nothing here waits for the queue; run kit ticket update KIT-1 --status Done once #73 lands$/m);
   assert.equal(queued.orbit.statusOf(open), "In Progress");
   assert.equal(queued.orbit.writes().length, 0);
-  // A queued brief's review and UX follow-ups go on the card now, as one comment, since no later step reads the brief.
+  // Only the brief's UX notes go to Orbit.
   const later = await orbitPr(t);
   const waiting = later.card({}, "In Progress");
   const laterBrief = later.brief();
@@ -5331,7 +5339,7 @@ if (mine()) test("on Orbit, a queued PR leaves its card open and says to close i
   assert.equal(readFileSync(join(later.root, laterBrief), "utf8"), before);
   assert.equal(later.orbit.statusOf(waiting), "In Progress");
   assert.deepEqual((later.orbit.comments[waiting.id] ?? []).map((comment: any) => comment.body),
-    ["Follow-ups from https://github.com/test/repo/pull/73:\n- Spec (P3): P3: Cosmetic defect.\n- UX (looks off): F-1 S1: a hint line"]);
+    ["Follow-ups from https://github.com/test/repo/pull/73:\n- UX (looks off): F-1 S1: a hint line"]);
 
   const nits = await orbitPr(t);
   const task = nits.card({}, "In Progress");
@@ -5344,20 +5352,22 @@ if (mine()) test("on Orbit, a queued PR leaves its card open and says to close i
   const bodies = (nits.orbit.comments[task.id] ?? []).map((comment: any) => comment.body);
   assert.match(bodies[0], landedNote, "the landing is the first comment");
   assert.deepEqual(bodies.slice(1), [
-    "Follow-ups from https://github.com/test/repo/pull/73:\n- Spec (P3): P3: Cosmetic defect.\n- Validation gaps (gap): Add coverage.\n- UX (looks off): F-1 S1: a hint line",
+    "Follow-ups from https://github.com/test/repo/pull/73:\n- UX (looks off): F-1 S1: a hint line",
   ]);
   assert.doesNotMatch(nits.git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
 });
 
-if (mine()) test("on Orbit, a follow-ups comment that Orbit refuses leaves the card Done with the landing comment, and the line names the PR", async t => {
+if (mine()) test("on Orbit, a follow-ups comment that Orbit refuses leaves the card Done with the landing comment, and the line names the local brief", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   f.orbit.controls.refuseComments = /^Follow-ups from/;
   f.saveReview(cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect."));
-  const output = await f.pr(["--ticket", f.brief()]);
+  const brief = f.brief();
+  appendFileSync(join(f.root, brief), "\n### UX follow-ups\n\n- A hint line\n");
+  const output = await f.pr(["--ticket", brief]);
   assert.equal(output.status, 0, output.all);
   assert.equal(f.orbit.statusOf(task), "Done");
-  assert.match(output.stdout, /^card: KIT-1 Done \(https:\/\/github\.com\/test\/repo\/pull\/73\); its follow-ups were not added \(.*\): they are in https:\/\/github\.com\/test\/repo\/pull\/73$/m);
+  assert.match(output.stdout, /^card: KIT-1 Done \(https:\/\/github\.com\/test\/repo\/pull\/73\); its follow-ups were not added \(.*\): see the local brief$/m);
   assert.deepEqual((f.orbit.comments[task.id] ?? []).map((comment: any) => comment.body.replace(/^\d{4}-\d{2}-\d{2} /, "").slice(0, 9)), ["Landed in"]);
 });
 
@@ -5377,7 +5387,7 @@ if (mine()) test("on Orbit, an absolute brief path closes its card; a dry run wi
   assert.equal(dry.orbit.writes().length, 0);
 });
 
-if (mine()) test("on Orbit, a queued PR whose follow-ups Orbit refuses posts them all, the brief's UX ones too, as a PR comment and says so", async t => {
+if (mine()) test("on Orbit, queued work never falls back to posting private notes on GitHub", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   const brief = f.brief();
@@ -5387,13 +5397,12 @@ if (mine()) test("on Orbit, a queued PR whose follow-ups Orbit refuses posts the
   const output = await f.pr(["--ticket", brief], { FAKE_QUEUE: "1" });
   assert.equal(output.status, 0, output.all);
   assert.equal(f.orbit.statusOf(task), "In Progress");
-  const fallback = f.ghCalls("comment").map(call => call.body ?? "").find(body => body.includes("F-1 S1: a hint line"));
-  assert.ok(fallback, "the UX follow-up reaches a PR comment");
-  assert.match(fallback!, /^Follow-ups for card KIT-1 \(Orbit did not take them\):\n- Spec \(P3\): P3: Cosmetic defect\.\n- UX \(looks off\): F-1 S1: a hint line/);
-  assert.match(output.stdout, /^card: KIT-1 stays open: .*; run kit ticket update KIT-1 --status Done once #73 lands \(its follow-ups were not added: .*; they are in a PR comment\)$/m);
+  const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
+  assert.doesNotMatch(published, /Cosmetic defect|F-1 S1|REVIEW_STATUS|\.scratch/);
+  assert.match(output.stdout, /they are only in .*card-followups\.md/);
 });
 
-if (mine()) test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHub takes keeps them in a file the line names", async t => {
+if (mine()) test("on Orbit, a queued PR keeps refused UX follow-ups in the file it names", async t => {
   const f = await orbitPr(t);
   f.card({}, "In Progress");
   const brief = f.brief();
@@ -5405,10 +5414,10 @@ if (mine()) test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHu
   assert.match(finalLine(output), /^RESULT: ok queued #73 /);
   const kept = /they are only in (\S+\/card-followups\.md)\)$/m.exec(output.stdout)?.[1];
   assert.ok(kept, output.stdout);
-  assert.match(readFileSync(kept!, "utf8"), /- Spec \(P3\): P3: Cosmetic defect\.\n- UX \(looks off\): F-1 S1: a hint line/);
+  assert.match(readFileSync(kept!, "utf8"), /- UX \(looks off\): F-1 S1: a hint line/);
 });
 
-if (mine()) test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says nobody waits to close the card and puts its follow-ups on it now", async t => {
+if (mine()) test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says nobody waits to close the card and leaves private follow-ups local", async t => {
   const f = await orbitPr(t);
   const task = f.card({}, "In Progress");
   f.saveReview(cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect."));
@@ -5417,7 +5426,7 @@ if (mine()) test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says n
   assert.match(finalLine(output), /^RESULT: ok queued #73 [0-9a-f]{7}; card KIT-1 stays open: close it once #73 lands$/);
   assert.match(output.stdout, /^card: KIT-1 stays open: nothing here waits for the queue; run kit ticket update KIT-1 --status Done once #73 lands$/m);
   assert.equal(f.orbit.statusOf(task), "In Progress");
-  assert.deepEqual((f.orbit.comments[task.id] ?? []).map((comment: any) => comment.body), ["Follow-ups from https://github.com/test/repo/pull/73:\n- Spec (P3): P3: Cosmetic defect."]);
+  assert.deepEqual(f.orbit.comments[task.id] ?? [], []);
 });
 
 // TOOLS-100, TOOLS-102, TOOLS-103, TOOLS-104: the PR's review block and the saved reviews it comes from.
@@ -5443,12 +5452,15 @@ if (mine()) test("a nits-only review is reused after a rebase with the same patc
   const nits = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P3 a small point.\nValidation gaps: none.\n";
   const f = fixture(t), peer = f.peer();
   savedFindings(f, f.saveReview(nits), { findings: [{ id: "R1-1", group: "Spec", severity: "P3", kind: "fault", text: "file.txt:1 P3 a small point." }] });
-  const result = f.run([], { FAKE_BEHIND: "1", FAKE_ADVANCE: peer });
+  const result = f.run([], { FAKE_BEHIND: "1", FAKE_ADVANCE: peer, FAKE_STALE_BODY: "LOCAL_ONLY_672" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.calls().filter(claudeReview).length, 0, "no review ran: the nits-only one was reused before and after the rebase");
+  const requests = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
+  assert.doesNotMatch(requests, /LOCAL_ONLY_672|file\.txt:1|a small point\.|REVIEW_STATUS|\.scratch\//);
   assert.match(result.stdout, /review: reused \(same patch on new base\)/);
   const block = reviewBodies(f).findLast(text => text.includes("<!-- review-loop -->"))!;
   assert.match(block, /Verdict: approved/);
+  assert.ok(block.includes("Reviewed head: " + f.git("rev-parse", "HEAD")));
   assert.match(block, /^\| R1-1 \| nit \| open at the end \|$/m);
   // A saved review with a should is not reused after a rebase: the rebased head is reviewed again.
   const other = fixture(t), otherPeer = other.peer();
@@ -5468,15 +5480,15 @@ if (mine()) test("the ledger holds the second look's findings too, with ids that
   const used = budget.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n- Spec: file.txt:2 P3 a second-look nit.\n" });
   assert.equal(used.status, 0, used.stdout + used.stderr);
   const block = reviewBodies(budget).findLast(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /^\| SL-1 \| should \| .*second look.*a second-look should\. \|$/m);
-  assert.match(block, /^\| SL-2 \| nit \| .*second look.*a second-look nit\. \|$/m);
+  assert.match(block, /^\| SL-1 \| should \| .*\(second look\) \|$/m);
+  assert.match(block, /^\| SL-2 \| nit \| .*\(second look\) \|$/m);
   assert.match(block, /Verdict: not approved \(budget used, 1 open finding left for Lex\)/);
   assert.doesNotMatch(block, /Findings ledger: none/);
   const waiver = base(true);
   const waived = waiver.run(["--waive", "SL-1: accepted for follow-up"], { ASE_OWNER: "ke-lead", FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n" });
   assert.equal(waived.status, 0, waived.stdout + waived.stderr);
   const waivedBlock = reviewBodies(waiver).findLast(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\): .*the second look found this\. \|$/m);
+  assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\) \|$/m);
   assert.match(waivedBlock, /Verdict: not approved \(1 open finding waived by the lead\)/);
 });
 
@@ -5568,8 +5580,8 @@ if (mine()) test("a waiver that names every open finding above P3 by id lands, o
   const named = fixture(t), landed = named.run(["--waive", `${reason} SL-1 too.`], { ...lead, FAKE_REVIEW: twoFindings, FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 the second look found this.\n" });
   assert.equal(landed.status, 0, landed.stdout + landed.stderr);
   assert.equal(named.ghCalls("merge").length, 1);
-  assert.equal(named.ghCalls("comment").at(-1)?.body, `Merged with 3 waived findings: ${reason} SL-1 too.`);
-  assert.ok((named.apiCalls().at(-1)?.body ?? "").endsWith(`\nmerged with 3 waived findings: ${reason} SL-1 too.\n`));
+  assert.equal(named.ghCalls("comment").at(-1)?.body, `Merged with 3 waived findings: waived by the lead`);
+  assert.ok((named.apiCalls().at(-1)?.body ?? "").endsWith(`\nmerged with 3 waived findings: waived by the lead\n`));
 });
 
 if (mine()) test("a bare waiver, or one that names only some ids, refuses and lists the open findings it leaves out", t => {
@@ -5659,8 +5671,8 @@ if (mine()) test("once the fix rounds are used up only the P1 needs a name: the 
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 The serious defect.\n- Standards: b.ts:1 P2 The should.\n";
   const result = f.run(["--waive", "1 finding: Lex accepted the serious one."], { ...lead, FAKE_REVIEW: report });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(f.ghCalls("comment").some(call => /Follow-ups \(non-blocking after 3 fix rounds\):[\s\S]*The should\./.test(call.body ?? "")), true);
-  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived findings: 1 finding: Lex accepted the serious one.");
+  assert.ok(f.ghCalls("comment").some(call => call.body === "Follow-ups (non-blocking after 3 fix rounds): 1"));
+  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
 });
 
 if (mine()) test("a waived finding that a fresh review raises again unchanged after a rebase still lands under the same waiver", t => {
@@ -5967,7 +5979,7 @@ if (mine()) test("kit pr refuses a fetch while the repository's own Git config h
   const off = f.run([], { ASE_KEY_GUARD: "off" });
   assert.equal(off.status, 0, off.stdout + off.stderr);
   assert.match(off.stdout, /^checks: not locked \(ASE_KEY_GUARD=off\)$/m);
-  assert.match(f.body(), /^- checks: not locked \(ASE_KEY_GUARD=off\)$/m);
+  assert.match(f.body(), /^- checks: not locked$/m);
 });
 
 if (mine()) test("on a system without bubblewrap kit pr's checks run unlocked and the PR says so; a check that changes kit pr's program links stops it", t => {
@@ -5975,7 +5987,7 @@ if (mine()) test("on a system without bubblewrap kit pr's checks run unlocked an
   const unlocked = { PATH: `${f.bin}:${pathWithoutBwrap(f.dir)}`, ...onMacos };
   const result = f.run([], unlocked);
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(f.body(), /^- checks: not locked \(no bubblewrap on this machine; token variables are still dropped\)$/m);
+  assert.match(f.body(), /^- checks: not locked$/m);
   // An unlocked check can write kit pr's own links: the next start stops kit pr instead of taking what it left.
   const g = fixture(t, undefined, { checks: { check: "sh scripts/swap.sh", test: "npm test", lint: "npm run lint" } });
   writeFileSync(join(g.root, "scripts/swap.sh"), 'for f in "$TMPDIR"/kit-pr-programs-*/git; do ln -sf /bin/true "$f"; done\n');
@@ -6321,8 +6333,7 @@ for (const visibility of ["private", "public"]) if (mine()) test(`without gh, ki
   assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
   // The local review needs no token. Its report goes to the PR after checks, then the second look gets the token.
   const comment = asked.find(request => request.method === "POST" && request.path.endsWith("/comments"))?.body.body;
-  if (visibility === "private") assert.ok(comment.includes(cleanReview));
-  else assert.match(comment, /^Review: complete\nModel: [^\n]+\nfindings 0\n$/);
+  assert.match(comment, /^Review: complete\nModel: [^\n]+\nfindings 0\n$/);
   assert.ok(f.calls().some(call => call.args.includes("--second-look") && call.args.includes("73") && call.args.includes("--with-gh-token")));
   // The CI wait (this repo's workflow runs on pull requests) gets it too: its own git hides the credential helper. No
   // other program kit pr starts does.
@@ -6339,7 +6350,7 @@ if (mine()) test("without gh or a GitHub token, kit pr pushes the branch, prints
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
   assert.match(result.stdout, /^title: Ticket title$/m);
-  assert.match(result.stdout, /^Ticket: Ticket title \(ticket.md\)\n\n## Summary\n\n- First change\n- Second change/m);
+  assert.match(result.stdout, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change/m);
   const link = "https://github.com/test/repo/compare/dev...feature/kit-pr?expand=1&title=Ticket%20title";
   assert.equal(result.stdout.trimEnd().split("\n").at(-1),
     `RESULT: fail pushed feature/kit-pr ${f.head.slice(0, 7)}; PR not opened (no gh and no GitHub token on this machine): open it at ${link}, or set GH_TOKEN and run kit pr again`);
@@ -6391,7 +6402,7 @@ if (mine()) test("before browser tests a blocking review stops locally and a cle
   const calls = f.calls().filter(call => call.tool === "fake-kit" || call.tool === "gh" && call.args[0] === "pr");
   assert.deepEqual(calls.map(call => call.tool === "gh" ? call.args[1] : call.args.includes("--second-look") ? "second" : call.args[0]),
     ["deps", "review", "specs", "list", "create", "comment", "second", "wait", "merge", "view"]);
-  assert.ok(f.ghCalls("comment")[0].body?.includes(cleanReview));
+  assert.ok(f.ghCalls("comment")[0].body?.startsWith("Review: complete"));
 });
 
 if (mine()) test("a change to spaces inside a string cannot reuse a review before browser tests", t => {
@@ -6454,7 +6465,7 @@ if (mine()) test("early review after a rebase reuses only when upstream left the
     const specs = calls.findIndex(call => call.args[0] === "specs");
     assert.ok(specs >= 0);
     if (sameFile) assert.ok(calls.findIndex(claudeReview) < specs);
-    else assert.ok(calls.findIndex(call => call.args[1] === "comment" && call.body?.startsWith("Reused review:")) > specs);
+    else assert.ok(calls.findIndex(call => call.args[1] === "comment" && call.body?.startsWith("Review: complete")) > specs);
   }
 });
 
@@ -6487,11 +6498,99 @@ if (mine()) test("PR unit checks take the lock before a project test starts Chro
 });
 
 if (mine()) test("a failed post of a completed early review reports the posting failure and stops", t => {
-  const f = fixture(t), result = f.run([], { FAKE_FAIL_BODY: "^Model:" });
+  const f = fixture(t), result = f.run([], { FAKE_FAIL_BODY: "^Review:" });
   assert.equal(result.status, 1, result.stdout);
   assert.match(result.stdout, /RESULT: fail review: the review report could not be posted.*comment refused/);
   assert.doesNotMatch(result.stdout, /the review did not finish/);
   assert.equal(f.ghCalls("merge").length, 0);
+});
+
+if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {
+  const human = "## Summary\n\n- Instructions from the author\n\n## Checklist\n\n- [ ] Verify";
+  assert.equal(humanSections(human), human);
+  const old = "Ticket: Old (.scratch/LOCAL_ONLY_672.md)\n\n## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n" +
+    "- old LOCAL_ONLY_672\n\n## Checklist\n\nKeep this.\n\n<!-- review-loop -->\nLOCAL_ONLY_672\n<!-- /review-loop -->\n" +
+    "merged with 1 waived findings: LOCAL_ONLY_672\n";
+  assert.equal(humanSections(old.replaceAll("\n", "\r\n")), "## Checklist\n\nKeep this.");
+  assert.equal(humanSections("Author's introduction.\n\n" + old), "Author's introduction.\n\n## Checklist\n\nKeep this.");
+  const extra = "### Manual checks\n\nDone in staging.";
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", extra)), extra);
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\nAsk the release team.")), "Ask the release team.");
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nAsk the release team.")), "Ask the release team.");
+  assert.equal(humanSections(human + "\n\n" + old), human + "\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old.replace("- Old change", "Author's own summary.")), "## Summary\n\nAuthor's own summary.\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old.replace("## Tests", "## Rollout\n\nLeave this here.\n\n## Tests")), "## Rollout\n\nLeave this here.\n\n## Checklist\n\nKeep this.");
+  assert.throws(() => humanSections(old.replace("Tier: full", "Tier: full\n<!-- review-loop -->")), /cannot separate/);
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "").replace("merged with 1 waived findings: LOCAL_ONLY_672", "Ask the release team.")), "Ask the release team.");
+  assert.equal(humanSections(old.replace("waived findings:", "waived findings: first line\nmore")), "## Checklist\n\nKeep this.");
+  assert.throws(() => humanSections(old.replace("<!-- /review-loop -->", "")), /cannot separate/);
+});
+
+if (mine()) test("the first failure or unreadable second look never leaves an approval or posts its error", t => {
+  for (const fail of [true, false]) {
+    const f = fixture(t);
+    const result = f.run([], { FAKE_SECOND: fail ? "fail" : "", FAKE_SECOND_REVIEW: "LOCAL_ONLY_672" });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    assert.equal(f.ghCalls("merge").length, 0);
+    const bodies = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
+    assert.doesNotMatch(bodies.join("\n"), /LOCAL_ONLY_672|table broken|Verdict: approved/);
+    assert.match(bodies.at(-1)!, fail ? /Verdict: not approved \(the review did not finish/ : /Verdict: not approved \(unreadable/);
+  }
+});
+
+if (mine()) test("creation and replacement expose only structured checks, even on a retry", t => {
+  for (const [visibility, existing] of [["PRIVATE", ""], ["PUBLIC", "1"], ["UNKNOWN", "1"]]) {
+    const marker = "LOCAL_ONLY_672";
+    const f = fixture(t, visibleChange, { checks: { test: "npm test " + marker, check: "npm run check" } });
+    const old = "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- " + marker +
+      "\n\nFollow-ups (non-blocking nits only):\n- Spec (P3): " + marker +
+      "\n<!-- review-loop -->\n" + marker + "\n<!-- /review-loop -->\n\n## Deployment\n\nHuman instructions.\n";
+    f.commit("Discuss <!-- review-loop --> in the guide", "guide.md");
+    const result = f.run(["--full", "--not-visible", marker, "--title", "Keep this title"], {
+      FAKE_VISIBILITY: visibility, FAKE_EXISTING: existing, FAKE_BODY: old, FAKE_OUTPUT: marker,
+      FAKE_REVIEW: cleanReview + marker, FAKE_SECOND: "skip", FAKE_RECORD: JSON.stringify({ model: "claude-" + marker, findings: [] }),
+    });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const bodies = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
+    assert.match(bodies[0], /## Summary/);
+    assert.match(bodies[0], /<!-- \/kit-tests -->/);
+    assert.doesNotMatch(bodies[0], /<!-- review-loop -->/);
+    for (const body of bodies) {
+      assert.doesNotMatch(body, /LOCAL_ONLY_672|REVIEW_STATUS|\.scratch\/|RESULT:/);
+      if (!body.includes("## Tests")) continue;
+      assert.match(body, /unit: ok/);
+      assert.match(body, /specs: ok/);
+      if (existing) assert.match(body, /## Deployment\n\nHuman instructions\./);
+    }
+    assert.match(bodies.at(-1)!, /Second look: skipped/);
+    assert.equal(bodies.at(-1)!.split("<!-- review-loop -->").length, 2);
+  }
+});
+
+if (mine()) test("private PRs keep reused notes local from the first request through both looks", t => {
+  const f = fixture(t), marker = "LOCAL_ONLY_672";
+  const report = cleanReview.replace("Spec: none.", "Spec: P3: " + marker);
+  const path = f.saveReview(report);
+  savedFindings(f, path, { findings: [{ severity: "P3", text: marker }] });
+  const second = join(dirname(path), "../20261019T110000Z");
+  mkdirSync(second);
+  writeFileSync(join(second, "refs.txt"), readFileSync(join(dirname(path), "refs.txt")));
+  writeFileSync(join(second, "result.md"), report);
+  writeFileSync(join(second, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-" + marker, ok: true }));
+  const result = f.run(["--ticket", "ticket.md", "--title", "Keep this title"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const writes = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
+  assert.ok(writes.length >= 3);
+  assert.ok(f.ghCalls("create")[0].args.includes("Keep this title"));
+  for (const body of writes) assert.doesNotMatch(body, /LOCAL_ONLY_672|REVIEW_STATUS|\.scratch\/|\/tmp\//);
+  assert.match(writes[0], /## Tests[\s\S]*unit: ok/);
+  assert.match(writes.join("\n"), /Review: complete\nModel: claude-opus-5-5\nfindings 1: .*P3 1/);
+  assert.match(writes.join("\n"), /Second look: complete\nModel: unknown\nfindings 1: .*P3 1/);
+  assert.match(writes.at(-1)!, /Second look: complete \(model unknown\)\./);
+  assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args[0] === "review"), false);
+  assert.match(writes.at(-1)!, /Verdict: approved/);
+  assert.equal(f.git("rev-parse", "HEAD"), f.head);
+  assert.equal(readFileSync(path, "utf8"), report);
 });
 
 if (mine()) test("public PRs keep saved and early review details out of comments, the ledger and tracked tickets", t => {
@@ -6502,9 +6601,9 @@ if (mine()) test("public PRs keep saved and early review details out of comments
       FAKE_SECOND_REVIEW: report.replace("private-detail", "private-second") });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
-    assert.doesNotMatch(published, /private-detail|private-second|REVIEW_STATUS|\.scratch\/reviews|Findings ledger/);
+    assert.doesNotMatch(published, /private-detail|private-second|REVIEW_STATUS|\.scratch\/reviews/);
     assert.equal(f.git("rev-parse", "HEAD"), f.head);
-    assert.equal(f.ghCalls("comment").length, 1);
+    assert.equal(f.ghCalls("comment").length, 3);
     assert.match(f.ghCalls("comment")[0].body!, /Review: complete\nModel: .*\nfindings 1: .*P3 1/);
     if (saved) assert.match(published, /Model: claude-opus-5-5/);
     const folder = join(f.main, ".scratch/reviews/ak-14", saved ? "20261019T100000Z" : "fresh");
@@ -6526,7 +6625,7 @@ if (mine()) test("a failed follow-up after the review was posted names the right
   const f = fixture(t), report = cleanReview.replace("Spec: none.", "Spec: P3: shorten the label.");
   const result = f.run([], { FAKE_REVIEW: report, FAKE_FAIL_BODY: "^Follow-ups" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.ok(f.ghCalls("comment")[0].body?.includes(report));
+  assert.ok(f.ghCalls("comment")[0].body?.startsWith("Review: complete"));
   const body = reviewBodies(f).at(-1)!;
   assert.match(body, /Verdict: not approved \(the review follow-ups could not be saved/);
   assert.doesNotMatch(result.stdout + body, /the review report could not be posted/);
@@ -6535,12 +6634,18 @@ if (mine()) test("a failed follow-up after the review was posted names the right
 });
 
 if (mine()) test("a local failure before the follow-up API call does not blame a successful review post", t => {
+  const dirty = fixture(t);
+  const moved = dirty.run(["--ticket", "ticket.md"], {
+    FAKE_REVIEW: cleanReview.replace("Spec: none.", "Spec: P3: shorten the label."), FAKE_DIRTY_FOLLOWUP: "1" });
+  assert.equal(moved.status, 1, moved.stdout + moved.stderr);
+  assert.match(moved.stdout, /worktree changed before recording follow-ups/);
+  assert.equal(dirty.ghCalls("merge").length, 0);
   const f = fixture(t), report = cleanReview.replace("Spec: none.", "Spec: P3: shorten the label.");
   const result = f.run([], { FAKE_REVIEW: report, FAKE_LOSE_BODY: "1" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.ok(f.ghCalls("comment")[0].body?.includes(report));
+  assert.ok(f.ghCalls("comment")[0].body?.startsWith("Review: complete"));
   assert.doesNotMatch(result.stdout, /the review report could not be posted/);
-  assert.match(result.stdout, /RESULT: fail follow-ups: .*ENOENT/);
+  assert.match(result.stdout, /RESULT: fail follow-ups: .*EISDIR/);
   assert.equal(f.ghCalls("merge").length, 0);
 });
 

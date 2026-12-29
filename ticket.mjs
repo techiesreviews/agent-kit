@@ -38,8 +38,8 @@ export async function briefTicket({ root, ticket, who, env = process.env }) {
 
 /**
  * The ticket kit pr lands: `path` (the ticket file, or the card's brief, relative to `root`; undefined with no ticket),
- * `cardKey` (the key of the card that closes on landing, or null), `keepsNotes` (kit writes its notes into the ticket file: follow-ups,
- * commits by subject), `noteFollowups(lines)` for review follow-ups, and what happens once the PR lands (`land`) or a merge
+ * `cardKey` (the key of the card that closes on landing, or null), `keepsNotes` (a file ticket that can name
+ * commits by subject), and what happens once the PR lands (`land`) or a merge
  * queue takes it (`queued`); both return the line and words to show, or null for a ticket file.
  * On Orbit a card KEY is read into a brief in `folder` (read only: kit pr claims nothing, and its brief is no worktree's
  * saved one); a brief is no tracked file, so none of kit's ticket commits is made for it. A files project takes a card's
@@ -55,21 +55,18 @@ export async function prTicket({ root, settings, ticket, who, folder, env = proc
   }
   const card = ticketCardKey(root, path);
   if (!card) return ticketFile(path);
-  // A card's review follow-ups go on the card as one comment when it closes, with the UX ones its brief keeps.
-  const followups = [];
   const kept = () => {
     try { return briefFollowups(readFileSync(resolve(root, path), "utf8")); } catch { return []; /* No brief left: no follow-ups kept in it. */ }
   };
   return { path, cardKey: card, keepsNotes: false,
-    noteFollowups: lines => { followups.push(...lines); },
     // The merge already happened, so a card that cannot be closed (Orbit down, no lead role) is said, with the command that closes it.
-    land: ({ pr, sha }) => closeLandedCard({ settings, key: card, pr, sha, followups: [...followups, ...kept()], who, env }),
-    // Nothing here waits for the queue: the card stays open and its follow-ups (a saved brief's UX ones too) go on it now.
-    queued: ({ pr, number, folder: into, comment }) => queuedCardFollowups({ settings, key: card, pr, number,
-      followups: [...followups, ...(fromKey ? [] : kept())], who, env, folder: into, comment }) };
+    land: ({ pr, sha }) => closeLandedCard({ settings, key: card, pr, sha, followups: kept(), who, env }),
+    // Nothing here waits for the queue: the card stays open and a saved brief’s UX notes go on it now.
+    queued: ({ pr, number, folder: into }) => queuedCardFollowups({ settings, key: card, pr, number,
+      followups: fromKey ? [] : kept(), who, env, folder: into }) };
 }
 
-const ticketFile = path => ({ path, cardKey: null, keepsNotes: Boolean(path), noteFollowups: () => {}, land: async () => null, queued: async () => null });
+const ticketFile = path => ({ path, cardKey: null, keepsNotes: Boolean(path), land: async () => null, queued: async () => null });
 
 /**
  * A ticket file's text with kit's follow-ups in its last Done section (a new "## Done (<today>)" when it has none), under
