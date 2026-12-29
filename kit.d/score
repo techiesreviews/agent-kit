@@ -60,7 +60,7 @@ function minutes(phases) {
 // Machine-local folders are shown relative to the main root; the per-run cost map stays private.
 function piece(name, record, main) {
   const local = path => typeof path === "string" && path.startsWith(`${main}/`) ? relative(main, path) : path;
-  const { costs: _costs, ...shown } = record;
+  const { costs: _costs, untrackedBranch: _branch, ...shown } = record;
   return { piece: name, ...shown, reviews: (record.reviews ?? []).map(review => ({ ...review, dir: local(review.dir) })),
     minutes: minutes(record.phases), findings: (record.reviews ?? []).reduce((total, review) => addCounts(total, review.counts?.kind), {}) };
 }

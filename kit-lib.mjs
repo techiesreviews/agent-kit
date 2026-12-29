@@ -1054,6 +1054,12 @@ function cardFolder(board, name, { card, branch, about, own, ticket }) {
   if (existsSync(old) && !existsSync(path)) {
     const release = takeLock(`${old}.lock`);
     try {
+      // An explicit card identifies this run. Move older ticket rounds only if all came from this branch and file.
+      if (ticket && card && existsSync(old)) {
+        let saved;
+        try { saved = JSON.parse(readFileSync(old, "utf8")); } catch { return key; }
+        if (!branch || saved?.untrackedBranch !== branch || saved.ticket !== ticket) return key;
+      }
       mkdirSync(dirname(path), { recursive: true });
       if (existsSync(old) && !existsSync(path)) renameSync(old, path);
     } finally { release(); }
@@ -1074,10 +1080,11 @@ export function kitScore({ ticket, branch, card, about, root = kitRoot() }, chan
     const name = file ? basename(file, ".md") : encodeURIComponent(current || "unknown");
     let maps = null;
     try { maps = kitMaps(kitSettings(root)); } catch { /* No maps: the record is _untracked. */ }
-    const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(file && relative(root, file), maps);
+    const relativeTicket = file && relative(root, file);
+    const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(relativeTicket, maps);
     let own;
     try { own = kitSettings(root).orbit?.project; } catch { /* No settings: Lex's four boards only. */ }
-    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own, ticket }) : map, `${name}.json`);
+    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own, ticket: relativeTicket }) : map, `${name}.json`);
     // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename. While this one waited,
     // that writer may have moved the record to its card, so the place is looked up again under the lock.
     let path = place(), release;
@@ -1091,11 +1098,14 @@ export function kitScore({ ticket, branch, card, about, root = kitRoot() }, chan
       path = now;
     }
     try {
-      let saved = {};
+      let saved;
       try { saved = JSON.parse(readFileSync(path, "utf8")); } catch (error) { if (error.code !== "ENOENT") throw error; }
       const record = { ticket: null, title: null, kind: null, builder: null, phases: [], rounds: 0, reviews: [], cost: null, costs: {}, landed: null,
         ...saved, ...(file ? ticketFacts(file, root) : {}) };
       change(record);
+      const sameTicket = !saved || (saved.untrackedBranch === current && saved.ticket === relativeTicket);
+      if (file && dirname(path) === join(board, "_untracked") && current && current !== "unknown" && sameTicket) record.untrackedBranch = current;
+      else delete record.untrackedBranch;
       // cost totals what each run reported (costs, keyed by run folder), builder and review apart; never guessed.
       const runs = Object.values(record.costs).filter(Boolean);
       const part = role => costTotal(runs.filter(cost => (cost.role ?? "build") === role));
