@@ -5308,9 +5308,12 @@ if (mine()) test("on Orbit, a queued PR leaves its card open and says to close i
   const waiting = later.card({}, "In Progress");
   const laterBrief = later.brief();
   writeFileSync(join(later.root, laterBrief), `${readFileSync(join(later.root, laterBrief), "utf8")}\n## Done (2026-11-07)\n\n### UX follow-ups\n\n- UX (looks off): F-1 S1: a hint line\n`);
+  const before = readFileSync(join(later.root, laterBrief), "utf8");
   later.saveReview(cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect."));
   const queuedLater = await later.pr(["--ticket", laterBrief], { FAKE_QUEUE: "1" });
   assert.equal(queuedLater.status, 0, queuedLater.all);
+  assert.match(finalLine(queuedLater), /^RESULT: ok queued #73 /);
+  assert.equal(readFileSync(join(later.root, laterBrief), "utf8"), before);
   assert.equal(later.orbit.statusOf(waiting), "In Progress");
   assert.deepEqual((later.orbit.comments[waiting.id] ?? []).map((comment: any) => comment.body),
     ["Follow-ups from https://github.com/test/repo/pull/73:\n- Spec (P3): P3: Cosmetic defect.\n- UX (looks off): F-1 S1: a hint line"]);
@@ -5388,17 +5391,6 @@ if (mine()) test("on Orbit, a queued PR whose follow-ups neither Orbit nor GitHu
   const kept = /they are only in (\S+\/card-followups\.md)\)$/m.exec(output.stdout)?.[1];
   assert.ok(kept, output.stdout);
   assert.match(readFileSync(kept!, "utf8"), /- Spec \(P3\): P3: Cosmetic defect\.\n- UX \(looks off\): F-1 S1: a hint line/);
-});
-
-if (mine()) test("on Orbit, a queued PR no longer writes its review follow-ups into the brief: no slice reads them there any more", async t => {
-  const f = await orbitPr(t);
-  f.card({}, "In Progress");
-  const brief = f.brief();
-  const before = readFileSync(join(f.root, brief), "utf8");
-  f.saveReview(cleanReview.replace("Spec: none.", "Spec: P3: Cosmetic defect."));
-  const output = await f.pr(["--ticket", brief], { FAKE_QUEUE: "1" });
-  assert.equal(output.status, 0, output.all);
-  assert.equal(readFileSync(join(f.root, brief), "utf8"), before);
 });
 
 if (mine()) test("on Orbit, a lead's kit pr --ticket KEY on a merge queue says nobody waits to close the card and puts its follow-ups on it now", async t => {

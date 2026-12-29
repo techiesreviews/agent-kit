@@ -20,7 +20,13 @@ const fakePowershell = `#!${process.execPath}
 const fs = require("fs");
 const script = process.argv.at(-1);
 fs.appendFileSync(process.env.FAKE_WIN_LOG, "powershell " + script + "\\n");
-if (fs.existsSync(process.env.FAKE_WIN_LOG + ".broken")) { console.error("Get-CimInstance : The RPC server is unavailable."); process.exit(1); }
+const broken = process.env.FAKE_WIN_LOG + ".broken";
+if (fs.existsSync(broken)) {
+  const deadline = Number(fs.readFileSync(broken, "utf8"));
+  if (deadline && Date.now() >= deadline && !script.includes("-Filter")) fs.writeFileSync(broken + ".retry", "");
+  console.error("Get-CimInstance : The RPC server is unavailable.");
+  process.exit(1);
+}
 if (!script.startsWith("Get-CimInstance Win32_Process") || !script.includes("$_.CreationDate.ToFileTimeUtc(), $_.Name")) process.exit(2);
 const only = /-Filter 'ProcessId=(\\d+)'/.exec(script)?.[1];
 // A job's command (not kit bg's own processes) whose command line holds this marker cannot be looked up on its own.
@@ -540,11 +546,12 @@ test("a Windows time limit that meets an unreadable process list looks again, ne
   const directory = f.directory("win-limit-broken");
   await until(() => existsSync(join(directory, "work")));
   const command = JSON.parse(readFileSync(join(directory, "members"), "utf8")).members[0].pid;
+  // Make the list unreadable before killing the command. Wait for a failed read past the job's deadline.
+  const since = Date.parse(readFileSync(join(directory, "started"), "utf8").trim());
+  writeFileSync(broken, String(since + 6000));
   process.kill(command, "SIGKILL");
   await until(() => !live(command));
-  writeFileSync(broken, "");
-  const since = Date.parse(readFileSync(join(directory, "started"), "utf8").trim());
-  await delay(Math.max(0, since + 8000 - Date.now()));
+  await until(() => existsSync(broken + ".retry"), 15000);
   assert.ok(live(work), "the limit waits for a list it can read");
   assert.doesNotMatch(f.log(), new RegExp(`^taskkill /PID ${command} `, "m"));
   rmSync(broken);

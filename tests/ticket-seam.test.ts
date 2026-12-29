@@ -166,8 +166,10 @@ test("on Orbit a queued PR from a KEY adds only its review follow-ups: the run f
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const ticket = await prTicket({ root, settings, ticket: "KIT-1", who: "kit-1", folder, env: o.env });
   assert.match(readFileSync(join(root, ticket.path!), "utf8"), /### UX follow-ups\n\n- the button sits low/, "the brief holds the card's own UX line");
+  const before = readFileSync(join(root, ticket.path!), "utf8");
   ticket.noteFollowups(["- R1-1 (P2): x"]);
   await ticket.queued({ pr: "https://github.com/x/y/pull/9", number: "9", folder, comment: async () => {} });
+  assert.equal(readFileSync(join(root, ticket.path!), "utf8"), before);
   assert.deepEqual(o.orbit.comments[task.id].map((note: { body: string }) => note.body.replace(/^\d{4}-\d{2}-\d{2} /, "")),
     ["Follow-ups from https://github.com/x/y/pull/9:\n- R1-1 (P2): x"]);
 });
