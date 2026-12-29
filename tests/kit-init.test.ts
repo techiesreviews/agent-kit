@@ -833,7 +833,7 @@ test("--all names a settings file on origin that does not parse when the main ch
   assert.equal(existsSync(`${unread}-kit-init-pieces`), false);
 });
 
-test("--all skips a project with no origin or no settings on origin, names old kit files, links shared node_modules and stops a slow kit pr", (t) => {
+test("--all skips a project with no origin or no settings on origin, names old kit files, checks worktree links and keeps each author", (t) => {
   const f = fixture(t);
   Object.assign(f.env, ident);
   const solo = f.repo("solo", {}, ["main"]);
@@ -847,7 +847,7 @@ test("--all skips a project with no origin or no settings on origin, names old k
   const legacy = olderProject(f, "legacy", (work) => writeFileSync(join(work, "scripts/agents/kit-lib.sh"), "# old\n"));
   const modules = join(f.directory, "shared-modules");
   mkdirSync(join(modules, "dep"), { recursive: true });
-  const slow = olderProject(f, "slow", (work) => {
+  const stuck = olderProject(f, "stuck", (work) => {
     const kitJson = join(work, "scripts/agents/kit.json");
     writeFileSync(kitJson, JSON.stringify({ ...JSON.parse(readFileSync(kitJson, "utf8")), sharedNodeModules: "../shared-modules", worktreeLinks: ["public/preview"] }));
   });
@@ -879,7 +879,7 @@ test("--all skips a project with no origin or no settings on origin, names old k
   delete f.env.EMAIL;
   // No user.useConfigOnly: a name git could guess from the host never stands in for the landing branch's author.
   // all() adds the fixture's identity unless told otherwise.
-  const run = all({ KIT_INIT_PR_TIMEOUT: "1", ...Object.fromEntries(Object.keys(ident).map((key) => [key, undefined])) });
+  const run = all(Object.fromEntries(Object.keys(ident).map((key) => [key, undefined])));
   assert.equal(run.status, 1, run.stdout + run.stderr);
   assert.deepEqual(run.stdout.split("\n").filter((line) => line.startsWith("RESULT: ")).map((line) => line.replace(/(fetch origin failed: |is unreadable \().*/, "$1…")), [
     `RESULT: fail init broken: scripts/agents/kit.json in ${broken} is unreadable (…`,
@@ -890,23 +890,40 @@ test("--all skips a project with no origin or no settings on origin, names old k
     "RESULT: fail init lost: git fetch origin failed: …",
     "RESULT: ok init nameless: 2 files changed, 1 file renormalized, through kit pr into main: merged #7 abc1234",
     "RESULT: ok init owned: 2 files changed, 1 file renormalized, through kit pr into main: merged #7 abc1234",
-    `RESULT: fail init slow: kit pr timed out after 1s and was stopped; the change waits in ${slow}-kit-init-pieces on kit/init-pieces (its branch on origin may have moved), log ${join(f.state, "agent-kit/init-all/slow.log")}`,
     "RESULT: ok init solo: skipped: no origin remote, so no kit pr; run kit init there by hand",
-    "RESULT: fail init --all: 3 updated (half, nameless, owned), 0 up to date, 3 skipped (edited, fresh, solo), 4 failed (broken, legacy, lost, slow)",
+    `RESULT: fail init stuck: kit pr failed (pr #9 checks failed); the change waits in ${stuck}-kit-init-pieces on kit/init-pieces, log ${join(f.state, "agent-kit/init-all/stuck.log")}`,
+    "RESULT: fail init --all: 3 updated (half, nameless, owned), 0 up to date, 3 skipped (edited, fresh, solo), 4 failed (broken, legacy, lost, stuck)",
   ]);
   assert.equal(existsSync(`${broken}-kit-init-pieces`), false);
   assert.equal(existsSync(`${legacy}-kit-init-pieces`), false);
-  // The slow project's kit pr ran with the shared dependencies linked, as in any of its worktrees.
   // No .gitignore line covers node_modules there: there is none, rather than one kit pr would see as a change.
-  assert.match(readFileSync(join(records, "slow-kit-init-pieces"), "utf8"), /^node_modules  $/m);
-  assert.match(run.stdout, new RegExp(`^slow: nothing in git ignores node_modules, so the worktree has none; kit pr's checks run without ${modules}$`, "m"));
+  assert.match(readFileSync(join(records, "stuck-kit-init-pieces"), "utf8"), /^node_modules  $/m);
+  assert.match(run.stdout, new RegExp(`^stuck: nothing in git ignores node_modules, so the worktree has none; kit pr's checks run without ${modules}$`, "m"));
   assert.match(run.stdout, /^nameless: no user\.email set for git; commits as land@example\.test, from origin\/main's last commit$/m);
   assert.match(run.stdout, /^half: no user\.email set for git; commits as land@example\.test, from origin\/main's last commit$/m);
   assert.doesNotMatch(run.stdout, /^owned: no user/m);
-  assert.equal(readlinkSync(`${slow}-kit-init-pieces/public/preview`), join(slow, "public/preview"));
+  assert.equal(readlinkSync(`${stuck}-kit-init-pieces/public/preview`), join(stuck, "public/preview"));
   assert.match(readFileSync(join(records, "nameless-kit-init-pieces"), "utf8"), /^author Lander <land@example\.test> \| Lander <land@example\.test>\nenv author Lander$/m);
   assert.match(readFileSync(join(records, "half-kit-init-pieces"), "utf8"), /^author Own <land@example\.test> \| Own <land@example\.test>\nenv author none$/m);
   assert.match(readFileSync(join(records, "owned-kit-init-pieces"), "utf8"), /^author Own <own@example\.test> \| Own <own@example\.test>\nenv author none$/m);
+  assert.equal(existsSync(`${stuck}-kit-init-pieces`), true);
+});
+
+// Only the deliberately slow command gets a one-second limit. A healthy project may need longer just to start Kit.
+test("--all stops a slow kit pr after one second and keeps its worktree", t => {
+  const f = fixture(t);
+  Object.assign(f.env, ident);
+  const slow = olderProject(f, "slow");
+  const solo = f.repo("solo", {}, ["main"]);
+  assert.equal(f.init(solo.work, ["--light"]).status, 0);
+  const { all } = standInKit(f);
+  const run = all({ KIT_INIT_PR_TIMEOUT: "1" });
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.deepEqual(run.stdout.split("\n").filter(line => line.startsWith("RESULT: ")), [
+    `RESULT: fail init slow: kit pr timed out after 1s and was stopped; the change waits in ${slow}-kit-init-pieces on kit/init-pieces (its branch on origin may have moved), log ${join(f.state, "agent-kit/init-all/slow.log")}`,
+    "RESULT: ok init solo: skipped: no origin remote, so no kit pr; run kit init there by hand",
+    "RESULT: fail init --all: 0 updated, 0 up to date, 1 skipped (solo), 1 failed (slow)",
+  ]);
   assert.equal(existsSync(`${slow}-kit-init-pieces`), true);
 });
 
