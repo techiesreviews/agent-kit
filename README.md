@@ -108,6 +108,15 @@ After a rebase, a clean review or one with only nits can carry over if the same 
 file matches the review in both versions, before and after the edit. File modes and spaces count.
 If an upstream commit changed another line of a file you edited, the kit reviews it again.
 
+Project commands such as `kit specs` and `kit shots`, plus `kit ux`, share the browser lock with
+`kit pr`. Help and `kit specs --list` stay free. A nested command uses its caller's lock.
+For a project script or a test command, use `kit go <job> -- <command>`. A raw command can open a browser
+under any name, so it holds the lock for the whole job. A kit command takes the lock at its own browser step.
+`kit bg` also recognises project files and common test runners. `kit unit` and `kit pr` check test files
+for common Chrome and Playwright calls. A script started outside kit, a launch hidden inside a test helper
+or a background command that kit cannot recognise can still overlap another run.
+These locks need `flock`. They do not apply on Windows.
+
 `kit pr`'s browser step runs one at a time per machine (it waits, saying `waiting for <owner>'s full browser run`). A
 failed spec file the change did not touch is rerun once alone: passing alone, it lands as `flaky under load: <file>` on
 the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the change touched must pass in the full run,

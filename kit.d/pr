@@ -18,7 +18,7 @@ import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
-const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
+const { browserTest, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
@@ -1300,7 +1300,15 @@ async function main(args) {
         continue;
       }
       for (const command of list) {
-        await run(name, ...command); ok(name);
+        // Inside the check sandbox the state folder is read-only. Take the slot here for browser tests.
+        const files = id === "unit-files" ? command[1].map(path => `:(literal)${path}`)
+          : [settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`);
+        const browser = /\b(playwright|puppeteer|cypress|e2e|specs|shots)\b/i.test(command.flat().join(" ")) ||
+          (name === "unit" && (await execute("tier", "git", ["grep", "-qE", browserTest.source, "HEAD", "--", ...files])).status !== 1);
+        const slot = browser ? await kitMachineLock("browser-run", { onWait: owner => console.log(`${name}: waiting for ${owner}'s full browser run`) }) : null;
+        if (slot?.missing) console.log(`${name}: flock is missing, so browser runs can overlap`);
+        try { await run(name, ...command, slot?.env); } finally { await slot?.release(); }
+        ok(name);
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }
     }

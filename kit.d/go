@@ -68,7 +68,8 @@ async function main() {
       kitJobMarkGo(directory);
     }
     else {
-      const started = spawnSync(process.execPath, [join(import.meta.dirname, "bg"), name, ...(max ? ["--max", max] : []), "--", ...command], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+      const started = spawnSync(process.execPath, [join(import.meta.dirname, "bg"), name, ...(max ? ["--max", max] : []), "--", ...command],
+        { env: { ...process.env, KIT_GO_JOB: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       const said = `${started.stdout ?? ""}`.split("\n").filter(line => line && !line.startsWith("RESULT: "));
       if (said.length) console.log(said.join("\n"));
       const why = (started.stderr || started.stdout || "").trim().split("\n").at(-1);

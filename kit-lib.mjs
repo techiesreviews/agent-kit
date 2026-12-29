@@ -208,6 +208,9 @@ export function kitProjects(env = process.env) {
   return projects;
 }
 
+// Some unit suites open real pages. Keep this compatible with git grep -E for the check outside the PR sandbox.
+export const browserTest = /(launchChrome|launchBrowser|[.](newPage|launch|launchPersistentContext))\s*[(]|puppeteer-core|@playwright\/test/;
+
 /**
  * Take a machine-wide lock in the kit's state folder (ticket ke-88): `<state>/<name>.lock`, held with flock(1) by a
  * small child process for as long as this process lives, so the system frees it when the holder ends however it
@@ -219,6 +222,13 @@ export function kitProjects(env = process.env) {
 export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = process.env } = {}) {
   const lock = join(kitStateDir(env), `${name}.lock`), mine = `${process.pid} ${oneLine(owner)}\n`;
   mkdirSync(dirname(lock), { recursive: true });
+  // A nested kit can use its caller's browser slot only while that same caller still owns it.
+  if (name === "browser-run" && env.KIT_BROWSER_HOLDER) {
+    try {
+      if (readFileSync(lock, "utf8").split(" ")[0] === env.KIT_BROWSER_HOLDER)
+        return { path: lock, release: async () => {} };
+    } catch { /* No holder in this state folder. Take the lock here. */ }
+  }
   // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
   const hold = wait => new Promise((accept, reject) => {
     const child = spawn(env.KIT_FLOCK || "flock", [...(wait ? [] : ["-n"]), "-o", "-x", lock, "sh", "-c", "echo held; exec cat > /dev/null"],
@@ -243,6 +253,7 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   writeFileSync(lock, mine);
   return {
     path: lock,
+    env: name === "browser-run" ? { KIT_BROWSER_HOLDER: String(process.pid) } : {},
     release() {
       if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
       // Referenced again, so a caller awaiting this release is not left behind by an emptied event loop.

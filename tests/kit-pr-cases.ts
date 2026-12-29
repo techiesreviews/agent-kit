@@ -46,6 +46,7 @@ const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").leng
 // repo: the GH_REPO a call was told, when it was told one.
 appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
+  ...(tool === "npm" && args[0] === "test" ? { full: held("browser-run") } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
 const action = tool === "npm" ? (args[0] === "test" ? "unit" : args[1]) : scripts[tool] || (tool === "fake-kit" ? args[0] : args.slice(0, 2).join("-"));
@@ -297,7 +298,7 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
   for (const path of ["scripts/agents/tickets.mjs", "scripts/check-colours.mjs"]) writeFileSync(join(root, path), wrapper);
   writeFileSync(join(root, "scripts/agents/unit.sh"), fake); chmodSync(join(root, "scripts/agents/unit.sh"), 0o755);
   // KIT_HOME is this project's scripts/agents, holding the fakes, with the real commands and library beside them.
-  for (const name of ["kit.d", "kit-lib.sh", "kit-lib.mjs"]) symlinkSync(resolve(name), join(root, "scripts/agents", name));
+  for (const name of ["kit.d", "kit-lib.sh", "kit-lib.mjs", "browser-command.mjs"]) symlinkSync(resolve(name), join(root, "scripts/agents", name));
   env.KIT_HOME = join(root, "scripts/agents");
   for (const name of ["a", "code-map"]) writeFileSync(join(root, `tests/${name}.test.ts`), `// ${name}\n`);
   writeFileSync(join(root, "tests/b.test.ts"), 'import "./fakes/thing.ts";\n');
@@ -6460,6 +6461,13 @@ if (mine()) test("an exhausted second-look allowance still runs checks and the m
   assert.equal(specsCalls(f).length, 1);
   for (const family of ["gpt", "grok"]) assert.match(result.stdout, new RegExp(`second look: skipped .*${family} review budget used up: 0/0`));
   assert.equal(f.ghCalls("merge").length, 1);
+});
+
+if (mine()) test("PR unit checks take the lock before a project test starts Chrome inside the key lock", t => {
+  const f = fixture(t, { "feature.txt": "new", "tests/studio.test.ts": "await launchChrome();" });
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(f.calls().find(call => call.tool === "npm" && call.args[0] === "test")?.full, true);
 });
 
 if (mine()) test("a failed post of a completed early review reports the posting failure and stops", t => {

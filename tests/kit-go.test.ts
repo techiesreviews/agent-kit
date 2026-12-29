@@ -226,3 +226,66 @@ test("go: starts and ends a job under the file lock (Windows) without ever runni
   assert.equal(existsSync(join(f.root, "flock-used")), false, "the file lock must not run flock");
   assert.deepEqual(readdirSync(join(f.root, ".scratch/kit-jobs")).filter(name => name.endsWith(".lock")), []);
 });
+
+test("project commands and raw go jobs share the browser lock, even through nested kit calls", t => {
+  const f = fixture(t, { KIT_GO_WAIT_MS: "5000" }), commands = join(f.root, "scripts/agents/project.d");
+  mkdirSync(commands, { recursive: true });
+  const settings = (browser: boolean) => writeFileSync(join(commands, "../kit.json"), JSON.stringify({
+    project: "demo", branches: { land: "dev" }, commands: "scripts/agents/project.d", specs: { browser },
+  }));
+  settings(true);
+  const probe = join(commands, "specs");
+  writeFileSync(probe, `#!/bin/bash
+if flock -n "$XDG_STATE_HOME/agent-kit/browser-run.lock" true; then echo free; else echo held; fi
+echo "RESULT: ok probe"
+`, { mode: 0o755 });
+  writeFileSync(join(commands, "custom"), `#!/bin/bash\nexec "${kit}" specs\n`, { mode: 0o755 });
+  const run = (...args: string[]) => {
+    const result = spawnSync(kit, args, { cwd: f.root, env: f.env, encoding: "utf8", timeout: loadLimit(10000).ms });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    return result.stdout;
+  };
+  mkdirSync(join(f.env.XDG_STATE_HOME!, "agent-kit"), { recursive: true });
+  assert.match(run("specs"), /^held$/m);
+  assert.match(run("custom"), /^held$/m);
+  assert.match(run("go", "own", "--", "bash", probe), /^held$/m);
+  assert.match(run("go", "nested", "--", "bash", "-c", `"${kit}" specs`), /^held$/m);
+  assert.match(run("specs", "--list"), /^free$/m);
+  // On Git Bash, the shell must still launch extensionless scripts itself. Windows has no flock.
+  const windows = spawnSync(kit, ["specs"], { cwd: f.root, env: { ...f.env, OSTYPE: "msys" }, encoding: "utf8" });
+  assert.match(windows.stdout, /^free$/m);
+  settings(false);
+  assert.match(run("go", "mock", "--", kit, "specs"), /^free$/m);
+  assert.match(run("specs"), /^free$/m);
+});
+
+test("a raw go job waits for another project's specs to finish", t => {
+  const first = fixture(t), second = fixture(t);
+  const own = join(first.root, "own"), ready = join(first.root, "ready"), release = join(first.root, "release");
+  mkdirSync(own);
+  mkdirSync(join(first.root, "scripts/agents"), { recursive: true });
+  writeFileSync(join(first.root, "scripts/agents/kit.json"), JSON.stringify({ commands: "own" }));
+  writeFileSync(join(own, "specs"), `#!/bin/bash
+touch "${ready}"
+while [[ ! -e "${release}" ]]; do sleep .05; done
+echo "RESULT: ok specs"
+`, { mode: 0o755 });
+  const done = (f: typeof first) => {
+    let output = f.run("probe");
+    for (let i = 0; i < 20 && output.status === 75; i++) output = f.run("probe");
+    assert.equal(output.status, 0, output.stdout + output.stderr);
+  };
+  try {
+    assert.equal(first.run("probe", "--", kit, "specs").status, 75);
+    for (let i = 0; i < 20 && !existsSync(ready); i++) assert.equal(first.run("probe").status, 75);
+    assert.ok(existsSync(ready));
+    const waiting = second.run("probe", "--", "bash", "-c", 'echo "RESULT: ok own"');
+    assert.equal(waiting.status, 75, waiting.stdout + waiting.stderr);
+    const log = join(second.root, ".scratch/kit-jobs/probe/log");
+    for (let i = 0; i < 20 && !readFileSync(log, "utf8").includes("waiting for"); i++)
+      assert.equal(second.run("probe").status, 75);
+    assert.match(readFileSync(log, "utf8"), /waiting for .*full browser run/);
+  } finally { writeFileSync(release, ""); }
+  done(first);
+  done(second);
+});
