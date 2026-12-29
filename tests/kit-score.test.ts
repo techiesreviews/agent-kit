@@ -339,6 +339,7 @@ test("a piece in no map is filed under the card its branch or PR names, and its 
   assert.equal(rounds("_untracked/fix%2Fboth.json"), 1);
   // PR text can place today's brief, but cannot identify another branch's brief by filename.
   const brief = { ticket: "brief.md", root: f.root };
+  writeFileSync(join(f.root, brief.ticket), "A generic brief\n");
   kitScore({ ...brief, branch: "fix/other" }, add);
   kitScore({ ...brief, branch: "fix/current", about: ["TOOLS-700"] }, add);
   assert.equal(rounds("TOOLS-700/brief.json"), 1);
