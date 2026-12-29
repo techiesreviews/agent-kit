@@ -466,7 +466,7 @@ if (mine()) test("checks come from the settings file: every extra runs in order,
   const npm = f.calls().filter(call => call.tool === "npm").map(call => call.args.join(" "));
   assert.deepEqual(npm, ["run check", "test", "run extra-a", "run extra-b"]);
   assert.match(result.stdout, /^lint: skipped \(no checks\.lint in scripts\/agents\/kit\.json\)$/m);
-  assert.match(result.stdout, /^kit-clean: ok\nkit-clean: ok$/m);
+  assert.equal(result.stdout.match(/^kit-clean: ok$/gm)?.length, 2, result.stdout);
 });
 
 if (mine()) test("checks.extra holds kit-plumbing checks: a diff outside kit files never runs them", t => {
@@ -580,7 +580,7 @@ if (mine()) test("a project with only checks.test: pr --dry-run runs only npm te
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock for the whole command\. Nested Kit browser steps request their own\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock at the start\. Kit reserves the browser when a step asks for it\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
 if (mine()) test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {

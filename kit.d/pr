@@ -1334,9 +1334,9 @@ async function main(args) {
           const slot = await take();
           try { await check(slot.env); } finally { await slot.release(); }
         } else {
-          const note = `${name}: no browser lock for the whole command. Nested Kit browser steps request their own.`;
+          const note = `${name}: no browser lock at the start. Kit reserves the browser when a step asks for it.`;
           console.log(note);
-          tests.push(`- ${note}`);
+          if (name !== "lint") tests.push(`- ${note}`);
           if (process.platform === "linux" && !env.KIT_BROWSER_SOCKET) await withBrowserRequests(take, check);
           else await check();
         }
