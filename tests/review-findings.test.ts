@@ -3,11 +3,26 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterFixRounds, blockingFindings, completedFixRounds, countsLine, findingsRecord, openFindings } from "../review-findings.mjs";
+import { afterFixRounds, blockingFindings, completedFixRounds, countsLine, findingsRecord, openFindings, publicReview } from "../review-findings.mjs";
+import { defaultReviewers } from "../model-names.mjs";
 // The test environment (a temporary HOME, no lock settings from the shell): this file starts agent runs or kit doctor.
 import "./support/kit-env.ts";
 
 const review = (body: string) => `REVIEW_STATUS: complete\n\n${body}\n`;
+test("review comments name current and historical reviewers only by exact label", () => {
+  const report = review("Defects: none.\nValidation gaps: none.");
+  const looks: Record<string, { order: string[] }> = JSON.parse(readFileSync("second-look.json", "utf8")).kinds;
+  const labels = new Set([...defaultReviewers, ...Object.values(looks).flatMap(look => look.order), "claude-opus-5-4"]);
+  for (const model of labels) {
+    assert.ok(publicReview(report, model, false).includes(`\nModel: ${model}\n`));
+    for (const invalid of [model + "-private", model + "\nprivate", [model]]) {
+      const body = publicReview(report, invalid, true);
+      assert.match(body, /\nModel: unknown\n/);
+      assert.doesNotMatch(body, /private/);
+    }
+  }
+});
+
 const finding = (group: string, text: string, severity: string | null = null, kind: string | null = group === "Validation gaps" ? null : "unsorted") =>
   ({ group, text, severity, kind });
 

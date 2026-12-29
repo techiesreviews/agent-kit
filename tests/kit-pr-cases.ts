@@ -5562,7 +5562,9 @@ if (mine()) test("the PR line counts a chain of rounds that runs into the builde
   savedFindings(f, f.saveReview(cleanReview), { round: 2, model: "claude-opus-5-5", previous: "../ak-9/20261019T090000Z" });
   const result = f.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^Reviewed with review-loop: 2 rounds with claude-opus-5-4 and claude-opus-5-5\. Verdict: approved$/m);
+  const expected = /^Reviewed with review-loop: 2 rounds with claude-opus-5-4 and claude-opus-5-5\. Verdict: approved$/m;
+  assert.match(result.stdout, expected);
+  assert.match(reviewBodies(f).at(-1)!, expected);
 });
 
 // A waiver names what it waives (TOOLS-225): on 2026-11-13 one bare --waive let five new P2s through after a rebase.
