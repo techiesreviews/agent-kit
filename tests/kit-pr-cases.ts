@@ -6266,7 +6266,7 @@ function noGh(f: ReturnType<typeof fixture>, overrides: NodeJS.ProcessEnv = {}):
 const allText = (folder: string): string => readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
   .map(entry => readFileSync(join(entry.parentPath, entry.name), "utf8")).join("\n");
 
-if (mine()) for (const visibility of ["private", "public"]) test(`without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it (${visibility})`, async t => {
+for (const visibility of ["private", "public"]) if (mine()) test(`without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it (${visibility})`, async t => {
   const f = fixture(t), token = "ghp_kitTestToken579secret";
   // A helper program, as Git Credential Manager is on Windows (an inline password in the config is a key file kit pr's
   // guard hides from the checks).
