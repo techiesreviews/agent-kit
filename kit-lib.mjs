@@ -208,17 +208,47 @@ export function kitProjects(env = process.env) {
   return projects;
 }
 
+// Some unit suites open real pages. Keep this compatible with git grep -E for the check outside the PR sandbox.
+export const browserTest = /(launchChrome|launchBrowser|[.](newPage|launch|launchPersistentContext))\s*[(]|puppeteer-core|@playwright\/test/;
+
+// Only a direct invocation of the project's specs or shots file identifies the entire job as a browser step.
+export function projectBrowserCommand(command, cwd, root = kitRoot()) {
+  const index = /^(bash|sh|node|python3)$/.test(basename(command[0])) ? 1 : 0;
+  const file = command[index];
+  if (!file || file.startsWith("-") || (!index && !file.includes("/"))) return false;
+  const name = basename(file).replace(/\.[^.]*$/, "");
+  if (name !== "specs" && name !== "shots") return false;
+  const settings = readSettings(root).settings;
+  const folder = process.env.KIT_COMMANDS_DIR || settings?.commands;
+  const path = resolve(cwd, file);
+  if (typeof folder !== "string" || !folder || dirname(path) !== resolve(root, folder) || !existsSync(path)) return false;
+  const args = command.slice(index + 1);
+  return !args.includes("--help") && !args.includes("-h") &&
+    (name !== "specs" || (!args.includes("--list") && settings?.specs?.browser !== false));
+}
+
 /**
  * Take a machine-wide lock in the kit's state folder (ticket ke-88): `<state>/<name>.lock`, held with flock(1) by a
  * small child process for as long as this process lives, so the system frees it when the holder ends however it
  * ends. While held the file reads `<pid> <owner>` (kitQuietLock reads the quiet lock's for the front door).
- * A held lock is waited for; onWait(owner) is told once. release() empties the file and lets the lock go,
+ * A held lock is waited for; onWait(owner, since) is told once. release() empties the file and lets the lock go,
  * resolving once flock has ended, so the next taker never finds it still held. Without flock (KIT_FLOCK names
  * another program) nothing is locked: the lock says `missing`, so the caller can say so.
  */
 export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = process.env } = {}) {
   const lock = join(kitStateDir(env), `${name}.lock`), mine = `${process.pid} ${oneLine(owner)}\n`;
   mkdirSync(dirname(lock), { recursive: true });
+  // A nested kit can use its caller's browser slot only while that same caller still owns it.
+  const holder = env.KIT_BROWSER_HOLDER;
+  if (name === "browser-run" && /^[1-9]\d*$/.test(holder)) {
+    try {
+      process.kill(Number(holder), 0);
+      // A killed wrapper can leave its PID in the file. Check the kernel lock as well as the marker.
+      const probe = spawnSync(env.KIT_FLOCK || "flock", ["-n", "-s", lock, "true"], { stdio: "ignore" });
+      if (probe.status === 1 && readFileSync(lock, "utf8").split(" ")[0] === holder)
+        return { path: lock, env: { KIT_BROWSER_HOLDER: holder }, release: async () => {} };
+    } catch { /* No live holder in this state folder. Take the lock here. */ }
+  }
   // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
   const hold = wait => new Promise((accept, reject) => {
     const child = spawn(env.KIT_FLOCK || "flock", [...(wait ? [] : ["-n"]), "-o", "-x", lock, "sh", "-c", "echo held; exec cat > /dev/null"],
@@ -234,15 +264,17 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   let child = await hold(false);
   if (child === "missing") return { path: lock, missing: true, release: () => Promise.resolve() };
   if (!child) {
-    let text = "";
-    try { text = readFileSync(lock, "utf8"); } catch { /* Not written yet. */ }
-    onWait?.(text.trim().split(" ").slice(1).join(" ") || "unknown");
+    // The owner writes this file on acquisition. Its timestamp also works with older kit versions.
+    let text = "", since;
+    try { text = readFileSync(lock, "utf8"); since = statSync(lock).mtime.toISOString(); } catch { /* Not written yet. */ }
+    onWait?.(text.trim().split(" ").slice(1).join(" ") || "unknown", since);
     child = await hold(true);
     if (!child) throw new Error(`cannot lock ${lock}`);
   }
   writeFileSync(lock, mine);
   return {
     path: lock,
+    env: name === "browser-run" ? { KIT_BROWSER_HOLDER: String(process.pid) } : {},
     release() {
       if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
       // Referenced again, so a caller awaiting this release is not left behind by an emptied event loop.
