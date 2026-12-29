@@ -156,7 +156,7 @@ undoes a newer rule.
 - Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
-- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. `kit pr` then runs the second look, its models in order from [`second-look.json`](../second-look.json) (GPT through Codex first, else Grok, else the free OpenCode model; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails), and the PR names the model that looked; when no model can run, the PR says `Second look: skipped.` The reason stays in the local log. For a big or risky change, `kit review --second gpt` asks GPT.
+- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. For the second look, `kit pr` follows [`second-look.json`](../second-look.json) (GPT through Codex first, then Grok, then free OpenCode). GPT never reviews docs-only changes. It runs at most once per PR unless free OpenCode fails and GPT is the last resort. The PR names the model or says `Second look: skipped.` There is never a silent swap. The reason stays in the local log. For a big or risky change, `kit review --second gpt` asks GPT.
 - The builder checks each finding and its severity itself (blocker, should or nit), downgrades the rare-path ones, fixes with the smallest change, and declines with evidence.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
 - Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
@@ -164,14 +164,12 @@ undoes a newer rule.
 - Retro per card: "how do we never have to say this again?" A repeat becomes a check: kit `docs/repeat-findings.md`.
 <!-- review-loop:end -->
 
-`kit pr` counts the fix rounds from the review records (each earlier head at which a review, Claude's or a second
-look, left a finding above a nit), and the second look follows the same budget: once it is used, only blockers block
-(TOOLS-287). Known gap since the factory cut (2026-11-15): nothing hands a helper's declined findings to the next
-review. Give the reason in the private report. The lead can waive a declined finding by id.
+Both looks share the fix budget. `kit pr` counts each earlier head with a finding above a nit once.
+Once the budget runs out, only blockers stop the PR (TOOLS-287). Since 2026-11-15, Kit no longer forwards
+declined findings to the next reviewer. Explain declines privately. The lead can waive them by ID.
 
-A diff with no change has nothing to review and a reviewer whose CLI crashes counts as unavailable (`kit review --help`);
-what the PR's review block says after a rebase, and how a lead answers a builder's rounds: the README's Review loop
-section.
+An empty diff skips review. A reviewer whose CLI crashes counts as unavailable (`kit review --help`).
+See the README's Review loop section for rebases and how leads answer builders' rounds.
 
 Known limits of the review loop today (waived follow-ups): "disputed after two replies" is not detected, so the lead
 tells Lex both sides by hand.
