@@ -134,7 +134,7 @@ the `RESULT:` line and in `flaky.jsonl` in the kit's state folder; a file the ch
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
 rest, each alone; with a `timing` list the selection is listed first, and a change that selects nothing takes no lock.
 While a timing file or rerun holds the quiet lock, new jobs wait. Jobs already running carry on.
-You can still use `bg --list`, `bg --stop`, `wait`, `version`, `rulebook` and help.
+You can still use `go <job>` to check a job, `bg --list`, `bg --stop`, `wait`, `version`, `rulebook` and help.
 If `flock` is missing, `kit doctor` warns you and runs go unlocked.
 The project's specs command reports its selection to `kit pr` with `--list`. It prints
 one `<file> [<groups>] …` line per selected file, or ends `RESULT: ok specs none affected` (or `0 selected`); a run

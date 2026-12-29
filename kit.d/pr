@@ -1325,7 +1325,7 @@ async function main(args) {
             await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
         const take = async signal => {
           const slot = await kitMachineLock("browser-run", { signal, onWait: (owner, since) =>
-            console.log(`${name}: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) });
+            console.log(`${name}: waiting for ${owner}'s browser run since ${since}`) });
           if (slot.missing) console.log(`${name}: WARNING: no browser lock because flock is missing. Browser runs can overlap.`);
           return slot;
         };
@@ -1333,8 +1333,13 @@ async function main(args) {
         if (browser) {
           const slot = await take();
           try { await check(slot.env); } finally { await slot.release(); }
-        } else if (process.platform === "linux" && !env.KIT_BROWSER_SOCKET) await withBrowserRequests(take, check);
-        else await check();
+        } else {
+          const note = `${name}: no browser lock for the whole command. Nested Kit browser steps request their own.`;
+          console.log(note);
+          tests.push(`- ${note}`);
+          if (process.platform === "linux" && !env.KIT_BROWSER_SOCKET) await withBrowserRequests(take, check);
+          else await check();
+        }
         ok(name);
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }

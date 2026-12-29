@@ -341,6 +341,10 @@ test("a piece in no map is filed under the card its branch or PR names, and its 
   const brief = { ticket: "brief.md", root: f.root };
   writeFileSync(join(f.root, brief.ticket), "A generic brief\n");
   kitScore({ ...brief, branch: "fix/other" }, add);
+  const report = f.run("_untracked", "--json");
+  assert.equal(report.status, 0, report.stderr);
+  assert.match(report.stdout, /"piece": "brief"/);
+  assert.doesNotMatch(report.stdout, /untrackedBranch|fix\/other/);
   kitScore({ ...brief, branch: "fix/current", about: ["TOOLS-700"] }, add);
   assert.equal(rounds("TOOLS-700/brief.json"), 1);
   assert.equal(rounds("_untracked/brief.json"), 1);

@@ -191,8 +191,8 @@ trap 'interrupted TERM 15' TERM
 trap 'interrupted HUP 1' HUP
 
 # While kit pr runs spec files alone, keep status and stop available without starting new work.
-case "$command:${1-}" in
-  wait:*|version:*|rulebook:*|bg:--list|bg:--stop) ;;
+case "$command:${1-}:$#" in
+  wait:*|version:*|rulebook:*|bg:--list:1|bg:--stop:2|go:*:1) ;;
   *) [[ $enforce_result == false ]] || kit_quiet_wait ;;
 esac
 
