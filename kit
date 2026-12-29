@@ -190,10 +190,21 @@ trap 'interrupted INT 2' INT
 trap 'interrupted TERM 15' TERM
 trap 'interrupted HUP 1' HUP
 
+# When the machine queue is enabled, register heavy commands there so even a quiet wait is visible.
+queued=false
+state=${XDG_STATE_HOME:-}
+[[ $state == /* ]] || state=$HOME/.local/state
+if [[ $OSTYPE == linux* && -f $state/agent-kit/queue.enabled && $enforce_result == true ]]; then
+  case "$command" in
+    go|bg) queued=launcher ;;
+    specs|unit) [[ " $* " == *" --list "* ]] || queued=true ;;
+    pr|shots|ux|build|test|e2e|check) queued=true ;;
+  esac
+fi
 # While kit pr runs spec files alone, keep status and stop available without starting new work.
 case "$command:${1-}:$#" in
   wait:*|version:*|rulebook:*|bg:--list:1|bg:--stop:2|go:*:1) ;;
-  *) [[ $enforce_result == false ]] || kit_quiet_wait ;;
+  *) [[ $enforce_result == false || $queued != false ]] || kit_quiet_wait ;;
 esac
 
 if [[ $lib_runs == true ]]; then KIT_MAIN_ROOT=$(kit_main_root); fi
@@ -238,6 +249,11 @@ if [[ $OSTYPE != msys* && $enforce_result == true && ($command == specs || $comm
   fi
 elif [[ $OSTYPE != msys* && $enforce_result == true && ${groups[index]} != 0 ]]; then
   printf 'kit: no browser lock for %s. Use kit specs or kit shots for browser steps.\n' "$command" >&2
+fi
+
+if [[ $queued == true ]]; then
+  set -- "$KIT_HOME/job-queue.mjs" "$command" "$command_file" "$@"
+  command_file=$KIT_NODE
 fi
 
 # A coprocess lets the parent remember the last line without buffering stdout.

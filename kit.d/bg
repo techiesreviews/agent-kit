@@ -7,11 +7,13 @@ import { Socket } from "node:net";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { bgLock, bgLockKind } from "../bg-lock.mjs";
+import { describeJob, queueFor } from "../job-queue.mjs";
 import { kitBrowserStatus, kitJob, kitJobDirectory, kitJobExit, kitJobGroup, kitJobMembers, kitJobPins, kitJobPlatform, kitJobProcess, kitJobRecord, kitJobRunning, kitJobSame, kitJobTree, kitResult, kitRoot, kitWinLaunch, kitWinProcesses, projectBrowserCommand } from "../kit-lib.mjs";
 
 const usage = `Usage: kit bg <name> [--cwd DIR] [--max D] -- <command…>
        kit bg --list
        kit bg --stop <name>
+With the Linux queue enabled, --list shows all projects, who is waiting, since when and why.
 Names: [a-z0-9][a-z0-9._-]*. Records/logs: <worktree>/.scratch/kit-jobs/<name>/.
 Jobs use setsid + nohup, their own process group, and stdin /dev/null, inside their own user systemd scope
 (systemd-run --user --scope), so the end of a turn or an app restart does not stop them. --max is the scope's
@@ -68,13 +70,33 @@ async function wrapper(kind, directory, cwd, command) {
   if (handoff !== "launch\n") return;
   const self = kitJobProcess(process.pid);
   const { pgid, started } = self;
-  let child;
+  let child, place, resume;
   if (kind === "--command") {
     // A wrapper can run checks, a review and a build. Leave each nested kit call to lock its own browser step.
     const requested = process.env.KIT_GO_BROWSER === "1";
+    const queue = !windows && queueFor();
+    const browser = requested || !windows && projectBrowserCommand(command, cwd);
+    const request = queue && describeJob(basename(directory), command, process.env);
+    if (request) {
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once("SIGTERM", cancel);
+      try {
+        if (!queue.inherited()) {
+          if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
+          if (browser) Object.assign(request, { browser: true, need: 6 });
+          place = await queue.enter(request, { background: true, signal: controller.signal });
+          Object.assign(process.env, place.env);
+        } else if (request.quiet) resume = await queue.quiet(controller.signal);
+      }
+      catch (error) { if (!terminated) throw error; }
+      finally { process.off("SIGTERM", cancel); }
+      if (terminated) { await place?.release(0); await resume?.(); process.exitCode = 143; return; }
+    }
     delete process.env.KIT_GO_BROWSER;
+    delete process.env.KIT_GO_QUIET;
     if (!windows && bgLockKind() === "flock") {
-      if (requested || projectBrowserCommand(command, cwd))
+      if (browser)
         command = [process.execPath, resolve(import.meta.dirname, "../browser-command.mjs"), ...command];
       else if (basename(command[0]) !== "kit")
         console.error("kit bg: no browser lock for this job. Use kit go <job> --browser -- <suite> for a browser suite.");
@@ -132,7 +154,7 @@ async function wrapper(kind, directory, cwd, command) {
     timer = left > 2e9 ? setTimeout(limit, 2e9) : setTimeout(end, Math.max(0, left));
   };
   if (windows && kind === "--wrapper" && max > 0 && Number.isFinite(since)) limit();
-  const status = await childStatus(child);
+  const status = await childStatus(child).catch(async error => { await resume?.(); throw error; });
   // Recheck the original group after every await and before terminal records.
   // The supervisor excludes the leader to avoid waiting on each other.
   const others = () => windows ? tree().length > 0 : kitJobGroup(pgid).some(member => member.pid !== pgid && member.pid !== process.pid);
@@ -154,7 +176,12 @@ async function wrapper(kind, directory, cwd, command) {
     await delay(poll);
   }
   clearTimeout(timer);
-  if (kind === "--command") { process.exitCode = status; return; }
+  if (kind === "--command") {
+    await place?.release(status === 0 ? undefined : 0);
+    await resume?.();
+    process.exitCode = status;
+    return;
+  }
   // A TERM once the job's own time limit has passed is the scope's RuntimeMaxSec: the log says so.
   if (limited || (terminated && max > 0 && existsSync(join(directory, "scope")) && Date.now() - since >= max * 1000 - 1000))
     appendFileSync(join(directory, "log"), `kit bg: the time limit (${max}s) ended this job\n`);
@@ -223,6 +250,7 @@ function scopeWorks(memory) {
 }
 
 function list() {
+  if (!windows) for (const row of queueFor()?.status() ?? []) console.log(row);
   const browser = !windows && bgLockKind() === "flock" && kitBrowserStatus();
   if (browser) console.log(`browser: ${browser.owner} since ${browser.since}`);
   const root = dirname(kitJobDirectory("unused"));

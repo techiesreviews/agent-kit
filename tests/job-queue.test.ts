@@ -1,0 +1,422 @@
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import { once } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import test, { type TestContext } from "node:test";
+import { kitEnv } from "./support/kit-env.ts";
+// @ts-expect-error The queue has no TypeScript declarations.
+import { admission, describeJob, machineRoom, queueFor } from "../job-queue.mjs";
+
+const roomy = { available: 20, some: 0, full: 0, load: 2, anon: 0 };
+const normal = { id: "n", name: "tests", folder: "/n", project: "editor", need: 3, since: 1 };
+const running = { ...normal, id: "r", folder: "/r", name: "build", running: true };
+const held = (room = {}, other: object[] = [], job: object = normal) => admission(job, [...other, job], { ...roomy, ...room });
+
+test("fit uses available memory after the peak, both pressures, load and slice anonymous memory", () => {
+  assert.equal(held({ available: 11, load: 11.99, some: 0.99, anon: 6.99 }), null);
+  assert.match(held({ available: 10.99 }), /8 GiB/);
+  assert.match(held({ some: 1 }), /pressure/);
+  assert.match(held({ load: 12 }), /load/);
+  assert.match(held({ anon: 7 }), /10 GiB/);
+  assert.match(held({ available: 13 }, [running]), /8 GiB/);
+  assert.equal(held({ available: 11, anon: 3 }, [{ ...running, used: 3 }]), null);
+  assert.match(held({ anon: 4 }, [running]), /10 GiB/);
+  assert.equal(held({}, [running]), null, "two small jobs can fit");
+  for (const room of [{ available: 4.99 }, { full: 5.01 }]) {
+    const newest = { ...running, name: "videos", since: 2, id: "v" };
+    assert.match(held(room, [newest, running]), /newest.*videos/);
+    assert.ok(newest.running);
+  }
+  assert.equal(held({ full: 5 }), null);
+});
+
+test("releases go first, freeze dev, and reserve the browser without blocking unrelated work", () => {
+  const release = { ...normal, name: "publish", release: true, land: "main" };
+  const landing = { ...running, land: "dev" };
+  const suite = { ...normal, browser: true };
+  const active = { ...running, release: true, land: "main" };
+  assert.match(held({}, [{ ...release, id: "p" }]), /release/);
+  assert.equal(held({}, [{ ...release, id: "p", need: 6 }, { ...running, browser: true }]), null,
+    "a release waiting for the browser leaves space for smaller work");
+  assert.match(held({}, [landing], release), /dev|landing/);
+  assert.match(held({}, [active], suite), /release|browser/);
+  assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
+  assert.equal(held({}, [{ ...active, checked: true }], { ...release, project: "elsewhere" }), null);
+  assert.match(held({}, [active], { ...normal, land: "dev" }), /release/);
+  assert.equal(held({}, [active]), null);
+  assert.equal(held({}, [active], { ...normal, project: "elsewhere", land: "dev" }), null);
+  assert.match(held({}, [landing], { ...normal, land: "dev" }), /landing/);
+  assert.match(held({}, [{ ...running, folder: normal.folder }]), /folder/);
+  assert.match(held({}, [{ ...running, browser: true }], suite), /browser/);
+});
+
+test("a request for quiet drains existing work, holds new work and accepts one upgrade at a time", () => {
+  const quiet = { ...normal, quiet: true, paused: true };
+  const paused = { ...running, running: false, quiet: true, paused: true };
+  assert.match(held({}, [running], quiet), /build/);
+  assert.match(held({}, [paused]), /quiet/);
+  assert.match(held({}, [{ ...running, quiet: true }]), /quiet/);
+  assert.equal(admission(quiet, [quiet, paused], roomy), null);
+  assert.match(admission(quiet, [paused, quiet], roomy), /quiet/);
+});
+
+test("measured jobs replace the defaults and a wrapped landing keeps its real destination", () => {
+  const job = describeJob("builder", ["nice", "env", "scripts/agents/kit", "pr", "--release", "--base", "main"], {});
+  assert.equal(job.release, true);
+  assert.equal(job.land, "main");
+  assert.equal(job.need, 6);
+  assert.equal(describeJob("check", ["kit", "unit", "tests/a.test.ts"], {}).need, 3);
+  assert.equal(describeJob("tests", ["npm", "test"], {}).need, 6);
+  assert.equal(describeJob("shots", ["kit", "shots"], {}).browser, true);
+  assert.equal(describeJob("build", ["kit", "build"], {}).need, 3);
+  assert.equal(describeJob("suite", ["pnpm", "test"], { KIT_GO_BROWSER: "1" }).browser, true);
+  assert.equal(describeJob("review", ["nice", "kit", "review", "--base", "origin/dev"], {}), null);
+  assert.equal(describeJob("run", ["kit", "pr", "--title", "A"], {}).key,
+    describeJob("other", ["kit", "pr", "--title", "B"], {}).key);
+});
+
+function fixture(t: TestContext) {
+  const root = mkdtempSync(join(tmpdir(), "kit-queue-"));
+  const state = join(root, "agent-kit");
+  mkdirSync(state);
+  const cleanup = () => rmSync(root, { force: true, recursive: true });
+  const beforeCleanup: (() => void)[] = [];
+  t.after(() => { for (const stop of beforeCleanup) stop(); cleanup(); });
+  const env = { ...kitEnv(), XDG_STATE_HOME: root, KIT_ROOT: root, KIT_MAIN_ROOT: root, ASE_OWNER: "desk" };
+  const enable = () => writeFileSync(join(state, "queue.enabled"), "");
+  return { root, state, env, enable, beforeCleanup };
+}
+const kit = resolve("kit");
+async function until(check: () => boolean) {
+  for (let i = 0; i < 250; i++) {
+    if (check()) return;
+    await delay(20);
+  }
+  assert.fail("the queue did not reach the expected state");
+}
+
+test("the machine queue is off by default and a quiet request fails clearly when it is off", t => {
+  const f = fixture(t);
+  assert.equal(queueFor(f.env), null);
+  const out = spawnSync(kit, ["go", "speed", "--quiet", "--", "true"], { cwd: f.root, env: f.env, encoding: "utf8" });
+  assert.equal(out.status, 1);
+  assert.match(out.stdout, /queue.*disabled|enable.*queue/i);
+  assert.equal(existsSync(join(f.state, "queue.json")), false);
+});
+
+test("the host reads available pages and anonymous memory, not free pages or the file cache", t => {
+  const f = fixture(t);
+  writeFileSync(join(f.root, "meminfo"), "MemFree: 0 kB\nMemAvailable: 12582912 kB\n");
+  mkdirSync(join(f.root, "pressure"));
+  writeFileSync(join(f.root, "pressure/memory"), "some avg10=9 avg60=0.25 avg300=0\nfull avg10=2 avg60=0.01 avg300=0\n");
+  writeFileSync(join(f.root, "loadavg"), "6.00 2.00 1.00 1/100 10\n");
+  writeFileSync(join(f.state, "memory.stat"), "file 8000000000\nanon 2147483648\n");
+  assert.deepEqual(machineRoom(f.root, f.state), { available: 12, some: 0.25, full: 0.01, load: 6, anon: 2 });
+  rmSync(join(f.state, "memory.stat"));
+  assert.throws(() => machineRoom(f.root, f.state), /memory.stat/);
+});
+
+const linuxTest = process.platform === "linux" ? test : test.skip;
+linuxTest("one machine lists waiting and running jobs, updates reasons, and reuses a live parent only", async t => {
+  const f = fixture(t);
+  f.enable();
+  let room = { ...roomy };
+  const queue = queueFor(f.env, () => room);
+  const a = await queue.enter({ ...normal, name: "first" });
+  const messages: string[] = [];
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const next = queue.enter({ ...normal, name: "next" }, { signal: abort.signal, log: (msg: string) => messages.push(msg) });
+  await until(() => messages.length > 0);
+  const list = spawnSync(kit, ["bg", "--list"], { cwd: f.root, env: f.env, encoding: "utf8" });
+  assert.equal(list.status, 0, list.stdout + list.stderr);
+  assert.match(list.stdout, /running.*first.*since/);
+  assert.match(list.stdout, /waiting.*next.*since.*folder/);
+  const nested = queueFor({ ...f.env, ...a.env }, () => room);
+  assert.equal(nested.inherited(), true);
+  room = { ...room, load: 15 };
+  await a.release(4);
+  assert.equal(nested.inherited(), false);
+  await until(() => messages.some(line => line.includes("load")));
+  room = { ...roomy };
+  const b = await next;
+  await b.release();
+  assert.equal(queue.list().length, 0);
+  const again = await queue.enter({ ...normal, name: "first" });
+  assert.equal(queue.list()[0].need, 4);
+  await again.release();
+});
+
+linuxTest("low memory identifies the newest job, even when a folder is busy, and leaves both running", async t => {
+  const f = fixture(t);
+  f.enable();
+  let room = { ...roomy };
+  const queue = queueFor(f.env, () => room);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/other" });
+  room.full = 5.1;
+  assert.match(queue.status()[0], /newest.*other/);
+  assert.match(held(room, queue.list()), /newest.*other/);
+  assert.equal(queue.status().filter((line: string) => /queue: running/.test(line)).length, 2);
+  await b.release();
+  await a.release();
+});
+
+linuxTest("simultaneous jobs cannot both promise the same space or hold up a later handover", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => ({ ...roomy, available: 12 }));
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const requests = ["alpha", "beta"].map(name => queue.enter({ ...normal, name, folder: name }, { signal: abort.signal, log() {} }));
+  const first = await Promise.race(requests);
+  await until(() => queue.list().length === 2);
+  assert.equal(queue.list().filter((job: { running: boolean }) => job.running).length, 1);
+  abort.abort();
+  const results = await Promise.allSettled(requests);
+  assert.equal(results.filter(result => result.status === "rejected").length, 1);
+  assert.equal(queue.list().length, 1);
+  await first.release();
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("a dead owner frees its reservation without a timeout, even if killed during handover", async t => {
+  const f = fixture(t);
+  f.enable();
+  const script = `
+    import { queueFor } from "./job-queue.mjs";
+    const queue = queueFor(process.env, () => (${JSON.stringify(roomy)}));
+    await queue.enter(${JSON.stringify(normal)});
+    console.log("ready");
+    setInterval(() => {}, 1000);`;
+  const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: f.env });
+  t.after(() => { child.kill(); });
+  await once(child.stdout, "data");
+  const queue = queueFor(f.env, () => roomy);
+  const next = queue.enter({ ...normal, name: "next" }, { log() {} });
+  await until(() => queue.list().length === 2);
+  child.kill("SIGKILL");
+  await once(child, "exit");
+  const job = await next;
+  assert.equal(queue.list().length, 1);
+  await job.release();
+});
+
+linuxTest("two timing requests let one job finish, then the next, without waiting on their own work", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/other" });
+  const one = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const two = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const first = one.quiet();
+  await until(() => queue.list().some((job: { paused: boolean }) => job.paused));
+  const second = two.quiet();
+  const resume = await first;
+  assert.equal(queue.list().filter((job: { running: boolean }) => job.running).length, 1);
+  await resume();
+  await a.release();
+  await (await second)();
+  await b.release();
+  assert.equal(queue.list().length, 0);
+});
+
+// A tiny fake host for CLI tests. Only the four load readings change. The queue and the processes are real.
+function commandFixture(t: TestContext) {
+  const f = fixture(t);
+  f.enable();
+  const probe = join(f.root, "room.mjs");
+  writeFileSync(probe, `
+    import fs from "node:fs";
+    import { syncBuiltinESMExports } from "node:module";
+    const read = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/loadavg") return "1.0 0 0 1/100 10";
+      if (path === "/proc/meminfo") return "MemAvailable: 31457280 kB";
+      if (path === "/proc/pressure/memory") return "some avg10=0 avg60=0 avg300=0\\nfull avg10=0 avg60=0 avg300=0";
+      if (String(path).endsWith("/app-kitjobs.slice/memory.stat")) return "anon 0";
+      return read(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `);
+  const env = { ...f.env, NODE_OPTIONS: "--import=" + probe, KIT_GO_WAIT_MS: "100" };
+  const run = (...args: string[]) => spawnSync(kit, args, { cwd: f.root, env, encoding: "utf8", timeout: 10000 });
+  const jobs = join(f.root, ".scratch/kit-jobs");
+  f.beforeCleanup.push(() => { for (const job of ["first", "speed", "other"]) if (existsSync(join(jobs, job))) run("bg", "--stop", job); });
+  return { ...f, env, run, jobs };
+}
+
+linuxTest("a quiet job waits, a nested command runs in place, and stop hands the queue to the next job", async t => {
+  const f = commandFixture(t);
+  const log = (name: string) => readFileSync(join(f.jobs, name, "log"), "utf8");
+  const started = f.run("go", "first", "--", "bash", "-c", 'echo running; exec sleep 30');
+  assert.equal(started.status, 75, started.stdout + started.stderr);
+  await until(() => log("first").includes("running"));
+  const speed = f.run("go", "speed", "--quiet", "--", "bash", "-c", 'echo measuring; exec sleep 30');
+  assert.equal(speed.status, 75, speed.stdout + speed.stderr);
+  await until(() => log("speed").includes("waiting"));
+  assert.doesNotMatch(log("speed"), /measuring/);
+  const status = f.run("bg", "--list");
+  assert.match(status.stdout, /waiting.*speed.*since.*first/);
+  assert.equal(f.run("bg", "--stop", "first").status, 0);
+  await until(() => log("speed").includes("measuring"));
+  assert.match(f.run("bg", "--list").stdout, /running.*speed.*quiet/);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build a project\necho "nested $KIT_QUEUE_JOB"\n', { mode: 0o755 });
+  const other = f.run("go", "other", "--", "bash", "-c", `echo "outer $KIT_QUEUE_JOB"; KIT_COMMANDS_DIR="${commands}" "${kit}" build`);
+  assert.equal(other.status, 75, other.stdout + other.stderr);
+  await until(() => log("other").includes("waiting"));
+  assert.doesNotMatch(log("other"), /outer /);
+  assert.equal(f.run("bg", "--stop", "speed").status, 0);
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  assert.match(log("other"), /outer (\S+)\nnested \1\n/);
+  assert.doesNotMatch(f.run("bg", "--list").stdout, /^queue: (running|waiting)/m);
+});
+
+linuxTest("a nested quiet request waits for the other job and hands its parent back after the measurement", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/other" });
+  Object.assign(f.env, a.env);
+  const result = f.run("go", "speed", "--quiet", "--", "bash", "-c", 'echo "measured $KIT_QUEUE_JOB"');
+  assert.equal(result.status, 75, result.stdout + result.stderr);
+  const log = () => readFileSync(join(f.jobs, "speed", "log"), "utf8");
+  await until(() => /waiting|measured/.test(log()));
+  assert.match(log(), /waiting.*other/);
+  assert.doesNotMatch(log(), /measured/);
+  await b.release();
+  await until(() => existsSync(join(f.jobs, "speed", "exit")));
+  assert.ok(log().includes("measured " + a.env.KIT_QUEUE_JOB), log());
+  assert.ok(!queue.list()[0].quiet);
+  await a.release();
+});
+
+linuxTest("a direct build participates in the same machine queue as a job from a different folder", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands"), other = join(f.root, "other");
+  mkdirSync(commands);
+  mkdirSync(other);
+  writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build the app\necho "RESULT: ok build $KIT_QUEUE_JOB"\n', { mode: 0o755 });
+  const active = f.run("go", "speed", "--quiet", "--", "bash", "-c", "echo ready; exec sleep 30");
+  assert.equal(active.status, 75, active.stdout + active.stderr);
+  await until(() => readFileSync(join(f.jobs, "speed", "log"), "utf8").includes("ready"));
+  const build = spawn(kit, ["build"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands } });
+  t.after(() => { build.kill(); });
+  const exited = once(build, "exit");
+  let out = "", err = "";
+  build.stdout.on("data", chunk => { out += chunk; });
+  build.stderr.on("data", chunk => { err += chunk; });
+  await until(() => err.includes("waiting"));
+  assert.match(f.run("bg", "--list").stdout, /waiting.*build.*quiet/);
+  assert.equal(f.run("bg", "--stop", "speed").status, 0);
+  assert.deepEqual(await exited, [0, null]);
+  assert.match(out, /RESULT: ok build \S+/);
+});
+
+linuxTest("a script that calls kit pr waits for the destination without queuing behind its own job", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "pr"), '#!/bin/sh\n# kit: land a project\necho "RESULT: ok landing $KIT_QUEUE_JOB"\n', { mode: 0o755 });
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter({ ...normal, project: f.root, land: "dev" });
+  const result = f.run("go", "first", "--", "bash", "-c",
+    `echo "outer $KIT_QUEUE_JOB"; KIT_COMMANDS_DIR="${commands}" "${kit}" pr --base dev`);
+  assert.equal(result.status, 75, result.stdout + result.stderr);
+  const log = () => readFileSync(join(f.jobs, "first", "log"), "utf8");
+  await until(() => /waiting|ok landing/.test(log()));
+  assert.match(log(), /waiting.*landing on dev/);
+  await a.release();
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  assert.match(log(), /outer (\S+)[\s\S]*RESULT: ok landing \1/);
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("killing the queue wrapper leaves a foreground command's reservation until the command exits", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands"), ids = join(f.root, "ids");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build a project\necho "$$ $PPID" > ids\nexec sleep 30\n', { mode: 0o755 });
+  const build = spawn(kit, ["build"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  const exited = once(build, "exit");
+  await until(() => existsSync(ids) && !!readFileSync(ids, "utf8").trim());
+  const [work, parent] = readFileSync(ids, "utf8").trim().split(" ").map(Number);
+  const queue = queueFor(f.env, () => roomy);
+  try {
+    await until(() => queue.list()[0]?.worker?.pid === work);
+    assert.equal(queue.list()[0].pid, parent);
+    process.kill(parent, "SIGKILL");
+    await until(() => { try { process.kill(parent, 0); return false; } catch { return true; } });
+    assert.equal(queue.list().length, 1);
+  } finally { process.kill(work); }
+  await exited;
+  await until(() => queue.list().length === 0);
+});
+
+linuxTest("an active release holds back a browser inside another job, then lets it run before the release exits", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, folder: "/release", name: "publish", release: true, land: "main" });
+  const queued = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const release = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const waiting = queued.browser(abort.signal);
+  await until(() => queue.status().some((line: string) => /waiting.*tests.*release/.test(line)));
+  const resume = await release.quiet();
+  await resume();
+  await release.checked();
+  const putDown = await waiting;
+  assert.ok(queue.status().some((line: string) => /running.*tests.*browser/.test(line)));
+  await putDown();
+  await a.release();
+  await b.release();
+});
+
+linuxTest("a release inside a script lets the current landing finish its browser checks first", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter({ ...normal, land: "dev" });
+  const b = await queue.enter({ ...normal, folder: "/other", name: "script" });
+  const current = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const script = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const abort = new AbortController();
+  const next = script.landing({ ...normal, land: "main", release: true });
+  await until(() => queue.status().some((line: string) => /waiting.*script.*landing/.test(line)));
+  const step = current.browser(abort.signal);
+  await until(() => queue.status().some((line: string) => /tests.*browser/.test(line)));
+  const rows = queue.status();
+  abort.abort();
+  await step.then((release: () => Promise<void>) => release(), () => {});
+  await a.release();
+  await (await next)();
+  await b.release();
+  assert.ok(rows.some((line: string) => /running.*tests.*browser/.test(line)), rows.join("\n"));
+});
+
+linuxTest("a release waits for an existing browser and an interrupted request cannot block the next job", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const parent = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const putDown = await parent.browser();
+  const abort = new AbortController();
+  t.after(() => abort.abort());
+  const release = queue.enter({ ...normal, folder: "/release", name: "publish", release: true, land: "main" }, { signal: abort.signal });
+  await until(() => queue.status().some((line: string) => /waiting.*publish.*browser/.test(line)));
+  abort.abort();
+  await assert.rejects(release, /aborted/);
+  await putDown();
+  await a.release();
+  assert.equal(queue.list().length, 0);
+});

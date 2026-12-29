@@ -28,7 +28,7 @@ function harness(t: TestContext, answer: Answer, { missing = false, list = "" } 
   };
   const run = (changes: string[], settings: Record<string, unknown> = {}) =>
     runSpecs({ changes: changes.map(path => ({ path })), settings: { project: "demo", ...settings }, base: "dev", io, log: (line: string) => said.push(line) });
-  return { run, events, said, flakyLog: io.flakyLog };
+  return { run, io, events, said, flakyLog: io.flakyLog };
 }
 const passed = (...files: string[]): Ran => ({ status: 0, text: `${files.map(file => `✓ ${file}`).join("\n")}\nRESULT: ok specs ${files.length} passed\n`, stderr: "" });
 const failedRun = (pass: string[], fail: string[]): Ran => ({ status: 1, stderr: "",
@@ -100,6 +100,18 @@ test("timing files run after the rest, each alone under the quiet lock; nothing 
   const none = harness(t, () => { throw new Error("no run"); }, { list: "RESULT: ok specs none affected\n" });
   assert.deepEqual(await none.run([], { timing: ["slow"] }), { lines: ["- kit specs --affected --base origin/dev: RESULT: ok specs none affected"], flaky: [], empty: true });
   assert.deepEqual(none.events, [`list ${full.join(" ")} --list`]);
+});
+
+test("a queued timing run gives up the browser while existing jobs drain and gives back quiet on failure", async t => {
+  const h = harness(t, argv => argv[1] === "slow.spec.ts" ? failedRun([], [argv[1]]) : passed(argv[1]),
+    { list: "a.spec.ts [chromium]\nslow.spec.ts [chromium]\nRESULT: ok specs 2 selected\n" });
+  Object.assign(h.io, { quietTurn: async () => {
+    h.events.push("drain");
+    return async () => { h.events.push("resume"); };
+  } });
+  await assert.rejects(h.run(["slow.spec.ts"], { timing: ["slow"] }), /this change touches it/);
+  assert.deepEqual(h.events, [`list ${full.join(" ")} --list`, "lock browser-run", "exec specs a.spec.ts", "release browser-run",
+    "drain", "lock browser-run", "lock quiet", "exec specs slow.spec.ts (quiet)", "release quiet", "release browser-run", "resume"]);
 });
 
 test("once a touched file fails, the timing files are named as not run and the quiet lock is never taken", async t => {
