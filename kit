@@ -230,17 +230,6 @@ if [[ $command == wait && ${1-} == pid && ${2-} =~ ^[0-9]+$ && -r ${KIT_PROC_DIR
   [[ ! $windows_pid =~ ^[0-9]+$ ]] || set -- pid "$windows_pid" "${@:3}"
 fi
 
-# Project wrappers and kit ux can do other work after taking screenshots. Lock only the browser commands.
-# Windows has no flock. Leave Git Bash in charge of running scripts there.
-if [[ $OSTYPE != msys* && $enforce_result == true && ($command == specs || $command == shots) ]]; then
-  if [[ $command != specs || ( " $* " != *" --list "* && $(kit_setting '.specs.browser == false') != true ) ]]; then
-    set -- "$KIT_HOME/browser-command.mjs" "$command_file" "$@"
-    command_file=$KIT_NODE
-  fi
-elif [[ $OSTYPE != msys* && $enforce_result == true && ${groups[index]} != 0 ]]; then
-  printf 'kit: no browser lock for %s. Use kit specs or kit shots for browser steps.\n' "$command" >&2
-fi
-
 # A coprocess lets the parent remember the last line without buffering stdout.
 # Preserve stdin explicitly: a coprocess otherwise replaces it with a pipe.
 exec {input_fd}<&0

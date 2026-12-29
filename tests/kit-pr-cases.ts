@@ -46,8 +46,6 @@ const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").leng
 // repo: the GH_REPO a call was told, when it was told one.
 appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
-  ...(tool === "npm" && args[0] === "test" ? { full: held("browser-run") } : {}),
-  ...(env.FAKE_PROBE_SLOT && (tool === "gh" || tool === "npm" && args[0] !== "test") ? { full: held("browser-run") } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
 const action = tool === "npm" ? (args[0] === "test" ? "unit" : args[1]) : scripts[tool] || (tool === "fake-kit" ? args[0] : args.slice(0, 2).join("-"));
@@ -184,14 +182,12 @@ else if (tool === "gh") {
 `;
 // kit pr's in-process steps (KIT_PR_CALLS): the review, the second look and the release check. Each call is logged as the
 // kit review or kit release-check command it stands for, so the tests read them beside the fake kit's own calls.
-const fakeCalls = `import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const fakeCalls = `import { execFileSync } from "node:child_process";
+import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { releaseCheck as realReleaseCheck } from ${JSON.stringify(pathToFileURL(resolve("release-check.mjs")).href)};
 const env = process.env, clean = ${JSON.stringify(cleanReview)};
-const slot = join(env.XDG_STATE_HOME, "agent-kit/browser-run.lock");
 const record = args => appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool: "fake-kit", args,
-  ...(env.FAKE_PROBE_SLOT ? { full: existsSync(slot) && spawnSync("flock", ["-n", slot, "true"]).status !== 0 } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}) }) + "\\n");
 const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n").map(line => JSON.parse(line))
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
@@ -304,7 +300,7 @@ function fixture(t: TestContext, changes?: Record<string, string>, override: Rec
   for (const path of ["scripts/agents/tickets.mjs", "scripts/check-colours.mjs"]) writeFileSync(join(root, path), wrapper);
   writeFileSync(join(root, "scripts/agents/unit.sh"), fake); chmodSync(join(root, "scripts/agents/unit.sh"), 0o755);
   // KIT_HOME is this project's scripts/agents, holding the fakes, with the real commands and library beside them.
-  for (const name of ["kit.d", "kit-lib.sh", "kit-lib.mjs", "browser-command.mjs"]) symlinkSync(resolve(name), join(root, "scripts/agents", name));
+  for (const name of ["kit.d", "kit-lib.sh", "kit-lib.mjs"]) symlinkSync(resolve(name), join(root, "scripts/agents", name));
   env.KIT_HOME = join(root, "scripts/agents");
   for (const name of ["a", "code-map"]) writeFileSync(join(root, `tests/${name}.test.ts`), `// ${name}\n`);
   writeFileSync(join(root, "tests/b.test.ts"), 'import "./fakes/thing.ts";\n');
@@ -4753,7 +4749,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
   const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run since \S+Z$/gm)?.length, 1, result.stdout);
+  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run$/gm)?.length, 1, result.stdout);
   assert.equal(state(), "Z", "the run went on only after the first one ended");
   assert.equal(specsCalls(f).length, 1);
 });
@@ -6463,13 +6459,6 @@ if (mine()) test("an exhausted second-look allowance still runs checks and the m
   assert.equal(f.ghCalls("merge").length, 1);
 });
 
-if (mine()) test("PR unit checks take the lock before a project test starts Chrome inside the key lock", t => {
-  const f = fixture(t, { "feature.txt": "new", "tests/studio.test.ts": "await launchChrome();" });
-  const result = f.run(["--no-merge"]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(f.calls().find(call => call.tool === "npm" && call.args[0] === "test")?.full, true);
-});
-
 if (mine()) test("a failed post of a completed early review reports the posting failure and stops", t => {
   const f = fixture(t), result = f.run([], { FAKE_FAIL_BODY: "^Model:" });
   assert.equal(result.status, 1, result.stdout);
@@ -6535,69 +6524,4 @@ if (mine()) test("a second-look follow-up failure names the follow-ups and stops
   assert.match(reviewBodies(f).at(-1)!, /Verdict: not approved \(the review follow-ups could not be saved/);
   assert.match(result.stdout, /RESULT: fail follow-ups: .*comment refused/);
   assert.equal(f.ghCalls("merge").length, 0);
-});
-
-if (mine()) test("wrapped kit pr holds the slot only for specs, through both reviews and the GitHub wait", t => {
-  const f = fixture(t);
-  const result = spawnSync(kit, ["go", "land", "--", "nice", "env", kit, "pr"], {
-    cwd: f.root, env: { ...f.env, KIT_HOME: resolve("."), FAKE_PROBE_SLOT: "1" }, encoding: "utf8", timeout: loadLimit(25_000).ms,
-  });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  const calls = f.calls();
-  assert.equal(calls.filter(call => call.tool === "fake-kit" && call.args[0] === "review").length, 2);
-  assert.equal(f.ghCalls("merge").length, 1);
-  assert.equal(specsCalls(f).length, 1);
-  assert.deepEqual(calls.filter(call => call.full).map(call => call.args[0]), ["specs"]);
-});
-
-if (mine()) test("a project kit typecheck runs without a browser slot inside the read-only sandbox", t => {
-  const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit typecheck", lint: "scripts/agents/kit unit --list" } });
-  writeFileSync(join(f.root, "scripts/agents/kit"), '#!/bin/sh\ntest -z "$KIT_BROWSER_HOLDER" || { echo "unneeded slot" >&2; exit 1; }\n', { mode: 0o755 });
-  f.git("add", "scripts/agents/kit");
-  f.git("commit", "-qm", "add project command");
-  const result = f.run(["--no-merge"]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-});
-
-if (mine()) test("ordinary checks and lint run while another worktree holds the browser slot", t => {
-  const f = fixture(t, {
-    "feature.txt": "new", "tests/studio.test.ts": "import '@playwright/test';",
-    "package.json": JSON.stringify({ scripts: { check: "tsc --noEmit" } }),
-  }, { commands: "scripts/agents/empty", checks: { check: "npm run check", lint: "true" } });
-  const state = lockHolder(t, f, "browser-run", 60);
-  const result = f.run(["--no-merge"]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^check: ok$/m);
-  assert.match(result.stdout, /^lint: ok$/m);
-  assert.doesNotMatch(result.stdout, /(?:check|lint): waiting for/);
-  assert.notEqual(state(), "Z", "the other worktree still holds the slot");
-});
-
-if (mine()) test("a kit call from an npm check reuses the live browser slot inside the read-only sandbox", { skip: noBwrap }, t => {
-  const f = fixture(t, {
-    "package.json": JSON.stringify({ scripts: { check: "scripts/agents/kit unit" } }),
-  }, { checks: { check: "npm run check" } });
-  // Forward the fixture's npm check to a probe that uses the same lock as kit unit.
-  writeFileSync(join(f.bin, "npm"), "#!/bin/sh\nexec scripts/agents/kit unit\n");
-  writeFileSync(join(f.root, "scripts/agents/kit"), `#!/bin/sh
-exec node --input-type=module <<'JS'
-import assert from "node:assert/strict";
-import { openSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { kitMachineLock, kitStateDir } from "./scripts/agents/kit-lib.mjs";
-const path = join(kitStateDir(), "browser-run.lock"), before = readFileSync(path, "utf8");
-assert.throws(() => openSync(path, "r+"), { code: "EROFS" });
-assert.equal(before.split(" ")[0], process.env.KIT_BROWSER_HOLDER);
-const slot = await kitMachineLock("browser-run", { onWait: () => assert.fail("waited for the parent") });
-assert.equal(slot.env.KIT_BROWSER_HOLDER, process.env.KIT_BROWSER_HOLDER);
-await slot.release();
-assert.equal(readFileSync(path, "utf8"), before);
-writeFileSync(".scratch/reused", "ok");
-JS
-`, { mode: 0o755 });
-  f.git("add", "scripts/agents/kit");
-  f.git("commit", "-qm", "probe the nested lock");
-  const result = f.run(["--no-merge"]);
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, ".scratch/reused"), "utf8"), "ok");
 });

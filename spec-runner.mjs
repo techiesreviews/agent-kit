@@ -41,14 +41,14 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
   }
   // While the quiet lock is held, every run says so to the kit jobs it starts (KIT_QUIET_HOLDER).
   let quiet;
-  const runEnv = () => ({ ...full?.env, ...(quiet && { KIT_QUIET_HOLDER: String(process.pid) }) });
+  const quietEnv = () => quiet ? { KIT_QUIET_HOLDER: String(process.pid) } : undefined;
   // A run's failed files, with the highest load seen while it ran; a failed run that did not report every file
   // it ran (a crash, a server that never started) fails as before.
   const check = async (argv, label, expected) => {
     let peak = loadavg()[0];
     const timer = setInterval(() => { peak = Math.max(peak, loadavg()[0]); }, 5_000);
     let ran;
-    try { ran = await io.exec(argv, runEnv()); } finally { clearInterval(timer); }
+    try { ran = await io.exec(argv, quietEnv()); } finally { clearInterval(timer); }
     lines.push(`- kit ${label}: ${result(ran.text)}`);
     if (ran.status === 0) return [];
     const files = failedSpecs(ran.text);
@@ -61,7 +61,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     const line = "specs: problem: flock is not installed, so browser runs are not kept one at a time (install util-linux)";
     if (!lines.includes(`- ${line.slice("specs: ".length)}`)) { log(line); lines.push(`- ${line.slice("specs: ".length)}`); }
   };
-  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: (owner, since) => log(`specs: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) });
+  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: owner => log(`specs: waiting for ${owner}'s full browser run`) });
   if (full?.missing) noFlock();
   try {
     const retry = [];
@@ -91,7 +91,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     const skipped = failed.length ? retry.splice(0) : [];
     for (const file of retry) {
       await holdQuiet();
-      const again = await io.exec(["specs", file.file], runEnv());
+      const again = await io.exec(["specs", file.file], quietEnv());
       if (again.status !== 0 || !wholeReport(again.text, [file.file])) { failed.push(`${file.file} (failed alone too)`); continue; }
       const load = Number(file.load.toFixed(2));
       log(`specs: flaky under load: ${file.file} (failed in ${file.where} at load ${load}, passed alone)`);

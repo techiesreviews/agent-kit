@@ -436,19 +436,3 @@ test("tsx-backed unit.sh tests pass under kit-tests-clean's nested TMPDIR inside
     lock.close?.();
   }
 });
-
-test("unit takes the browser lock for a Chrome test but leaves ordinary tests free", t => {
-  const f = fixture(t);
-  const probe = `import test from "node:test";
-import { spawnSync } from "node:child_process";
-import assert from "node:assert/strict";
-import { mkdirSync } from "node:fs";
-const folder = process.env.XDG_STATE_HOME + "/agent-kit";
-mkdirSync(folder, { recursive: true });
-function check(want) { assert.equal(spawnSync("flock", ["-n", folder + "/browser-run.lock", "true"]).status, want); }
-`;
-  const launch = "launch" + "Chrome";
-  f.put("tests/chrome.test.ts", probe + `function ${launch}() { check(1); } test("browser", () => ${launch}());`);
-  f.put("tests/simple.test.ts", probe + 'test("plain", () => check(0));');
-  for (const file of ["simple", "chrome"]) result(f.runWith({ NODE_OPTIONS: "" }, `tests/${file}.test.ts`), 0, /RESULT: ok unit 1\/1/);
-});
