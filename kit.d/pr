@@ -1246,7 +1246,7 @@ async function main(args) {
       console.log(line); tests.push(`- ${line}`);
     }
     // A saved review costs nothing. Only search the records here when the allowance would stop us.
-    let number, early, privateRepo;
+    let number, early, privateRepo, publishStage;
     const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
     const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
     if (needsReview && changes.length) {
@@ -1275,6 +1275,9 @@ async function main(args) {
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
     const beforeSpecs = review && hasSpecs && settings.specs?.browser !== false;
+    // A check or lint script can call kit unit from the read-only sandbox too.
+    let suiteUsesBrowser;
+    const browserFiles = async files => (await execute("tier", "git", ["grep", "-qE", browserTest.source, "HEAD", "--", ...files])).status !== 1;
     for (const id of steps) {
       if (id === "specs" && !hasSpecs) {
         const line = `specs: skipped (no specs command in ${settings.commands || "the project's commands folder"})`;
@@ -1301,10 +1304,9 @@ async function main(args) {
       }
       for (const command of list) {
         // Inside the check sandbox the state folder is read-only. Take the slot here for browser tests.
-        const files = id === "unit-files" ? command[1].map(path => `:(literal)${path}`)
-          : [settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`);
-        const browser = /\b(playwright|puppeteer|cypress|e2e|specs|shots)\b/i.test(command.flat().join(" ")) ||
-          (name === "unit" && (await execute("tier", "git", ["grep", "-qE", browserTest.source, "HEAD", "--", ...files])).status !== 1);
+        const browser = id === "unit-files" ? await browserFiles(command[1].map(path => `:(literal)${path}`))
+          : /(?:^|[\s/])kit(?:\s|$)|\b(playwright|puppeteer|cypress|e2e|specs|shots)\b/i.test(command.flat().join(" ")) ||
+            (suiteUsesBrowser ??= await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
         const slot = browser ? await kitMachineLock("browser-run", { onWait: owner => console.log(`${name}: waiting for ${owner}'s full browser run`) }) : null;
         if (slot?.missing) console.log(`${name}: flock is missing, so browser runs can overlap`);
         try { await run(name, ...command, slot?.env); } finally { await slot?.release(); }
@@ -1479,7 +1481,7 @@ async function main(args) {
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
       // The head can move while the looks run (kit pr's own follow-ups commit), so the block names the head as it is then.
-      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`, Boolean(early?.stage)); };
+      const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${why} at the new head ${head.slice(0, 7)}; ${see})`, Boolean(publishStage)); };
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
         if (early) {
@@ -1499,12 +1501,12 @@ async function main(args) {
         }
       } catch (error) {
         // A look that failed to run or to save leaves no "pending" behind either; the run still ends with the failure.
-        const failed = early?.stage || step;
-        const why = !early?.stage ? "the review did not finish"
+        const failed = publishStage || step;
+        const why = !publishStage ? "the review did not finish"
           : failed === "review" ? "the review report could not be posted" : "the review follow-ups could not be saved";
         await stopped(why, "see the kit pr run for the error").catch(() => {}); // A failed verdict update must leave the original failure visible.
         step = failed;
-        if (early?.stage === "review") throw new Error(`${why}: ${error.message}`, { cause: error });
+        if (publishStage === "review") throw new Error(`${why}: ${error.message}`, { cause: error });
         throw error;
       }
       await recordReviewLoop();
@@ -1640,13 +1642,16 @@ async function main(args) {
         kitResult("fail", `${number ? `pr #${number} ` : ""}${name} ${refusal.why} (${resultPath})`);
         return false;
       }
-      const followups = () => recordFollowups(rest, name, relaxed, rest.every(isNit));
+      const followups = async () => {
+        publishStage = "follow-ups";
+        await recordFollowups(rest, name, relaxed, rest.every(isNit));
+        publishStage = undefined;
+      };
       if (early) {
         const source = saved ? `Reused review: ${folder}` : `Model: ${chain.at(-1)?.model ?? "unknown"}\nBase: ${base}`;
         early.publish = async () => {
-          early.stage = "review";
+          publishStage = "review";
           await post(source, resultMd);
-          early.stage = "follow-ups";
           await followups();
         };
       } else await followups();

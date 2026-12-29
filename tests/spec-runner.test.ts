@@ -17,11 +17,12 @@ function harness(t: TestContext, answer: Answer, { missing = false, list = "" } 
   const io = {
     list: async (argv: string[]) => { events.push(`list ${argv.join(" ")}`); return list; },
     exec: async (argv: string[], extraEnv?: Record<string, string>) => {
+      if (events.includes("lock browser-run") && !missing) assert.equal(extraEnv?.KIT_BROWSER_HOLDER, "42");
       events.push(`exec ${argv.join(" ")}${extraEnv?.KIT_QUIET_HOLDER ? " (quiet)" : ""}`);
       return answer(argv);
     },
     failure: (ran: Ran) => ran.stderr.trim() || `kit exited ${ran.status}`,
-    machineLock: async (name: string) => { events.push(`lock ${name}`); return { missing, release: async () => { events.push(`release ${name}`); } }; },
+    machineLock: async (name: string) => { events.push(`lock ${name}`); return { missing, env: name === "browser-run" ? { KIT_BROWSER_HOLDER: "42" } : {}, release: async () => { events.push(`release ${name}`); } }; },
     flakyLog: join(dir, "state/flaky.jsonl"),
     record: { owner: "fleet-lead", branch: "build/x" },
   };
