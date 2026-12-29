@@ -652,7 +652,7 @@ if (mine()) test("a project with only checks.test: pr --dry-run runs only npm te
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock at the start\. Kit reserves the browser when a step asks for it\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "local-checks.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
 if (mine()) test("with local skill folders and a clean change, the local record says how many lines the skill guard checked", t => {
@@ -1031,6 +1031,9 @@ if (mine()) test("PR body includes ordered commits, checks and conditional Claud
     for (const line of ["- check: ok", "- unit: ok", "- lint: ok", "- specs: ok"])
       assert.ok(body.includes(line), line);
     assert.equal(body.includes("🤖 Generated with [Claude Code](https://claude.com/claude-code)"), mode !== "none");
+    assert.doesNotMatch(body, /no browser lock/);
+    for (const step of ["check", "unit", "lint"])
+      assert.ok(result.stdout.includes(`${step}: no browser lock at the start.`), result.stdout);
     if (mode !== "none") assert.match(body.trimEnd(), /🤖 Generated with \[Claude Code\]\(https:\/\/claude.com\/claude-code\)$/);
     const create = f.ghCalls("create")[0]; assert.equal(create.args[create.args.indexOf("--title") + 1], "Ticket title");
     assert.equal(f.ghCalls("merge").length, 0);
@@ -7279,13 +7282,13 @@ echo "RESULT: ok shots"`);
   assert.equal(lockHeld(f, "browser-run"), false);
 });
 
-if (mine()) test("an unrecognised PR check announces the missing browser lock on the console and PR", t => {
+if (mine()) test("an unrecognised PR check announces the missing browser lock in the log only", t => {
   const f = fixture(t, undefined, { commands: "scripts/agents/empty", checks: { check: "pnpm exec playwright test" } });
   writeFileSync(join(f.bin, "pnpm"), '#!/bin/sh\ntest -z "$KIT_BROWSER_HOLDER"\n', { mode: 0o755 });
   const result = f.run(["--no-merge"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, /^check: no browser lock/m);
-  assert.match(f.ghCalls("create")[0].body!, /check: no browser lock/);
+  assert.doesNotMatch(f.body(), /no browser lock/);
 });
 
 if (mine()) test("a nested check without flock announces the unlocked browser on the PR console", t => {
