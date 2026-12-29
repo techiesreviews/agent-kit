@@ -109,8 +109,11 @@ test("bg stop holds the browser through shutdown and hands it to the waiting job
   const log = (name: string) => readFileSync(join(f.directory(name), "log"), "utf8");
   const closed = join(f.root, "closed");
   const first = go("photos", `
-    process.once("SIGTERM", function close() {
-      process.on("SIGTERM", () => {});
+    // Both the group and the browser wrapper can send TERM. Keep the listener installed through shutdown.
+    let closing = false;
+    process.on("SIGTERM", () => {
+      if (closing) return;
+      closing = true;
       setTimeout(() => { require("fs").writeFileSync(${JSON.stringify(closed)}, "yes"); process.exit(); }, 600);
     });
     console.log("ready"); setInterval(() => {}, 1000);`);
