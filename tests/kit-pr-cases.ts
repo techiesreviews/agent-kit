@@ -6573,25 +6573,68 @@ if (mine()) test("ordinary checks and lint run while another worktree holds the 
   assert.notEqual(state(), "Z", "the other worktree still holds the slot");
 });
 
-if (mine()) test("a kit call from an npm check reuses the live browser slot inside the read-only sandbox", { skip: noBwrap }, t => {
+if (mine()) test("a wrapper in a read-only check requests the browser only for nested kit commands", { skip: noBwrap }, t => {
+  const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit wrap" } });
+  const script = (name: string, body: string) => writeFileSync(join(f.root, "scripts/agents", name),
+    `#!/bin/bash\nset -eu\nlock="$XDG_STATE_HOME/agent-kit/browser-run.lock"\n${body}\n`, { mode: 0o755 });
+  script("kit", `export KIT_HOME="${resolve(".")}"\nexec "${kit}" "$@"`);
+  script("project.d/wrap", `
+[[ ! -v KIT_BROWSER_HOLDER ]]
+scripts/agents/kit specs
+flock -n -s "$lock" true
+scripts/agents/kit shots
+flock -n -s "$lock" true
+echo "RESULT: ok wrap"`);
+  script("project.d/specs", "scripts/agents/kit shots");
+  script("project.d/shots", `
+[[ $(cut -d' ' -f1 "$lock") == "$KIT_BROWSER_HOLDER" ]]
+if flock -n -s "$lock" true || ( : >> "$lock" ) 2>/dev/null; then exit 1; fi
+echo shot >> .scratch/nested-shots
+echo "RESULT: ok shots"`);
+  f.git("add", "scripts/agents");
+  f.git("commit", "-qm", "run a nested browser step in a check");
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(join(f.root, ".scratch/nested-shots"), "utf8"), "shot\nshot\n");
+  assert.equal(lockHeld(f, "browser-run"), false);
+});
+
+if (mine()) test("a nested check without flock announces the unlocked browser on the PR console", t => {
+  const f = fixture(t, undefined, { commands: "scripts/agents/empty", checks: { check: "bash run.sh" } });
+  writeFileSync(join(f.root, "run.sh"), 'node scripts/agents/browser-command.mjs true\n');
+  f.git("add", "run.sh");
+  f.git("commit", "-qm", "run a browser step from a check");
+  const result = f.run(["--no-merge"], { KIT_FLOCK: join(f.bin, "missing-flock") });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^check: .*no browser lock.*flock/m);
+});
+
+if (mine()) test("npm hooks can borrow the browser slot while the check between them runs free", { skip: noBwrap }, t => {
   const f = fixture(t, {
-    "package.json": JSON.stringify({ scripts: { check: "scripts/agents/kit unit" } }),
+    "package.json": JSON.stringify({ scripts: { precheck: "scripts/agents/kit unit", check: "true", postcheck: "scripts/agents/kit unit" } }),
   }, { checks: { check: "npm run check" } });
-  // Forward the fixture's npm check to a probe that uses the same lock as kit unit.
-  writeFileSync(join(f.bin, "npm"), "#!/bin/sh\nexec scripts/agents/kit unit\n");
+  writeFileSync(join(f.bin, "npm"), `#!/bin/sh
+set -e
+scripts/agents/kit unit
+flock -n -s "$XDG_STATE_HOME/agent-kit/browser-run.lock" true
+exec scripts/agents/kit unit
+`);
   writeFileSync(join(f.root, "scripts/agents/kit"), `#!/bin/sh
 exec node --input-type=module <<'JS'
 import assert from "node:assert/strict";
 import { openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { kitMachineLock, kitStateDir } from "./scripts/agents/kit-lib.mjs";
+const slot = await kitMachineLock("browser-run");
 const path = join(kitStateDir(), "browser-run.lock"), before = readFileSync(path, "utf8");
 assert.throws(() => openSync(path, "r+"), { code: "EROFS" });
-assert.equal(before.split(" ")[0], process.env.KIT_BROWSER_HOLDER);
-const slot = await kitMachineLock("browser-run", { onWait: () => assert.fail("waited for the parent") });
-assert.equal(slot.env.KIT_BROWSER_HOLDER, process.env.KIT_BROWSER_HOLDER);
-await slot.release();
+assert.equal(before.split(" ")[0], slot.env.KIT_BROWSER_HOLDER);
+const nested = await kitMachineLock("browser-run", { env: { ...process.env, ...slot.env }, onWait: () => assert.fail("waited for the parent") });
+assert.equal(nested.env.KIT_BROWSER_HOLDER, slot.env.KIT_BROWSER_HOLDER);
+await nested.release();
 assert.equal(readFileSync(path, "utf8"), before);
+await slot.release();
+assert.equal(readFileSync(path, "utf8"), "");
 writeFileSync(".scratch/reused", "ok");
 JS
 `, { mode: 0o755 });

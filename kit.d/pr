@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // kit: open a PR into the land branch, attach the review, merge when checks pass
+import { withBrowserRequests } from "../browser-requests.mjs";
 import { createHash } from "node:crypto";
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -1275,11 +1276,9 @@ async function main(args) {
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
     const beforeSpecs = review && hasSpecs && settings.specs?.browser !== false;
-    // A check can call kit directly or through an npm script. Only the unit step runs the whole test suite.
+    // Raw runners cannot ask for a lock themselves. Nested kit commands ask at the browser step.
     const usesBrowser = ([program, ...args]) => {
       if (!program || args.includes("--help") || args.includes("-h")) return false;
-      if (basename(program) === "kit") return args[0] === "shots" || (!args.includes("--list") &&
-        (args[0] === "unit" || (args[0] === "specs" && settings.specs?.browser !== false)));
       const [runner, action] = basename(program) === "npx" ? args : [basename(program), args[0]];
       return (runner === "playwright" && action === "test") || (runner === "cypress" && action === "run") ||
         projectBrowserCommand([program, ...args], root, root);
@@ -1324,9 +1323,18 @@ async function main(args) {
         const browser = id === "unit-files" ? await browserFiles(command[1].map(path => `:(literal)${path}`))
           : browserCommand(command) || (name === "unit" &&
             await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
-        const slot = browser ? await kitMachineLock("browser-run", { onWait: (owner, since) => console.log(`${name}: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) }) : null;
-        if (slot?.missing) console.log(`${name}: flock is missing, so browser runs can overlap`);
-        try { await run(name, ...command, slot?.env); } finally { await slot?.release(); }
+        const take = async signal => {
+          const slot = await kitMachineLock("browser-run", { signal, onWait: (owner, since) =>
+            console.log(`${name}: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) });
+          if (slot.missing) console.log(`${name}: WARNING: no browser lock because flock is missing. Browser runs can overlap.`);
+          return slot;
+        };
+        const check = extra => run(name, ...command, extra);
+        if (browser) {
+          const slot = await take();
+          try { await check(slot.env); } finally { await slot.release(); }
+        } else if (process.platform === "linux" && !env.KIT_BROWSER_SOCKET) await withBrowserRequests(take, check);
+        else await check();
         ok(name);
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }

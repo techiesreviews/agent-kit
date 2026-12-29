@@ -116,6 +116,9 @@ If an upstream commit changed another line of a file you edited, the kit reviews
 `kit specs` and `kit shots` share the browser lock with `kit pr`. Help and `kit specs --list` stay free.
 `kit ux` holds the lock while it takes screenshots and releases it before review.
 `kit unit` and `kit pr` check test files for common Chrome and Playwright calls.
+Inside a Linux PR check, a nested Kit command asks the parent to hold the lock over a private
+connection. Closing the connection hands the browser to the next waiter. The check still has
+read-only access to the lock file. If the parent disappears, the browser step stops.
 
 `kit go` and `kit bg` recognise a direct call to the project's `specs` or `shots` script in its commands
 folder. For other scripts they log that the job has no browser lock. In a script that also builds or

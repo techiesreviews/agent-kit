@@ -112,7 +112,7 @@ process.env.PATH = cleanTestPath(process.env.PATH);
 // from a guarded kit pr or front door would pin or cache Node lookup across fixtures, and ASE_SECOND_LOOK from the kit
 // pr that runs these checks would swap the second-look table every fixture reads, so they are dropped; a test of any
 // of them sets it itself.
-for (const name of ["ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
+for (const name of ["KIT_BROWSER_SOCKET", "KIT_BROWSER_HOLDER", "ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
 // KIT_SKILL_HOME names a folder that never exists, so kit doctor's skills map note reads no real skill folder.
 const noSkills = resolve(import.meta.dirname, "../fixtures/no-skill-home");
 // KIT_TALK_STYLE=plain keeps briefs in plain English, and KIT_BG_SCOPE=off keeps kit bg jobs out of the user's

@@ -8,11 +8,14 @@ import { setTimeout as delay } from "node:timers/promises";
 import { failedSpecs, flakyFiles, isTiming, listedSpecs, nothingSelected, timingList, wholeReport } from "../browser-runs.mjs";
 // @ts-expect-error The script is plain JavaScript without declarations.
 import { kitMachineLock } from "../kit-lib.mjs";
+// @ts-expect-error The script is plain JavaScript without declarations.
+import { withBrowserRequests } from "../browser-requests.mjs";
 
 function state(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), "kit-browser-runs-"));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  return { directory, env: { ...process.env, XDG_STATE_HOME: directory }, lock: join(directory, "agent-kit/browser-run.lock") };
+  const { KIT_BROWSER_HOLDER, KIT_BROWSER_SOCKET, ...env } = process.env;
+  return { directory, env: { ...env, XDG_STATE_HOME: directory }, lock: join(directory, "agent-kit/browser-run.lock") };
 }
 
 test("the specs command's output is read: its --list selection, and each failed file with its first failed test", () => {
@@ -91,6 +94,62 @@ async function holder(t: TestContext, lock: string, owner: string, seconds = "30
   return child;
 }
 const held = (lock: string) => spawnSync("flock", ["-n", lock, "true"]).status !== 0;
+
+test("a killed browser client hands the lock to the next check and a cancelled wait leaves no holder", async t => {
+  const s = state(t);
+  const waits: string[] = [];
+  const take = (signal?: AbortSignal) => kitMachineLock("browser-run", { owner: "lead", env: s.env, signal,
+    onWait: (who: string) => waits.push(who) });
+  await withBrowserRequests(take, async (route: NodeJS.ProcessEnv) => {
+    const env = { ...s.env, ...route };
+    const client = spawn(process.execPath, ["--input-type=module", "-e",
+      'import {kitMachineLock} from "./kit-lib.mjs"; await kitMachineLock("browser-run"); console.log("ready")'], { env });
+    t.after(() => { client.kill(); });
+    await new Promise<void>((ready, reject) => {
+      client.stdout.once("data", () => ready());
+      client.once("exit", () => reject(new Error("the client failed to take the slot")));
+    });
+    assert.ok(held(s.lock));
+    const next = kitMachineLock("browser-run", { env });
+    for (let i = 0; i < 100 && !waits.length; i++) await delay(20);
+    assert.deepEqual(waits, ["lead"]);
+    client.kill("SIGKILL");
+    const slot = await next;
+    assert.ok(held(s.lock));
+    await slot.release();
+    assert.equal(held(s.lock), false);
+  });
+  const first = await take();
+  try {
+    let cancelled;
+    await withBrowserRequests(take, async (route: NodeJS.ProcessEnv) => {
+      cancelled = assert.rejects(kitMachineLock("browser-run", { env: { ...s.env, ...route } }));
+      for (let i = 0; i < 100 && waits.length < 2; i++) await delay(20);
+      assert.equal(waits.length, 2);
+    });
+    await cancelled;
+    assert.ok(held(s.lock));
+  } finally { await first.release(); }
+  assert.equal(held(s.lock), false);
+});
+
+test("a browser command stops when the check that owns its lock ends", async t => {
+  const s = state(t);
+  let exit: Promise<number | null> | undefined;
+  await withBrowserRequests(() => kitMachineLock("browser-run", { env: s.env }), async (route: NodeJS.ProcessEnv) => {
+    const child = spawn(process.execPath, ["browser-command.mjs", process.execPath, "-e",
+      'console.log("ready"); setTimeout(() => {}, 4000)'], { env: { ...s.env, ...route } });
+    t.after(() => { child.kill(); });
+    exit = new Promise(done => child.once("exit", done));
+    await new Promise<void>((ready, reject) => {
+      child.stdout.once("data", () => ready());
+      child.once("exit", () => reject(new Error("the browser command never started")));
+    });
+    assert.ok(held(s.lock));
+  });
+  assert.equal(await exit, 1);
+  assert.equal(held(s.lock), false);
+});
 
 test("a machine lock makes the second taker wait, saying whose run it waits for, until the first lets go", async t => {
   const s = state(t), waits: string[] = [];

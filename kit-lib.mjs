@@ -235,9 +235,8 @@ export function projectBrowserCommand(command, cwd, root = kitRoot()) {
  * resolving once flock has ended, so the next taker never finds it still held. Without flock (KIT_FLOCK names
  * another program) nothing is locked: the lock says `missing`, so the caller can say so.
  */
-export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = process.env } = {}) {
+export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = process.env, signal } = {}) {
   const lock = join(kitStateDir(env), `${name}.lock`), mine = `${process.pid} ${oneLine(owner)}\n`;
-  mkdirSync(dirname(lock), { recursive: true });
   // A nested kit can use its caller's browser slot only while that same caller still owns it.
   const holder = env.KIT_BROWSER_HOLDER;
   if (name === "browser-run" && /^[1-9]\d*$/.test(holder)) {
@@ -249,10 +248,15 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
         return { path: lock, env: { KIT_BROWSER_HOLDER: holder }, release: async () => {} };
     } catch { /* No live holder in this state folder. Take the lock here. */ }
   }
+  if (name === "browser-run" && env.KIT_BROWSER_SOCKET) {
+    const { requestBrowser } = await import("./browser-requests.mjs");
+    return requestBrowser(env.KIT_BROWSER_SOCKET, lock);
+  }
+  mkdirSync(dirname(lock), { recursive: true });
   // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
   const hold = wait => new Promise((accept, reject) => {
     const child = spawn(env.KIT_FLOCK || "flock", [...(wait ? [] : ["-n"]), "-o", "-x", lock, "sh", "-c", "echo held; exec cat > /dev/null"],
-      { stdio: ["pipe", "pipe", "ignore"] });
+      { signal, stdio: ["pipe", "pipe", "ignore"] });
     let held = false;
     child.once("error", error => error.code === "ENOENT" ? accept("missing") : reject(new Error(`cannot lock ${lock}: ${error.message}`)));
     child.stdout.setEncoding("utf8").on("data", text => {
