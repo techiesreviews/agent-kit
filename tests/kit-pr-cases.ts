@@ -6266,7 +6266,7 @@ function noGh(f: ReturnType<typeof fixture>, overrides: NodeJS.ProcessEnv = {}):
 const allText = (folder: string): string => readdirSync(folder, { recursive: true, withFileTypes: true }).filter(entry => entry.isFile())
   .map(entry => readFileSync(join(entry.parentPath, entry.name), "utf8")).join("\n");
 
-if (mine()) test("without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it", async t => {
+if (mine()) for (const visibility of ["private", "public"]) test(`without gh, kit pr opens, reviews and lands the PR through GitHub's API with git's saved token, never printing it (${visibility})`, async t => {
   const f = fixture(t), token = "ghp_kitTestToken579secret";
   // A helper program, as Git Credential Manager is on Windows (an inline password in the config is a key file kit pr's
   // guard hides from the checks).
@@ -6282,7 +6282,7 @@ if (mine()) test("without gh, kit pr opens, reviews and lands the PR through Git
     "PATCH /repos/test/repo/pulls/73": { body: pull },
     "GET /repos/test/repo/issues/73/comments": { body: [] },
     "POST /repos/test/repo/issues/73/comments": { status: 201, body: { html_url: "https://github.com/test/repo/pull/73#issuecomment-1" } },
-    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo", visibility: "PRIVATE" } },
+    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo", visibility } },
     "POST /graphql": { body: { data: { repository: { mergeQueue: null } } } },
     "GET /repos/test/repo/pulls/73": [{ body: pull }, { body: merged }],
     "PUT /repos/test/repo/pulls/73/merge": { body: { merged: true } },
@@ -6305,7 +6305,9 @@ if (mine()) test("without gh, kit pr opens, reviews and lands the PR through Git
   assert.equal(asked.find(request => request.method === "PUT")?.body.sha, f.head);
   assert.ok(asked.some(request => request.method === "DELETE"), "the branch is deleted, as gh pr merge --delete-branch does");
   // The local review needs no token. Its report goes to the PR after checks, then the second look gets the token.
-  assert.ok(asked.some(request => request.method === "POST" && request.body.body?.includes(cleanReview)));
+  const comment = asked.find(request => request.method === "POST" && request.path.endsWith("/comments"))?.body.body;
+  if (visibility === "private") assert.ok(comment.includes(cleanReview));
+  else assert.match(comment, /^Review: complete\nModel: [^\n]+\nfindings 0\n$/);
   assert.ok(f.calls().some(call => call.args.includes("--second-look") && call.args.includes("73") && call.args.includes("--with-gh-token")));
   // The CI wait (this repo's workflow runs on pull requests) gets it too: its own git hides the credential helper. No
   // other program kit pr starts does.
@@ -6521,4 +6523,22 @@ if (mine()) test("a local failure before the follow-up API call does not blame a
   assert.doesNotMatch(result.stdout, /the review report could not be posted/);
   assert.match(result.stdout, /RESULT: fail follow-ups: .*ENOENT/);
   assert.equal(f.ghCalls("merge").length, 0);
+});
+
+if (mine()) test("a second-look follow-up failure names the follow-ups and stops the merge", t => {
+  const f = fixture(t);
+  const result = f.run([], { FAKE_SECOND_REVIEW: cleanReview.replace("Spec: none.", "Spec: P3: shorten the label."), FAKE_FAIL_BODY: "^Second-look follow-ups" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(reviewBodies(f).at(-1)!, /Verdict: not approved \(the review follow-ups could not be saved/);
+  assert.match(result.stdout, /RESULT: fail follow-ups: .*comment refused/);
+  assert.equal(f.ghCalls("merge").length, 0);
+});
+
+if (mine()) test("a project kit check receives its browser slot from outside the read-only sandbox", t => {
+  const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit typecheck" } });
+  writeFileSync(join(f.root, "scripts/agents/kit"), '#!/bin/sh\ntest -n "$KIT_BROWSER_HOLDER" || { echo "no slot" >&2; exit 1; }\n', { mode: 0o755 });
+  f.git("add", "scripts/agents/kit");
+  f.git("commit", "-qm", "add project command");
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
 });

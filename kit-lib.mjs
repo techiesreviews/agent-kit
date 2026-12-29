@@ -223,11 +223,15 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   const lock = join(kitStateDir(env), `${name}.lock`), mine = `${process.pid} ${oneLine(owner)}\n`;
   mkdirSync(dirname(lock), { recursive: true });
   // A nested kit can use its caller's browser slot only while that same caller still owns it.
-  if (name === "browser-run" && env.KIT_BROWSER_HOLDER) {
+  const holder = env.KIT_BROWSER_HOLDER;
+  if (name === "browser-run" && /^[1-9]\d*$/.test(holder)) {
     try {
-      if (readFileSync(lock, "utf8").split(" ")[0] === env.KIT_BROWSER_HOLDER)
-        return { path: lock, release: async () => {} };
-    } catch { /* No holder in this state folder. Take the lock here. */ }
+      process.kill(Number(holder), 0);
+      // A killed wrapper can leave its PID in the file. Check the kernel lock as well as the marker.
+      const probe = spawnSync(env.KIT_FLOCK || "flock", ["-n", "-s", lock, "true"], { stdio: "ignore" });
+      if (probe.status === 1 && readFileSync(lock, "utf8").split(" ")[0] === holder)
+        return { path: lock, env: { KIT_BROWSER_HOLDER: holder }, release: async () => {} };
+    } catch { /* No live holder in this state folder. Take the lock here. */ }
   }
   // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
   const hold = wait => new Promise((accept, reject) => {
@@ -997,15 +1001,17 @@ export function scoreFiles(main, own) {
  * card an earlier record of it is under, else _untracked. A record saved before its card was known moves to that card's
  * folder. A piece without a name of its own ("unknown", a detached HEAD) neither moves nor finds an earlier record.
  */
-function cardFolder(board, name, { card, branch, about, own }) {
+function cardFolder(board, name, { card, branch, about, own, ticket }) {
   const file = `${name}.json`;
   let key = card ? card.toUpperCase() : cardInName(name, own) || cardNamed(branch, own);
   for (const text of [about].flat()) key ||= cardNamed(text, own);
   if (name === "unknown") return key || "_untracked";
   if (!key) {
+    if (ticket) return "_untracked"; // Different branches can use the same brief filename.
     let folders = [];
     try { folders = readdirSync(board); } catch { /* No record yet. */ }
-    return folders.find(folder => /^[A-Z][A-Z0-9_]*-\d+$/.test(folder) && existsSync(join(board, folder, file))) || "_untracked";
+    const matches = folders.filter(folder => /^[A-Z][A-Z0-9_]*-\d+$/.test(folder) && existsSync(join(board, folder, file)));
+    return matches.length === 1 ? matches[0] : "_untracked";
   }
   const old = join(board, "_untracked", file), path = join(board, key, file);
   if (existsSync(old) && !existsSync(path)) {
@@ -1034,7 +1040,7 @@ export function kitScore({ ticket, branch, card, about, root = kitRoot() }, chan
     const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(file && relative(root, file), maps);
     let own;
     try { own = kitSettings(root).orbit?.project; } catch { /* No settings: Lex's four boards only. */ }
-    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own }) : map, `${name}.json`);
+    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own, ticket }) : map, `${name}.json`);
     // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename. While this one waited,
     // that writer may have moved the record to its card, so the place is looked up again under the lock.
     let path = place(), release;

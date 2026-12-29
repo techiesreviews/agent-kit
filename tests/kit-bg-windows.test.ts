@@ -23,7 +23,7 @@ fs.appendFileSync(process.env.FAKE_WIN_LOG, "powershell " + script + "\\n");
 const broken = process.env.FAKE_WIN_LOG + ".broken";
 if (fs.existsSync(broken)) {
   const deadline = Number(fs.readFileSync(broken, "utf8"));
-  if (deadline && Date.now() >= deadline && !script.includes("-Filter")) fs.writeFileSync(broken + ".retry", "");
+  if (deadline && Date.now() >= deadline && !script.includes("-Filter")) fs.appendFileSync(broken + ".retry", "x");
   console.error("Get-CimInstance : The RPC server is unavailable.");
   process.exit(1);
 }
@@ -551,7 +551,7 @@ test("a Windows time limit that meets an unreadable process list looks again, ne
   writeFileSync(broken, String(since + 6000));
   process.kill(command, "SIGKILL");
   await until(() => !live(command));
-  await until(() => existsSync(broken + ".retry"), 15000);
+  await until(() => existsSync(broken + ".retry") && readFileSync(broken + ".retry").length >= 3, 15000);
   assert.ok(live(work), "the limit waits for a list it can read");
   assert.doesNotMatch(f.log(), new RegExp(`^taskkill /PID ${command} `, "m"));
   rmSync(broken);

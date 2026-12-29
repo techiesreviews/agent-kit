@@ -2564,5 +2564,9 @@ test("a review with a generic ticket follows the branch card outside a map", t =
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const board = join(f.main, ".scratch/scoreboard");
   assert.deepEqual(readdirSync(board), ["TOOLS-646"]);
-  assert.equal(JSON.parse(readFileSync(join(board, "TOOLS-646/brief.json"), "utf8")).reviews.length, 1);
+  f.git("checkout", "-qb", "fix/unrelated");
+  const other = f.run(["--base", "HEAD^", "--ticket", "brief.md"]);
+  assert.equal(other.status, 0, other.stdout + other.stderr);
+  for (const folder of ["TOOLS-646", "_untracked"])
+    assert.equal(JSON.parse(readFileSync(join(board, folder, "brief.json"), "utf8")).reviews.length, 1);
 });
