@@ -133,6 +133,16 @@ test("a killed browser client hands the lock to the next check and a cancelled w
   assert.equal(held(s.lock), false);
 });
 
+test("a missing parent stops a browser command with an explanation", t => {
+  const s = state(t);
+  const result = spawnSync(process.execPath, ["browser-command.mjs", "true"], {
+    env: { ...s.env, KIT_BROWSER_SOCKET: join(s.directory, "gone") }, encoding: "utf8",
+  });
+  assert.equal(result.status, 1);
+  assert.match(result.stderr, /browser step did not start/);
+  assert.doesNotMatch(result.stderr, /ENOENT/);
+});
+
 test("a browser command stops when the check that owns its lock ends", async t => {
   const s = state(t);
   let exit: Promise<number | null> | undefined;

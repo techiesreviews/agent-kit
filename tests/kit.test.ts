@@ -1436,6 +1436,7 @@ test("while kit pr runs spec files alone it holds the machine's quiet lock and n
   command(directory, "job", "# kit: a job\necho 'RESULT: ok job ran'");
   command(directory, "wait", "# kit: a command that only waits\necho 'RESULT: ok wait read'");
   command(directory, "bg", "# kit: inspect or stop the running job\necho 'RESULT: ok bg'");
+  command(directory, "go", "# kit: start a job or wait for it\necho 'RESULT: ok go'");
   const env = { KIT_COMMANDS_DIR: directory, XDG_STATE_HOME: state };
   const quick = (args: string[], extra: NodeJS.ProcessEnv = {}) => {
     const result = run(args, { ...env, ...extra });
@@ -1457,15 +1458,15 @@ test("while kit pr runs spec files alone it holds the machine's quiet lock and n
   // A holder that ended is a zombie (Z) until this test reaps it.
   const state0 = () => readFileSync(`/proc/${holder.pid}/stat`, "utf8").replace(/^.*\) /s, "").split(" ")[0];
   for (const [args, extra] of [[["job"], { KIT_QUIET_HOLDER: String(holder.pid) }], [["job", "--help"], {}], [["wait"], {}],
-    [["bg", "--list"], {}], [["bg", "--stop", "probe"], {}]] as const) {
+    [["bg", "--list"], {}], [["bg", "--stop", "probe"], {}], [["go", "probe"], {}]] as const) {
     quick([...args], extra);
     assert.notEqual(state0(), "Z", `${args.join(" ")} ran while the lone run was still going`);
   }
-  const waited = spawnSync("/bin/bash", ["kit", "job"], { encoding: "utf8", env: { ...kitEnv(), ...env }, timeout: 15_000 });
+  const waited = spawnSync("/bin/bash", ["kit", "go", "new", "--", "true"], { encoding: "utf8", env: { ...kitEnv(), ...env }, timeout: 15_000 });
   assert.equal(waited.status, 0, waited.stdout + waited.stderr);
   assert.equal(state0(), "Z", "the job started only after the lone run ended");
   assert.equal(waited.stderr.match(/kit: waiting for ke-60's lone browser run/g)?.length, 1, waited.stderr);
-  assert.match(waited.stdout, /RESULT: ok job ran/);
+  assert.match(waited.stdout, /RESULT: ok go/);
   // The line the ended holder left in the file stops nothing.
   quick(["job"]);
 });

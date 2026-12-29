@@ -354,7 +354,7 @@ echo "RESULT: ok specs"
     const log = join(second.root, ".scratch/kit-jobs/probe/log");
     for (let i = 0; i < 20 && !readFileSync(log, "utf8").includes("waiting for"); i++)
       assert.equal(second.run("probe").status, 75);
-    assert.match(readFileSync(log, "utf8"), /waiting for busy-lead's full browser run since \d\d:\d\d:\d\d/);
+    assert.match(readFileSync(log, "utf8"), /waiting for busy-lead's browser run since \d\d:\d\d:\d\d/);
   } finally { writeFileSync(release, ""); }
   done(first);
   done(second);

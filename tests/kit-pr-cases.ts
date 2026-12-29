@@ -580,7 +580,7 @@ if (mine()) test("a project with only checks.test: pr --dry-run runs only npm te
     "unit: ok", "lint: skipped (no checks.lint in scripts/agents/kit.json)", "specs: skipped (no specs command in the project's commands folder)"])
     assert.ok(result.stdout.split("\n").includes(line), line);
   assert.match(result.stdout, /RESULT: ok dry-run [a-f0-9]{7} feature\/kit-pr -> main/);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
+  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /## Tests\n\nTier: full \(1 file, src\/app.js is code\)\n\n- skill guard: ok — line check: skipped \(no local skill folders\)\n- repeat guard: ok — 3 checks on \d+ added lines?\n- check: skipped \(no checks.check in scripts\/agents\/kit.json\)\n- unit: no browser lock for the whole command\. Nested Kit browser steps request their own\.\n- npm test: ok\n- lint: skipped \(no checks.lint in scripts\/agents\/kit.json\)\n- specs: skipped \(no specs command in the project's commands folder\)\n$/);
 });
 
 if (mine()) test("with local skill folders and a clean change, the PR body says how many lines the skill guard checked", t => {
@@ -4753,7 +4753,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
   const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run since \d\d:\d\d:\d\d$/gm)?.length, 1, result.stdout);
+  assert.equal(result.stdout.match(/^specs: waiting for ke-60's browser run since \d\d:\d\d:\d\d$/gm)?.length, 1, result.stdout);
   assert.equal(state(), "Z", "the run went on only after the first one ended");
   assert.equal(specsCalls(f).length, 1);
 });
@@ -6468,6 +6468,10 @@ if (mine()) test("PR unit checks take the lock before a project test starts Chro
   const result = f.run(["--no-merge"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.calls().find(call => call.tool === "npm" && call.args[0] === "test")?.full, true);
+  const failed = f.run(["--no-merge"], { FAKE_FAIL: "unit" });
+  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
+  assert.match(failed.stdout, /RESULT: fail unit/);
+  assert.equal(lockHeld(f, "browser-run"), false);
 });
 
 if (mine()) test("a failed post of a completed early review reports the posting failure and stops", t => {
@@ -6597,6 +6601,15 @@ echo "RESULT: ok shots"`);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/nested-shots"), "utf8"), "shot\nshot\n");
   assert.equal(lockHeld(f, "browser-run"), false);
+});
+
+if (mine()) test("an unrecognised PR check announces the missing browser lock on the console and PR", t => {
+  const f = fixture(t, undefined, { commands: "scripts/agents/empty", checks: { check: "pnpm exec playwright test" } });
+  writeFileSync(join(f.bin, "pnpm"), '#!/bin/sh\ntest -z "$KIT_BROWSER_HOLDER"\n', { mode: 0o755 });
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^check: no browser lock/m);
+  assert.match(f.ghCalls("create")[0].body!, /check: no browser lock/);
 });
 
 if (mine()) test("a nested check without flock announces the unlocked browser on the PR console", t => {

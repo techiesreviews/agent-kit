@@ -100,6 +100,33 @@ test("bg records metadata, isolates the process group, redirects stdin, and pres
   assert.equal(existsSync(join(dir, "obsolete")), false);
 });
 
+test("bg stop holds the browser through shutdown and hands it to the waiting job", async t => {
+  const f = fixture(t);
+  const go = (name: string, program: string) => spawnSync(kit,
+    ["go", name, "--browser", "--", process.execPath, "-e", program], {
+      env: { ...f.env, KIT_GO_WAIT_MS: "100", ASE_OWNER: name }, encoding: "utf8",
+    });
+  const log = (name: string) => readFileSync(join(f.directory(name), "log"), "utf8");
+  const closed = join(f.root, "closed");
+  const first = go("photos", `
+    process.once("SIGTERM", function close() {
+      process.on("SIGTERM", () => {});
+      setTimeout(() => { require("fs").writeFileSync(${JSON.stringify(closed)}, "yes"); process.exit(); }, 600);
+    });
+    console.log("ready"); setInterval(() => {}, 1000);`);
+  assert.equal(first.status, 75, first.stdout);
+  await until(() => log("photos").includes("ready"));
+  const second = go("next", `console.log(require("fs").existsSync(${JSON.stringify(closed)}) ? "handed over" : "overlap")`);
+  assert.equal(second.status, 75, second.stdout);
+  await until(() => log("next").includes("waiting for"));
+  assert.match(f.run("--list").stdout, /^browser: photos since /m);
+  ok(f.run("--stop", "photos"));
+  await until(() => existsSync(join(f.directory("next"), "exit")));
+  assert.match(log("next"), /handed over/);
+  assert.doesNotMatch(f.run("--list").stdout, /^browser:/m);
+  assert.equal(spawnSync("flock", ["-n", join(f.env.XDG_STATE_HOME!, "agent-kit/browser-run.lock"), "true"]).status, 0);
+});
+
 test("bg list distinguishes running, exit N, and died", async t => {
   const f = fixture(t);
   ok(f.run("running", "--", process.execPath, "-e", held, join(f.root, "release")));
