@@ -17,7 +17,7 @@ import { ghRestNoToken } from "./gh-rest.mjs";
 import { fullClaudeName, coAuthorModels, inferCli, lookFamily, opencodeModelRuns, reviewerFor } from "./model-names.mjs";
 import { checkReviewBudget, releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
 import { reviewBrief, reviewScope, ticketReviewBrief } from "./review-brief.mjs";
-import { countsLine, findingsRecord } from "./review-findings.mjs";
+import { countsLine, findingsRecord, publicReview } from "./review-findings.mjs";
 import { createReviewFolder, gptLookDone, markSecondLook, previousReview, reviewsFolder, saveReview } from "./review-records.mjs";
 import { branchRisk, loopBriefSection, loopReviewerNote, parseMarks, roundLimit, unmarkedIds } from "./review-loop.mjs";
 import { docsOnly as docsOnlyChange, parseChanges, reviewKinds, secondLookEffort, secondLookPick, secondLookTable } from "./pr-tier.mjs";
@@ -68,6 +68,13 @@ const reviewLedger = (root, env) => ({ path: join(kitStateDir(env), "review-budg
 export function checkMainReviewBudget(root, env) {
   const model = env.ASE_REVIEW_MODEL || "";
   checkReviewBudget(reviewLedger(root, env), { cli: env.ASE_AGENT_CLI || inferCli(model), model }, env);
+}
+
+// gh repo view ignores GH_REPO unless the repo is named. Only an explicit PRIVATE answer allows details.
+export const visibilityArgs = env => ["repo", "view", ...(env.GH_REPO ? [env.GH_REPO] : []), "--json", "visibility"];
+export function confirmedPrivate(status, text) {
+  try { return status === 0 && JSON.parse(text).visibility === "PRIVATE"; }
+  catch { return false; }
 }
 
 // One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
@@ -201,11 +208,19 @@ async function reviewOnce(flags, look, io) {
       const [head, base] = readFileSync(join(temporary, "refs.txt"), "utf8").trim().split("\n");
       const body = join(temporary, "pr-comment.md");
       const [headName, baseName] = scope.commit ? ["Commit", "Parent"] : ["HEAD", "Base"];
-      writeFileSync(body, `${look ? `Second look: ${look.kind}\n` : ""}Model: ${model}\nScope: ${label}\n${headName}: ${head}\n${baseName}: ${base}\n\n${readFileSync(join(temporary, "out.md"), "utf8")}`);
       // Without gh (Windows), gh-rest.mjs posts through GitHub's API; with no token either, the review stands unposted.
       // kit pr hands its in-process review the token it found (flags.ghEnv), for this call only.
       const ghEnv = { ...kitGhEnv(env, root), ...flags.ghEnv }, program = kitGhCommand(ghEnv);
       if (!ticket && !cardNamed(branchName)) about ??= prText(flags.pr, program, root, ghEnv);
+      let details = flags.privateRepo;
+      if (details === undefined) {
+        const asked = spawnSync(program.command, [...program.args, ...visibilityArgs(ghEnv)], { cwd: root, env: ghEnv, encoding: "utf8" });
+        details = confirmedPrivate(asked.status, asked.stdout);
+      }
+      const report = readFileSync(join(temporary, "out.md"), "utf8");
+      writeFileSync(body, details
+        ? `${look ? `Second look: ${look.kind}\n` : ""}Model: ${model}\nScope: ${label}\n${headName}: ${head}\n${baseName}: ${base}\n\n${report}`
+        : publicReview(report, model, Boolean(look), previous?.findings));
       const posted = spawnSync(program.command, [...program.args, "pr", "comment", flags.pr, "--body-file", body], { cwd: root, env: ghEnv, encoding: "utf8" });
       if (program.rest && posted.status === ghRestNoToken) say(`review: not posted on PR #${flags.pr}: ${posted.stderr.trim()}`);
       else if (posted.error || posted.status !== 0) throw new Error(`gh pr comment failed: ${posted.error?.message || posted.stderr.trim() || posted.status}`);

@@ -75,6 +75,11 @@ only a small launcher and its own settings; the kit itself lives here, once.
 
 ## Review loop
 
+On public repositories, `kit review --pr` and `kit pr` post the outcome, model and counts for each review.
+The PR also records the reviewed commit so the release check can verify it. The full report, findings,
+follow-ups and waiver reasons stay local. The kit includes details in comments, the PR's findings table
+and ticket updates only when GitHub confirms the repository is private.
+
 When a change needs a fresh review, `kit pr` checks the weekly allowance before running project tests.
 It reserves a review only when the reviewer starts, so another run can still use the last slot during tests.
 A saved review that covers the change needs no slot. The second look keeps its usual fallback models.
@@ -93,7 +98,7 @@ After a merge from the base, the "changes since the last review" file lists only
 
 `kit pr` counts the fix rounds from the review records (TOOLS-287): each earlier head of the branch at which a review left a finding above a nit, Claude's rounds (the chain of `findings.json` records) and the branch's earlier second looks alike. Reviews at the same head (both looks, or a round after a decline) are one round, and a clean or nits-only review calls for no fix and counts none. Once 3 are used (5 for a risky change), only blockers (P0, P1) block, for both looks, and the shoulds left land as follow-ups for Lex, never as approval. The count survives a rebase that keeps the patch only while the head stays (Claude's review is reused, and the second looks are found from the head it saw); the next commit after it starts the count again, as Claude's review starts again at round 1 once the old head is gone from the history. A rebase that changes the patch starts it again at once, and so does any rebase in the docs tier, which has no Claude review to anchor it. Rounds the cut `kit fix` saved (`.scratch/kit-fix`) still count. A lead may give `--waive` more than once: ids count in any of the reasons, and counts add up (once any reason names an id, the counts are not read). Nor does anything hand a helper's declined findings to the next review any more (`kit fix` set `ASE_REVIEW_DECLINED` and saved them; `kit review` no longer reads it, TOOLS-293): a decline goes, with its reason, in the helper's report and the PR text, and the lead waives it by id.
 
-A `--ticket` file outside the repo, or one git ignores (a brief `kit brief` wrote into `.scratch`), gets the follow-ups written into it and no commit, and no commit names its commits; the PR body and comment hold the follow-ups as for any ticket (TOOLS-337).
+On private repositories, a `--ticket` file outside the repo, or one git ignores (a brief `kit brief` wrote into `.scratch`), gets the follow-ups written into it and no commit, and no commit names its commits; the PR body and comment hold the follow-ups as for any ticket (TOOLS-337).
 
 Known limits (waived follow-ups): a review that leaves an id out is rejected as incomplete: run `kit review` again by hand. The fix brief points at the newest complete review.
 

@@ -104,7 +104,9 @@ else if (tool === "gh") {
   else if (action === "repo-view") {
     // FAKE_REPO_ERROR: gh cannot name the repo.
     if (env.FAKE_REPO_ERROR) { console.error("repo unavailable"); process.exit(1); }
-    console.log("test/repo");
+    if (args.includes("visibility") && env.FAKE_VISIBILITY_ERROR) process.exit(1);
+    if (args.includes("visibility")) console.log(JSON.stringify({ visibility: env.FAKE_VISIBILITY || "PRIVATE" }));
+    else console.log("test/repo");
   }
   else if (action === "api-graphql") {
     if (env.FAKE_QUEUE_ERROR) { console.error("queue unavailable"); process.exit(1); }
@@ -6287,7 +6289,7 @@ if (mine()) test("without gh, kit pr opens, reviews and lands the PR through Git
     "PATCH /repos/test/repo/pulls/73": { body: pull },
     "GET /repos/test/repo/issues/73/comments": { body: [] },
     "POST /repos/test/repo/issues/73/comments": { status: 201, body: { html_url: "https://github.com/test/repo/pull/73#issuecomment-1" } },
-    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo" } },
+    "GET /repos/test/repo": { body: { full_name: "test/repo", html_url: "https://github.com/test/repo", visibility: "PRIVATE" } },
     "POST /graphql": { body: { data: { repository: { mergeQueue: null } } } },
     "GET /repos/test/repo/pulls/73": [{ body: pull }, { body: merged }],
     "PUT /repos/test/repo/pulls/73/merge": { body: { merged: true } },
@@ -6476,4 +6478,32 @@ if (mine()) test("a failed post of a completed early review reports the posting 
   assert.match(result.stdout, /RESULT: fail review: the review report could not be posted.*comment refused/);
   assert.doesNotMatch(result.stdout, /the review did not finish/);
   assert.equal(f.ghCalls("merge").length, 0);
+});
+
+if (mine()) test("public PRs keep saved and early review details out of comments, the ledger and tracked tickets", t => {
+  for (const saved of [true, false]) {
+    const f = fixture(t), report = cleanReview.replace("Spec: none.", "Spec: P3: private-detail");
+    if (saved) savedFindings(f, f.saveReview(report), { findings: [{ severity: "P3", text: "private-detail" }] });
+    const result = f.run(["--ticket", "ticket.md"], { FAKE_VISIBILITY: saved ? "PUBLIC" : "UNKNOWN", FAKE_REVIEW: report,
+      FAKE_SECOND_REVIEW: report.replace("private-detail", "private-second") });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
+    assert.doesNotMatch(published, /private-detail|private-second|REVIEW_STATUS|\.scratch\/reviews|Findings ledger/);
+    assert.equal(f.git("rev-parse", "HEAD"), f.head);
+    assert.equal(f.ghCalls("comment").length, 1);
+    assert.match(f.ghCalls("comment")[0].body!, /Review: complete\nModel: .*\nfindings 1: .*P3 1/);
+    if (saved) assert.match(published, /Model: claude-opus-5-5/);
+    const folder = join(f.main, ".scratch/reviews/ak-14", saved ? "20261019T100000Z" : "fresh");
+    assert.match(readFileSync(join(folder, "result.md"), "utf8"), /private-detail/);
+  }
+});
+
+if (mine()) test("an unavailable visibility lookup keeps waiver details off the initial PR and later updates", t => {
+  const f = fixture(t, { "src/styles/app.css": "a { color: var(--ink); }\n" });
+  const result = f.run(["--waive", "1 finding: private-reason"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: minorReview,
+    FAKE_VISIBILITY_ERROR: "1" });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
+  assert.doesNotMatch(published, /private-reason|REVIEW_STATUS/);
+  assert.match(published, /1 waived finding/);
 });

@@ -113,7 +113,7 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
      * `head` the commit the PR lands with, which the review covered apart from kit's own ticket commits on top: kit
      * release-check compares it with the commit that landed.
      */
-    verdict({ review, tier, base, head }) {
+    verdict({ review, tier, base, head, privateRepo = true }) {
       // A tier with no Claude review (docs) still says what the second look did; with nothing to say, no block.
       const skippedTier = !review && !summary && !nothing && Boolean(secondModel || secondSkipped);
       if (!summary && !nothing && !skippedTier) return null;
@@ -130,6 +130,11 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       // The model that took the second look, in plain words, so the PR says who looked after Claude.
       const looked = secondModel ? `Second look by ${secondModel} (${lookFamilyWords(secondModel)}).\n\n` : "";
       const headLine = head ? `\n\nReviewed head: ${head}` : "";
+      // The release check still needs the exact head. Ledger reasons and skip errors can quote findings.
+      if (!privateRepo) {
+        const second = secondSkipped ? "Second look: skipped." : looked.trim();
+        return { line, block: `<!-- review-loop -->\n${line}${second ? `\n\n${second}` : ""}${headLine}\n<!-- /review-loop -->` };
+      }
       const block = summary ? `<!-- review-loop -->\n${line}\n\n${skipped}${looked}${renderLedger([...summary.rows, ...secondRows])}${headLine}\n<!-- /review-loop -->`
         : `<!-- review-loop -->\n${line}${skipped || looked ? `\n\n${(skipped + looked).trimEnd()}` : ""}${skippedTier && secondRows.length ? `\n\n${renderLedger(secondRows)}` : ""}${headLine}\n<!-- /review-loop -->`;
       return { line, block };
