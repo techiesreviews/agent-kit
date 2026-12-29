@@ -6542,3 +6542,46 @@ if (mine()) test("a project kit check receives its browser slot from outside the
   const result = f.run(["--no-merge"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
 });
+
+if (mine()) test("ordinary checks and lint run while another worktree holds the browser slot", t => {
+  const f = fixture(t, {
+    "feature.txt": "new", "tests/studio.test.ts": "import '@playwright/test';",
+    "package.json": JSON.stringify({ scripts: { check: "tsc --noEmit" } }),
+  }, { commands: "scripts/agents/empty", checks: { check: "npm run check", lint: "true" } });
+  const state = lockHolder(t, f, "browser-run", 60);
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^check: ok$/m);
+  assert.match(result.stdout, /^lint: ok$/m);
+  assert.doesNotMatch(result.stdout, /(?:check|lint): waiting for/);
+  assert.notEqual(state(), "Z", "the other worktree still holds the slot");
+});
+
+if (mine()) test("a kit call from an npm check reuses the live browser slot inside the read-only sandbox", { skip: noBwrap }, t => {
+  const f = fixture(t, {
+    "package.json": JSON.stringify({ scripts: { check: "scripts/agents/kit unit" } }),
+  }, { checks: { check: "npm run check" } });
+  // Forward the fixture's npm check to a probe that uses the same lock as kit unit.
+  writeFileSync(join(f.bin, "npm"), "#!/bin/sh\nexec scripts/agents/kit unit\n");
+  writeFileSync(join(f.root, "scripts/agents/kit"), `#!/bin/sh
+exec node --input-type=module <<'JS'
+import assert from "node:assert/strict";
+import { openSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { kitMachineLock, kitStateDir } from "./scripts/agents/kit-lib.mjs";
+const path = join(kitStateDir(), "browser-run.lock"), before = readFileSync(path, "utf8");
+assert.throws(() => openSync(path, "r+"), { code: "EROFS" });
+assert.equal(before.split(" ")[0], process.env.KIT_BROWSER_HOLDER);
+const slot = await kitMachineLock("browser-run", { onWait: () => assert.fail("waited for the parent") });
+assert.equal(slot.env.KIT_BROWSER_HOLDER, process.env.KIT_BROWSER_HOLDER);
+await slot.release();
+assert.equal(readFileSync(path, "utf8"), before);
+writeFileSync(".scratch/reused", "ok");
+JS
+`, { mode: 0o755 });
+  f.git("add", "scripts/agents/kit");
+  f.git("commit", "-qm", "probe the nested lock");
+  const result = f.run(["--no-merge"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(join(f.root, ".scratch/reused"), "utf8"), "ok");
+});
