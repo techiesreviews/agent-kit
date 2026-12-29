@@ -1275,8 +1275,18 @@ async function main(args) {
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
     const beforeSpecs = review && hasSpecs && settings.specs?.browser !== false;
-    // A check or lint script can call kit unit from the read-only sandbox too.
-    let suiteUsesBrowser;
+    // A check can call kit directly or through an npm script. Only the unit step runs the whole test suite.
+    const usesBrowser = /(?:^|[\s/])kit(?:\s|$)|\b(playwright|puppeteer|cypress|e2e|specs|shots)\b/i;
+    const browserCommand = ([program, args]) => {
+      if (usesBrowser.test([program, ...args].join(" "))) return true;
+      if (basename(program) !== "npm" || args[0] !== "run" || !args[1]) return false;
+      const file = join(root, "package.json");
+      try {
+        if (!lstatSync(file).isFile()) return false;
+        const scripts = JSON.parse(readFileSync(file, "utf8")).scripts;
+        return ["pre", "", "post"].some(prefix => usesBrowser.test(scripts?.[prefix + args[1]]));
+      } catch { return false; } // npm reports a missing or invalid package file.
+    };
     const browserFiles = async files => (await execute("tier", "git", ["grep", "-qE", browserTest.source, "HEAD", "--", ...files])).status !== 1;
     for (const id of steps) {
       if (id === "specs" && !hasSpecs) {
@@ -1305,8 +1315,8 @@ async function main(args) {
       for (const command of list) {
         // Inside the check sandbox the state folder is read-only. Take the slot here for browser tests.
         const browser = id === "unit-files" ? await browserFiles(command[1].map(path => `:(literal)${path}`))
-          : /(?:^|[\s/])kit(?:\s|$)|\b(playwright|puppeteer|cypress|e2e|specs|shots)\b/i.test(command.flat().join(" ")) ||
-            (suiteUsesBrowser ??= await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
+          : browserCommand(command) || (name === "unit" &&
+            await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
         const slot = browser ? await kitMachineLock("browser-run", { onWait: owner => console.log(`${name}: waiting for ${owner}'s full browser run`) }) : null;
         if (slot?.missing) console.log(`${name}: flock is missing, so browser runs can overlap`);
         try { await run(name, ...command, slot?.env); } finally { await slot?.release(); }
