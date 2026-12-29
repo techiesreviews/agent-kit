@@ -114,6 +114,8 @@ file matches the review in both versions, before and after the edit. File modes 
 If an upstream commit changed another line of a file you edited, the kit reviews it again.
 
 `kit specs` and `kit shots` share the browser lock with `kit pr`. Help and `kit specs --list` stay free.
+Run `kit pr` directly. On Linux, Kit stops if a parent holds the browser lock through `flock`.
+Otherwise the parent would wait for Kit while Kit waits for the parent to let go.
 `kit ux` holds the lock while it takes screenshots and releases it before review.
 `kit unit` and `kit pr` check test files for common Chrome and Playwright calls.
 Inside a Linux PR check, a nested Kit command asks the parent to hold the lock over a private

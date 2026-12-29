@@ -14,7 +14,8 @@ try {
     child.once("exit", (code, signal) => accept(code ?? 128 + constants.signals[signal]));
   });
 } catch (error) {
-  if (!lock) console.error(process.env.KIT_BROWSER_SOCKET
+  if (error.code === "KIT_PARENT_BROWSER_LOCK") console.error(`kit: ${error.message}`);
+  else if (!lock) console.error(process.env.KIT_BROWSER_SOCKET
     ? "kit: the PR check could not reserve the browser. The browser step did not start."
     : "kit: could not take the browser lock. Check the state folder and flock permissions. The browser step did not start.");
   else console.error(`kit: ${lock.lost?.aborted ? "lost the parent browser lock, stopping the browser step" : error.message}`);
