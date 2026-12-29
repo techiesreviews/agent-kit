@@ -1,0 +1,304 @@
+// One Linux queue per user. Only the admission decision holds the queue lock.
+import { spawn } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:os";
+import { existsSync, readFileSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import { writeAtomic } from "./atomic-write.mjs";
+import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
+
+const GiB = 2 ** 30;
+const text = path => readFileSync(path, "utf8");
+const number = (path, pattern) => {
+  const value = Number(pattern.exec(text(path))?.[1]);
+  if (!Number.isFinite(value)) throw new Error(`cannot read the measurement in ${path}`);
+  return value;
+};
+function kitSlice() {
+  const uid = process.getuid();
+  return `/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-kitjobs.slice`;
+}
+
+export function machineRoom(proc = "/proc", slice = kitSlice()) {
+  const pressure = join(proc, "pressure/memory");
+  return {
+    available: number(join(proc, "meminfo"), /^MemAvailable:\s+(\d+)/m) / 2 ** 20,
+    some: number(pressure, /^some .*?avg60=([\d.]+)/m),
+    full: number(pressure, /^full .*?avg60=([\d.]+)/m),
+    load: number(join(proc, "loadavg"), /^([\d.]+)/),
+    // systemd removes an idle slice. A missing counter inside a live slice is still an error.
+    anon: proc === "/proc" && slice === kitSlice() && !existsSync(slice) && existsSync(dirname(slice)) ? 0
+      : number(join(slice, "memory.stat"), /^anon (\d+)/m) / GiB,
+  };
+}
+
+// A background job can wrap kit in nice, taskset or a script. Keep the arguments out of the state file.
+export function describeJob(name, command, env = process.env, direct = "") {
+  const index = command.findIndex(arg => basename(arg) === "kit");
+  const kind = direct || (index >= 0 ? command[index + 1] : "");
+  const args = direct ? command.slice(1) : index >= 0 ? command.slice(index + 2) : command;
+  if (env.KIT_GO_QUIET !== "1" && env.KIT_GO_BROWSER !== "1" &&
+      (["review", "wait", "score", "doctor", "version", "rulebook"].includes(kind) || ["specs", "unit"].includes(kind) && args.includes("--list"))) return null;
+  const folder = realpathSync(env.KIT_ROOT || kitRoot());
+  let settings;
+  try { settings = kitSettings(folder); } catch { /* A standalone command needs no kit settings. */ }
+  const project = settings?.project || env.KIT_MAIN_ROOT || kitMainRoot();
+  const base = args.indexOf("--base");
+  const land = kind === "pr" ? (base >= 0 ? args[base + 1] : settings?.branches?.land || "dev") : null;
+  const browser = env.KIT_GO_BROWSER === "1" || kind === "specs" && settings?.specs?.browser !== false || kind === "shots";
+  const full = land || browser || kind === "specs" || (kind === "unit" && !args.length) || kind === "test" || kind === "e2e" || command.includes("test");
+  const identity = land ? [land, args.includes("--full"), args.includes("--release"), args.includes("--sync-main")] : command;
+  const key = createHash("sha256").update(JSON.stringify([project, kind, identity])).digest("hex");
+  return { name, project, folder, key, land, release: !!land && args.includes("--release"),
+    browser, quiet: env.KIT_GO_QUIET === "1", need: full ? 6 : 3 };
+}
+
+const usesBrowser = job => job.browser || !!job.claims?.length;
+const emergency = (jobs, room) => {
+  if (room.available >= 5 && room.full <= 5) return null;
+  const last = jobs.filter(j => j.running).sort((a, b) => b.since - a.since)[0];
+  return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
+};
+
+// The first quiet upgrade wins. The others have put down the browser and are waiting, so they can drain together.
+export function admission(job, jobs, room) {
+  const stop = emergency(jobs, room);
+  if (stop) return stop;
+  const active = jobs.filter(j => j !== job && j.running);
+  const ahead = jobs.filter(j => !j.running);
+  const quiet = active.find(j => j.quiet) || ahead.find(j => j.paused && j.quiet && j.release) || ahead.find(j => j.paused && j.quiet);
+  if (quiet && quiet !== job) return `quiet requested by ${quiet.name}`;
+  const paused = ahead.find(j => j !== job && j.paused && j.folder === job.folder);
+  if (paused) return `${paused.name} is using this folder`;
+  if (!job.paused) {
+    const next = ahead.find(j => j.release && !blocked(j, active, room)) || ahead.find(j => j.quiet);
+    if (next && next !== job) return `${next.release ? "release" : "quiet"} requested by ${next.name}`;
+  }
+  return blocked(job, active, room);
+}
+
+function blocked(job, active, room) {
+  // A browser step waiting for this release cannot run until the release finishes its checks.
+  const busy = active.find(j => !(job.release && j.browserWait === job.id));
+  if (job.quiet && busy) return `quiet needs ${busy.name} to finish`;
+  for (const other of active) {
+    if (other.folder === job.folder) return `${other.name} is using this folder`;
+    if (job.land && job.project === other.project && other.land) {
+      if (other.release) return `release ${other.name} has frozen the landing branch`;
+      if (job.release || job.land === other.land) return `${other.name} is landing on ${other.land}`;
+    }
+    if ((job.browser || job.release) && (usesBrowser(other) || other.release && !other.checked))
+      return `${other.name} has reserved the browser`;
+  }
+  if (room.some >= 1) return "memory pressure is at least 1";
+  if (room.load >= 12) return "one-minute load is at least 12";
+  // Available memory and slice anon already count what each job is using now.
+  const need = active.concat(job).reduce((sum, j) => sum + Math.max(0, j.need - (j.used || 0)), 0);
+  if (room.available - need < 8) return "less than 8 GiB would be left";
+  if (room.anon + need >= 10) return "Kit jobs would reach 10 GiB";
+  return null;
+}
+
+function live(job) {
+  if (kitJobProcess(job.pid)?.started === job.started) return true;
+  if (job.worker && kitJobProcess(job.worker.pid)?.started === job.worker.started) return true;
+  if (!job.group) return false;
+  const leader = kitJobProcess(job.group);
+  return leader ? leader.started === job.leader : kitJobGroup(job.group).length > 0;
+}
+
+function usage(job, file) {
+  if (!job.scope) return 0;
+  try {
+    if (file === "peak") return number(join(job.scope, "memory.peak"), /^(\d+)/) / GiB;
+    return number(join(job.scope, "memory.stat"), /^anon (\d+)/m) / GiB;
+  } catch { return 0; } // A scope can disappear while it is being read.
+}
+
+export function queueFor(env = process.env, sample = machineRoom) {
+  const dir = kitStateDir(env);
+  if (process.platform !== "linux" || !existsSync(join(dir, "queue.enabled"))) return null;
+  const path = join(dir, "queue.json");
+  const read = () => {
+    const data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {} };
+    data.jobs = data.jobs.filter(live);
+    for (const j of data.jobs) {
+      j.used = usage(j, "current");
+      if (j.claims) j.claims = j.claims.filter(live);
+    }
+    return data;
+  };
+  const update = async change => {
+    const lock = await kitMachineLock("queue-admission", { env, owner: "queue" });
+    if (lock.missing) throw new Error("the job queue needs flock");
+    try {
+      const data = read();
+      const result = change(data);
+      writeAtomic(path, JSON.stringify(data) + "\n");
+      return result;
+    } finally { await lock.release(); }
+  };
+  const mine = data => data.jobs.find(j => j.id === env.KIT_QUEUE_JOB);
+  const wait = async (id, { signal, log = console.error } = {}) => {
+    let said;
+    for (;;) {
+      signal?.throwIfAborted();
+      const why = await update(data => {
+        const job = data.jobs.find(j => j.id === id);
+        if (!job) throw new Error("this job left the queue");
+        let reason;
+        try { reason = admission(job, data.jobs, sample()); }
+        catch (error) { reason = `cannot measure room: ${error.message}`; }
+        job.reason = reason;
+        if (!reason) Object.assign(job, { running: true, paused: false, since: Date.now() });
+        return reason;
+      });
+      if (!why) return;
+      if (why !== said) log(`kit: waiting because ${why}`);
+      said = why;
+      await delay(500, undefined, { signal });
+    }
+  };
+  // A timing step or a landing hidden in a shell script changes what its live parent needs.
+  // Put the parent down first. Otherwise two jobs asking for quiet would each wait for the other.
+  const upgrade = async (request, signal) => {
+    let before;
+    const id = await update(data => {
+      const job = mine(data);
+      if (!job) throw new Error("this job left the queue");
+      if (request.quiet ? job.quiet : job.land === request.land && job.project === request.project && job.release === request.release) return;
+      if (job.claims?.length || env.KIT_BROWSER_HOLDER)
+        throw new Error("request a landing or quiet before taking the browser, or start with --quiet --browser");
+      before = Object.fromEntries(Object.keys(request).map(key => [key, job[key]]));
+      Object.assign(job, request, { running: false, paused: true, since: Date.now() });
+      return job.id;
+    });
+    if (!id) return async () => {};
+    const resume = () => update(data => {
+      const job = mine(data);
+      if (job) Object.assign(job, before, { paused: false, running: true, since: Date.now(), reason: null });
+    });
+    try { await wait(id, { signal }); } catch (error) { await resume(); throw error; }
+    return resume;
+  };
+  return {
+    list: () => read().jobs,
+    status() {
+      const jobs = read().jobs;
+      const rows = jobs.map(job => {
+        const since = new Date(job.waitSince || job.since).toLocaleString("en-GB");
+        const detail = [job.quiet && "quiet", job.release && "release", usesBrowser(job) && "browser", job.reason].filter(Boolean).join(", ");
+        return `queue: ${job.running && !job.browserWait ? "running" : "waiting"} ${job.owner} / ${job.project} / ${job.name} since ${since} ${detail}`.trim();
+      });
+      try {
+        const notice = emergency(jobs, sample());
+        if (notice) rows.unshift(`queue: ${notice}`);
+      } catch (error) { rows.unshift(`queue: cannot measure room: ${error.message}`); }
+      return rows;
+    },
+    inherited: () => !!env.KIT_QUEUE_JOB && !!mine(read()),
+    async enter(request, options = {}) {
+      const id = randomUUID(), pid = process.pid, { started, pgid } = kitJobProcess(pid);
+      const group = options.background ? pgid : undefined;
+      const scope = join("/sys/fs/cgroup", text("/proc/self/cgroup").trim().split("::").at(-1));
+      const key = request.key || request.name;
+      await update(data => data.jobs.push({ ...request, id, pid, started, group, leader: group && kitJobProcess(group)?.started,
+        scope: scope.startsWith(kitSlice() + "/run-") ? scope : undefined, owner: env.ASE_OWNER || kitOwner(),
+        need: data.peaks[key] || request.need, running: false, since: Date.now(), reason: "checking room" }));
+      const release = peak => update(data => {
+        const job = data.jobs.find(j => j.id === id);
+        if (!job) return;
+        const measured = peak ?? usage(job, "peak");
+        if (job.running && measured > 0) data.peaks[key] = Math.max(data.peaks[key] || 0, Math.ceil(measured * 10) / 10);
+        data.jobs = data.jobs.filter(j => j !== job);
+      });
+      try { await wait(id, options); }
+      catch (error) { await release(0); throw error; }
+      // Unlike bg jobs, a foreground command has no process group of its own.
+      const pin = pid => {
+        const worker = pid && kitJobProcess(pid);
+        if (worker) return update(data => {
+          const job = data.jobs.find(j => j.id === id);
+          if (job) job.worker = { pid, started: worker.started };
+        });
+      };
+      return { env: { KIT_QUEUE_JOB: id }, release, pin };
+    },
+    async checked() {
+      await update(data => { const job = mine(data); if (job?.release) job.checked = true; });
+    },
+    // Reserve the step under the same lock as release admission. flock still covers older Kit versions.
+    async browser(signal) {
+      const id = randomUUID(), pid = process.pid, started = kitJobProcess(pid).started;
+      const done = () => update(data => {
+        const job = mine(data);
+        if (!job) return;
+        job.claims = job.claims?.filter(claim => claim.id !== id);
+        if (job.browserWait) Object.assign(job, { browserWait: null, waitSince: null, reason: null });
+      });
+      let said;
+      try {
+        for (;;) {
+          signal?.throwIfAborted();
+          const reason = await update(data => {
+            const job = mine(data);
+            if (!job) throw new Error("this browser step lost its job in the queue");
+            // A release waiting for its own turn must let the current landing finish.
+            const other = data.jobs.find(j => j !== job &&
+              ((j.running || j.paused && j.quiet) && j.release && !j.checked || j.running && usesBrowser(j)));
+            if (other) {
+              job.browserWait = other.id;
+              job.waitSince ||= Date.now();
+              job.reason = `${other.release ? "release" : "browser in"} ${other.name} has the browser`;
+              return job.reason;
+            }
+            Object.assign(job, { browserWait: null, waitSince: null, reason: null });
+            (job.claims ??= []).push({ id, pid, started });
+          });
+          if (!reason) return done;
+          if (reason !== said) console.error(`kit: waiting because ${reason}`);
+          said = reason;
+          await delay(500, undefined, { signal });
+        }
+      } catch (error) { await done(); throw error; }
+    },
+    quiet: signal => upgrade({ quiet: true }, signal),
+    landing: ({ project, land, release, need }, signal) => upgrade({ project, land, release, need, checked: false }, signal),
+  };
+}
+
+// A foreground Kit command uses the same queue as a job started by kit go.
+async function direct([name, program, ...args]) {
+  const queue = queueFor(), controller = new AbortController();
+  let child, place, resume, stopped;
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
+    stopped = 128 + constants.signals[signal];
+    controller.abort();
+    child?.kill(signal);
+  });
+  let code = 1;
+  try {
+    const inherited = queue?.inherited();
+    if (queue && (!inherited || name === "pr")) {
+      const job = describeJob(name, [program, ...args], process.env, name);
+      if (inherited) resume = await queue.landing(job, controller.signal);
+      else place = await queue.enter(job, { signal: controller.signal });
+    }
+    if (stopped) return stopped;
+    child = spawn(program, args, { stdio: "inherit", env: { ...process.env, ...place?.env } });
+    const finished = new Promise((resolve, reject) => {
+      child.once("error", reject);
+      child.once("exit", (status, signal) => resolve(status ?? 128 + constants.signals[signal]));
+    });
+    try { await place?.pin(child.pid); }
+    catch (error) { console.error(`kit: could not record the foreground command: ${error.message}`); }
+    code = await finished;
+    return stopped || code;
+  } catch (error) {
+    if (!stopped) console.error(`kit: ${error.message}`);
+    return stopped || 1;
+  } finally { await place?.release(code === 0 ? undefined : 0); await resume?.(); }
+}
+
+if (import.meta.main) process.exitCode = await direct(process.argv.slice(2));

@@ -172,6 +172,27 @@ A project whose `kit specs` opens no browser sets `"specs": { "browser": false }
 run then neither waits for another project's browser run nor holds one up. A `timing` file and a lone rerun still take
 their turn, one at a time per machine.
 
+### Optional job queue on Linux
+
+The queue is off by default. To try it for one Linux user, create an empty `queue.enabled` in
+`${XDG_STATE_HOME:-$HOME/.local/state}/agent-kit`. Wait for jobs to finish before changing the setting.
+All projects that use that state folder share a queue. `kit bg --list` shows each job, who started it,
+when it started or began waiting, and why it waits. A job also logs each change in the reason.
+
+Run a build or a suite with `kit go`. Add `--browser` for a standalone browser suite. For a measurement,
+use `kit go speed --quiet -- <command>`. Add both flags if the measurement needs a browser.
+Kit waits for other heavy jobs to finish before starting a quiet run, including a timing test in
+`kit pr`. A nested Kit command shares its parent’s place. Direct calls such as `kit pr`, `kit unit`
+and `kit specs` join the same queue. Programs started outside Kit do not.
+
+Only one job can use a worktree, land on a given branch or run a browser suite at a time.
+A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.
+Kit starts work only if at least 8 GiB will stay available and Kit jobs will use less than 10 GiB of
+anonymous memory. It allows for each job’s measured peak, or 6 GiB for a full suite or landing and
+3 GiB for a smaller job. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
+Below 5 GiB available or above 5 for `full avg60`, Kit pauses starts and names the newest job.
+The queue never stops a running job. The usual memory and time limits still apply.
+
 ## Unit runs
 
 `kit unit` and `kit pr` run unit test files on half the cores this run may use, so other work keeps going;

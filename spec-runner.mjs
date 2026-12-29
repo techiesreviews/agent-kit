@@ -65,7 +65,8 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     const line = "specs: problem: flock is not installed, so browser runs are not kept one at a time (install util-linux)";
     if (!lines.includes(`- ${line.slice("specs: ".length)}`)) { log(line); lines.push(`- ${line.slice("specs: ".length)}`); }
   };
-  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: (owner, since) => log(`specs: waiting for ${owner}'s browser run since ${since}`) });
+  const takeBrowser = () => browser === false ? undefined : io.machineLock("browser-run", { onWait: (owner, since) => log(`specs: waiting for ${owner}'s browser run since ${since}`) });
+  let full = await takeBrowser(), resume;
   if (full?.missing) noFlock();
   try {
     const retry = [];
@@ -79,6 +80,14 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     }
     const holdQuiet = async () => {
       if (quiet) return;
+      // Another active job might need the browser to finish before we can measure alone.
+      if (io.quietTurn) {
+        await full?.release();
+        full = undefined;
+        resume = await io.quietTurn();
+        full = await takeBrowser();
+        if (full?.missing) noFlock();
+      }
       quiet = await io.machineLock("quiet", { onWait: owner => log(`specs: waiting for ${owner}'s lone browser run`) });
       if (quiet.missing) noFlock();
     };
@@ -107,8 +116,8 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     }
     failed.push(...skipped.map(file => `${file.file} (not rerun)`), ...notRun.map(file => `${file} (timing, not run)`));
   } finally {
-    await quiet?.release();
-    await full?.release();
+    try { await quiet?.release(); }
+    finally { try { await full?.release(); } finally { await resume?.(); } }
   }
   if (failed.length) throw new Error(`${failed.length} spec file${failed.length === 1 ? "" : "s"} failed: ${failed.join(", ")}`);
   return { lines, flaky, ...(empty && { empty }), ...(unlocked && { unlocked }) };

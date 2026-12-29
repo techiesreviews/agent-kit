@@ -11,6 +11,7 @@ import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mj
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody, humanSections } from "../pr-body.mjs";
 import { runsOnPullRequests } from "../pr-workflows.mjs";
+import { queueFor } from "../job-queue.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
 import { healthyResourceSnapshot, kitEnv } from "./support/kit-env.ts";
@@ -1030,10 +1031,10 @@ if (mine()) test("PR body includes ordered commits, checks and conditional Claud
     assert.match(body, /^## Summary\n\n- First change\n- Second change/);
     for (const line of ["- check: ok", "- unit: ok", "- lint: ok", "- specs: ok"])
       assert.ok(body.includes(line), line);
-    assert.equal(body.includes("🤖 Generated with [Claude Code](https://claude.com/claude-code)"), mode !== "none");
     assert.doesNotMatch(body, /no browser lock/);
     for (const step of ["check", "unit", "lint"])
       assert.ok(result.stdout.includes(`${step}: no browser lock at the start.`), result.stdout);
+    assert.equal(body.includes("🤖 Generated with [Claude Code](https://claude.com/claude-code)"), mode !== "none");
     if (mode !== "none") assert.match(body.trimEnd(), /🤖 Generated with \[Claude Code\]\(https:\/\/claude.com\/claude-code\)$/);
     const create = f.ghCalls("create")[0]; assert.equal(create.args[create.args.indexOf("--title") + 1], "Ticket title");
     assert.equal(f.ghCalls("merge").length, 0);
@@ -7256,7 +7257,7 @@ if (mine()) test("ordinary checks and lint run while another worktree holds the 
   assert.notEqual(state(), "Z", "the other worktree still holds the slot");
 });
 
-if (mine()) test("a wrapper in a read-only check requests the browser only for nested kit commands", { skip: noBwrap }, t => {
+if (mine()) test("a wrapper in a read-only check requests the browser only for nested kit commands", { skip: noBwrap }, async t => {
   const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit wrap" } });
   const script = (name: string, body: string) => writeFileSync(join(f.root, "scripts/agents", name),
     `#!/bin/bash\nset -eu\nlock="$XDG_STATE_HOME/agent-kit/browser-run.lock"\n${body}\n`, { mode: 0o755 });
@@ -7272,6 +7273,7 @@ echo "RESULT: ok wrap"`);
   script("project.d/shots", `
 [[ $(cut -d' ' -f1 "$lock") == "$KIT_BROWSER_HOLDER" ]]
 if flock -n -s "$lock" true || ( : >> "$lock" ) 2>/dev/null; then exit 1; fi
+if [[ -v KIT_QUEUE_JOB ]] && ( : >> "$XDG_STATE_HOME/agent-kit/queue.json" ) 2>/dev/null; then exit 1; fi
 echo shot >> .scratch/nested-shots
 echo "RESULT: ok shots"`);
   f.git("add", "scripts/agents");
@@ -7280,6 +7282,16 @@ echo "RESULT: ok shots"`);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/nested-shots"), "utf8"), "shot\nshot\n");
   assert.equal(lockHeld(f, "browser-run"), false);
+  writeFileSync(join(f.env.XDG_STATE_HOME!, "agent-kit/queue.enabled"), "");
+  const queue = queueFor(f.env, () => ({ available: 30, some: 0, full: 0, load: 2, anon: 0 }));
+  const place = await queue.enter({ folder: f.root, project: "demo", name: "pr", need: 6, land: "dev" });
+  try {
+    const queued = f.run(["--no-merge"], place.env);
+    assert.equal(queued.status, 0, queued.stdout + queued.stderr);
+    assert.equal(readFileSync(join(f.root, ".scratch/nested-shots"), "utf8"), "shot\n".repeat(4));
+    assert.equal(queue.list()[0].claims.length, 0);
+    assert.equal(lockHeld(f, "browser-run"), false);
+  } finally { await place.release(); }
 });
 
 if (mine()) test("an unrecognised PR check announces the missing browser lock in the log only", t => {

@@ -295,6 +295,16 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
     const { requestBrowser } = await import("./browser-requests.mjs");
     return requestBrowser(env.KIT_BROWSER_SOCKET, lock);
   }
+  const queue = name === "browser-run" && env.KIT_QUEUE_JOB && (await import("./job-queue.mjs")).queueFor(env);
+  const done = queue && await queue.browser(signal);
+  try {
+    const slot = await holdMachineLock(name, lock, mine, env, signal, onWait);
+    if (!done) return slot;
+    return { ...slot, async release() { try { await slot.release(); } finally { await done(); } } };
+  } catch (error) { if (done) await done(); throw error; }
+}
+
+async function holdMachineLock(name, lock, mine, env, signal, onWait) {
   mkdirSync(dirname(lock), { recursive: true });
   // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
   const hold = wait => new Promise((accept, reject) => {

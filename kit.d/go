@@ -4,6 +4,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { queueFor } from "../job-queue.mjs";
 import { kitJob, kitJobDirectory, kitJobExit, kitJobMarkGo, kitJobPlatform, kitJobRecord, kitJobRunning, kitResult, kitRoot } from "../kit-lib.mjs";
 
 // Under the 10-minute limit of one agent tool call. KIT_GO_WAIT_MS (tests) can only shorten it.
@@ -12,9 +13,10 @@ const wanted = Number(process.env.KIT_GO_WAIT_MS);
 const wait = Number.isFinite(wanted) && wanted > 0 ? Math.min(wanted, LIMIT) : LIMIT;
 const span = ms => ms % 60000 === 0 ? `${ms / 60000}m` : ms % 1000 === 0 ? `${ms / 1000}s` : `${ms}ms`;
 const usage = `Usage: kit go <job> [--max D] -- <command…>
-       kit go <job> [--max D] --browser -- <browser suite…>
+       kit go <job> [--max D] [--quiet] [--browser] -- <suite…>
        kit go <job>
 With --browser the command is the browser step. It waits its turn and passes the lock on when it ends.
+With --quiet the machine queue waits for other heavy jobs to finish and runs this measurement alone.
 Use kit bg --list to see the current owner. Leave --browser off jobs that also build or review.
 Starts the job with kit bg (its own user systemd scope, so a turn end or an app restart does not stop it; --max is
 its time limit, default 6h, 0 for none; on Windows a hidden detached process that ends with the session, its time
@@ -51,14 +53,17 @@ function parse(args) {
     max = rest[1];
     rest.splice(0, 2);
   }
-  const browser = rest[0] === "--browser";
-  if (browser) rest.shift();
+  const options = new Set();
+  while (["--quiet", "--browser"].includes(rest[0]) && !options.has(rest[0])) options.add(rest.shift());
+  const browser = options.has("--browser"), quiet = options.has("--quiet");
   if (rest.length && rest[0] !== "--") throw new Error(`unexpected ${rest[0]}; the command goes after --`);
   const command = rest.slice(1);
   if (rest[0] === "--" && !command.length) throw new Error("no command after --");
   if (max !== undefined && !command.length) throw new Error("--max needs a command to start");
   if (browser && !command.length) throw new Error("--browser needs a command to start");
-  return { name, directory, max, command, browser };
+  if (quiet && !command.length) throw new Error("--quiet needs a command to start");
+  if (quiet && !queueFor()) throw new Error("the machine queue is disabled. Enable it before requesting --quiet");
+  return { name, directory, max, command, browser, quiet };
 }
 
 const job = directory => { try { return kitJob(directory); } catch { return null; } };
@@ -66,7 +71,7 @@ const job = directory => { try { return kitJob(directory); } catch { return null
 async function main() {
   const args = process.argv.slice(2);
   if (args[0] === "--help" || args[0] === "-h") { console.log(usage); return; }
-  const { name, directory, max, command, browser } = parse(args);
+  const { name, directory, max, command, browser, quiet } = parse(args);
   if (command.length) {
     const current = existsSync(join(directory, "pid")) ? job(directory) : null;
     if (current && kitJobRunning(current)) {
@@ -75,7 +80,8 @@ async function main() {
     }
     else {
       const started = spawnSync(process.execPath, [join(import.meta.dirname, "bg"), name, ...(max ? ["--max", max] : []), "--", ...command],
-        { env: { ...process.env, KIT_GO_BROWSER: browser ? "1" : undefined }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
+        { env: { ...process.env, KIT_GO_BROWSER: browser ? "1" : undefined, KIT_GO_QUIET: quiet ? "1" : undefined },
+          encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
       const said = `${started.stdout ?? ""}`.split("\n").filter(line => line && !line.startsWith("RESULT: "));
       if (said.length) console.log(said.join("\n"));
       const why = (started.stderr || started.stdout || "").trim().split("\n").at(-1);

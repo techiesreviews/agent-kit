@@ -227,6 +227,7 @@ async function main(args) {
     const gitArgs = args => [gitStart[0], [...gitStart.slice(1), ...args]];
     const env = nodeEnv(), ghEnv = kitGhEnv(env, root);
     checkParentBrowserLock(env);
+    const queue = env.KIT_QUEUE_JOB && (await import("../job-queue.mjs")).queueFor(env);
     // Without gh (Windows has none by default), gh-rest.mjs does kit pr's gh commands over GitHub's API, with the token
     // git's credential helper keeps for the host (the one its pushes use), asked for once. The token goes only into the
     // variables of the gh calls, the `kit wait ci` call and the review's PR comment, never into output, logs or other calls.
@@ -1075,6 +1076,7 @@ async function main(args) {
         exec: (argv, extraEnv) => execute("specs", kit, argv, undefined, extraEnv),
         failure: ran => childMessage(ran, `${kit} exited ${ran.status}`),
         machineLock: kitMachineLock,
+        quietTurn: queue?.quiet,
         flakyLog: join(kitStateDir(env), "flaky.jsonl"),
         record: { owner: kitOwner(), branch },
       } });
@@ -1309,6 +1311,7 @@ async function main(args) {
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }
     }
+    if (flags.release && queue) await queue.checked();
     tests.push(...lockNotes);
     if (lockNotes.length) evidence.push("- checks: not locked");
     const skipped = Object.entries({ check: checks.check, unit: checks.test && `${checks.test} (all unit tests)`, lint: checks.lint, specs: hasSpecs && "kit specs --affected" })
