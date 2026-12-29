@@ -59,6 +59,12 @@ function childStatus(child) {
   });
 }
 
+function recordExit(directory, status) {
+  writeFileSync(join(directory, "ended"), `${new Date().toISOString()}\n`);
+  writeFileSync(join(directory, "exit.tmp"), `${status}\n`);
+  renameSync(join(directory, "exit.tmp"), join(directory, "exit"));
+}
+
 async function wrapper(kind, directory, cwd, command) {
   let terminated = false;
   // Both pinned processes must survive group TERM until descendants finish.
@@ -70,29 +76,14 @@ async function wrapper(kind, directory, cwd, command) {
   if (handoff !== "launch\n") return;
   const self = kitJobProcess(process.pid);
   const { pgid, started } = self;
-  let child, place, resume;
+  const max = Number(kitJobRecord(directory, "max") ?? 0);
+  const deferred = existsSync(join(directory, "deferred"));
+  const queue = windows ? null : queueFor();
+  const browser = process.env.KIT_GO_BROWSER === "1" || !windows && projectBrowserCommand(command, cwd);
+  let child, place, resume, savePeak;
   if (kind === "--command") {
-    // A wrapper can run checks, a review and a build. Leave each nested kit call to lock its own browser step.
+    if (deferred && queue?.inherited()) savePeak = await queue.trackScope(pgid);
     const requested = process.env.KIT_GO_BROWSER === "1";
-    const queue = !windows && queueFor();
-    const browser = requested || !windows && projectBrowserCommand(command, cwd);
-    const request = queue && describeJob(basename(directory), command, process.env);
-    if (request) {
-      const controller = new AbortController();
-      const cancel = () => controller.abort();
-      process.once("SIGTERM", cancel);
-      try {
-        if (!queue.inherited()) {
-          if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
-          if (browser) Object.assign(request, { browser: true, need: 6 });
-          place = await queue.enter(request, { background: true, signal: controller.signal });
-          Object.assign(process.env, place.env);
-        } else if (request.quiet) resume = await queue.quiet(controller.signal);
-      }
-      catch (error) { if (!terminated) throw error; }
-      finally { process.off("SIGTERM", cancel); }
-      if (terminated) { await place?.release(0); await resume?.(); process.exitCode = 143; return; }
-    }
     delete process.env.KIT_GO_BROWSER;
     delete process.env.KIT_GO_QUIET;
     if (!windows && bgLockKind() === "flock") {
@@ -121,14 +112,47 @@ async function wrapper(kind, directory, cwd, command) {
       writeFileSync(join(directory, "identity"), readFileSync(`/proc/${process.pid}/stat`, "utf8"));
       writeFileSync(join(directory, "pgid"), `${process.pid}\n`);
     }
-    child = gatedSpawn(process.execPath, [process.argv[1], "--command", directory, cwd, ...command], ["ignore", "inherit", "inherit"], member => {
-      writeFileSync(join(directory, "members"), JSON.stringify({ started, members: [member] }));
-      // The launcher revokes permission by removing this file on timeout.
-      // The rename must win before the command receives its handoff.
+    // The launcher removes pid.tmp on timeout. Only a successful rename lets work start.
+    const publish = () => {
       renameSync(join(directory, "pid.tmp"), join(directory, "pid"));
+    };
+    const request = queue && describeJob(basename(directory), command);
+    if (request) {
+      const inherited = queue.inherited();
+      if (inherited) await queue.attach();
+      publish(); // The group is already stoppable while it waits for admission.
+      const controller = new AbortController();
+      const cancel = () => controller.abort();
+      process.once("SIGTERM", cancel);
+      try {
+        if (!inherited) {
+          if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
+          if (browser) Object.assign(request, { browser: true, need: 6 });
+          place = await queue.enter(request, { background: true, signal: controller.signal });
+          Object.assign(process.env, place.env);
+        } else if (request.quiet) resume = await queue.quiet(controller.signal);
+      } catch (error) {
+        if (!terminated) throw error;
+      } finally { process.off("SIGTERM", cancel); }
+      if (terminated) {
+        await place?.release(0);
+        await resume?.();
+        return recordExit(directory, 143);
+      }
+    }
+    const run = [process.execPath, process.argv[1], "--command", directory, cwd, ...command];
+    // Keep the waiter in a user scope. The timed scope starts only once the work can run.
+    if (deferred) {
+      writeFileSync(join(directory, "admitted"), `${new Date().toISOString()}\n`);
+      const memory = existsSync(join(directory, "memory")) ? memoryCap(process.env) : [];
+      run.unshift("systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `RuntimeMaxSec=${max}`, ...memory);
+    }
+    child = gatedSpawn(run[0], run.slice(1), ["ignore", "inherit", "inherit"], member => {
+      writeFileSync(join(directory, "members"), JSON.stringify({ started, members: [member] }));
+      if (!request) publish();
     });
   }
-  const max = Number(kitJobRecord(directory, "max") ?? 0), since = Date.parse(kitJobRecord(directory, "started") ?? "");
+  const since = Date.parse(kitJobRecord(directory, "admitted") ?? kitJobRecord(directory, "started") ?? "");
   // On Windows the command process waits for its own tree; the wrapper for the job's, from all its pins (the work
   // too, should the command process end first), leaving itself out.
   const tree = () => kitJobTree(kitWinProcesses(), kind === "--wrapper" ? kitJobPins({ directory, pid: process.pid, started }) : [{ pid: process.pid, started }])
@@ -154,7 +178,7 @@ async function wrapper(kind, directory, cwd, command) {
     timer = left > 2e9 ? setTimeout(limit, 2e9) : setTimeout(end, Math.max(0, left));
   };
   if (windows && kind === "--wrapper" && max > 0 && Number.isFinite(since)) limit();
-  const status = await childStatus(child).catch(async error => { await resume?.(); throw error; });
+  const status = await childStatus(child);
   // Recheck the original group after every await and before terminal records.
   // The supervisor excludes the leader to avoid waiting on each other.
   const others = () => windows ? tree().length > 0 : kitJobGroup(pgid).some(member => member.pid !== pgid && member.pid !== process.pid);
@@ -177,20 +201,20 @@ async function wrapper(kind, directory, cwd, command) {
   }
   clearTimeout(timer);
   if (kind === "--command") {
-    await place?.release(status === 0 ? undefined : 0);
-    await resume?.();
-    process.exitCode = status;
+    if (status === 0) await savePeak?.();
+    else if (deferred && existsSync(join(directory, "memory")) && memoryKilled()) writeFileSync(join(directory, "oom"), "");
+    process.exitCode = terminated && deferred ? 143 : status;
     return;
   }
+  await place?.release(status === 0 ? undefined : 0);
+  await resume?.();
   // A TERM once the job's own time limit has passed is the scope's RuntimeMaxSec: the log says so.
-  if (limited || (terminated && max > 0 && existsSync(join(directory, "scope")) && Date.now() - since >= max * 1000 - 1000))
+  if (limited || ((terminated || deferred && status === 143) && max > 0 && existsSync(join(directory, "scope")) && Date.now() - since >= max * 1000 - 1000))
     appendFileSync(join(directory, "log"), `kit bg: the time limit (${max}s) ended this job\n`);
   // A job that went on to succeed was not stopped, even when the kernel killed one of its processes.
-  if (status !== 0 && existsSync(join(directory, "memory")) && memoryKilled())
+  if (status !== 0 && existsSync(join(directory, "memory")) && (memoryKilled() || existsSync(join(directory, "oom"))))
     appendFileSync(join(directory, "log"), "kit bg: the memory cap stopped this job; for a bigger job set KIT_BG_MEMORY_MAX higher (such as 16G)\n");
-  writeFileSync(join(directory, "ended"), `${new Date().toISOString()}\n`);
-  writeFileSync(join(directory, "exit.tmp"), `${terminated || limited ? 143 : status}\n`);
-  renameSync(join(directory, "exit.tmp"), join(directory, "exit"));
+  recordExit(directory, terminated || limited ? 143 : status);
 }
 
 /** The scope's memory cap: KIT_BG_MEMORY_MAX (default 14G; bytes, or K, M or G; 0 or off for none). A job above it
@@ -296,11 +320,13 @@ async function start(config, directory) {
   const log = join(directory, "log");
   // The scope keeps the launcher's pid, open files (the fd 3 handshake) and environment: systemd-run execs in place.
   const scope = scopeWorks(config.memory);
+  const deferred = scope && config.max && queueFor() && describeJob(config.name, config.command);
+  if (deferred) writeFileSync(join(directory, "deferred"), "");
   const wrapper = [process.execPath, process.argv[1], "--wrapper", directory, config.cwd, ...config.command];
   // Windows: a detached, hidden process stands in for setsid and nohup (and stdin stays closed).
   const launcher = windows ? wrapper : ["setsid", "nohup", ...wrapper];
   const [program, ...argv] = scope ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description", `kit bg ${config.name} (${resolve(kitRoot())})`,
-    ...(config.max ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...scope.memory, ...launcher] : launcher;
+    ...(config.max && !deferred ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...scope.memory, ...launcher] : launcher;
   // The wrapper reads this to know its scope is capped, so it is written before the job starts.
   if (scope?.memory.length) writeFileSync(join(directory, "memory"), `${scope.memory[1]}\n`);
   const fd = openSync(log, "w");

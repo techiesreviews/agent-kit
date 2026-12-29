@@ -19,6 +19,10 @@ function kitSlice() {
   const uid = process.getuid();
   return `/sys/fs/cgroup/user.slice/user-${uid}.slice/user@${uid}.service/app.slice/app-kitjobs.slice`;
 }
+function currentScope() {
+  const scope = join("/sys/fs/cgroup", text("/proc/self/cgroup").trim().split("::").at(-1));
+  return scope.startsWith(kitSlice() + "/run-") ? scope : undefined;
+}
 
 export function machineRoom(proc = "/proc", slice = kitSlice()) {
   const pressure = join(proc, "pressure/memory");
@@ -61,7 +65,7 @@ const emergency = (jobs, room) => {
   return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
 };
 
-// The first quiet upgrade wins. The others have put down the browser and are waiting, so they can drain together.
+// Paused jobs have put down the browser, so two requests for quiet can drain together.
 export function admission(job, jobs, room) {
   const stop = emergency(jobs, room);
   if (stop) return stop;
@@ -78,7 +82,7 @@ export function admission(job, jobs, room) {
   return blocked(job, active, room);
 }
 
-function blocked(job, active, room) {
+function blocked(job, active, room, skipBrowser = false) {
   // A browser step waiting for this release cannot run until the release finishes its checks.
   const busy = active.find(j => !(job.release && j.browserWait === job.id));
   if (job.quiet && busy) return `quiet needs ${busy.name} to finish`;
@@ -88,7 +92,7 @@ function blocked(job, active, room) {
       if (other.release) return `release ${other.name} has frozen the landing branch`;
       if (job.release || job.land === other.land) return `${other.name} is landing on ${other.land}`;
     }
-    if ((job.browser || job.release) && (usesBrowser(other) || other.release && !other.checked))
+    if (!skipBrowser && (job.browser || job.release) && (usesBrowser(other) || other.release && !other.checked))
       return `${other.name} has reserved the browser`;
   }
   if (room.some >= 1) return "memory pressure is at least 1";
@@ -108,6 +112,11 @@ function live(job) {
   return leader ? leader.started === job.leader : kitJobGroup(job.group).length > 0;
 }
 
+function restore(job) {
+  Object.assign(job, job.request.before, { paused: false, running: true, waitSince: null, reason: null });
+  job.request = job.request.previous;
+}
+
 function usage(job, file) {
   if (!job.scope) return 0;
   try {
@@ -122,8 +131,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
   const path = join(dir, "queue.json");
   const read = () => {
     const data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {} };
-    data.jobs = data.jobs.filter(live);
+    data.jobs = data.jobs.filter(job => {
+      if (job.children) job.children = job.children.filter(live);
+      return job.children?.length || !job.finished && live(job);
+    });
     for (const j of data.jobs) {
+      while (j.request && !live(j.request)) restore(j);
       j.used = usage(j, "current");
       if (j.claims) j.claims = j.claims.filter(live);
     }
@@ -151,7 +164,10 @@ export function queueFor(env = process.env, sample = machineRoom) {
         try { reason = admission(job, data.jobs, sample()); }
         catch (error) { reason = `cannot measure room: ${error.message}`; }
         job.reason = reason;
-        if (!reason) Object.assign(job, { running: true, paused: false, since: Date.now() });
+        if (!reason) {
+          if (!job.paused) job.since = Date.now();
+          Object.assign(job, { running: true, paused: false, waitSince: null });
+        }
         return reason;
       });
       if (!why) return;
@@ -163,21 +179,22 @@ export function queueFor(env = process.env, sample = machineRoom) {
   // A timing step or a landing hidden in a shell script changes what its live parent needs.
   // Put the parent down first. Otherwise two jobs asking for quiet would each wait for the other.
   const upgrade = async (request, signal) => {
-    let before;
+    const pid = process.pid, started = kitJobProcess(pid).started;
     const id = await update(data => {
       const job = mine(data);
       if (!job) throw new Error("this job left the queue");
       if (request.quiet ? job.quiet : job.land === request.land && job.project === request.project && job.release === request.release) return;
       if (job.claims?.length || env.KIT_BROWSER_HOLDER)
         throw new Error("request a landing or quiet before taking the browser, or start with --quiet --browser");
-      before = Object.fromEntries(Object.keys(request).map(key => [key, job[key]]));
-      Object.assign(job, request, { running: false, paused: true, since: Date.now() });
+      const before = Object.fromEntries(Object.keys(request).map(key => [key, job[key] ?? null]));
+      job.request = { pid, started, before, previous: job.request };
+      Object.assign(job, request, { running: false, paused: true, waitSince: Date.now() });
       return job.id;
     });
     if (!id) return async () => {};
     const resume = () => update(data => {
       const job = mine(data);
-      if (job) Object.assign(job, before, { paused: false, running: true, since: Date.now(), reason: null });
+      if (job?.request?.pid === pid && job.request.started === started) restore(job);
     });
     try { await wait(id, { signal }); } catch (error) { await resume(); throw error; }
     return resume;
@@ -198,20 +215,39 @@ export function queueFor(env = process.env, sample = machineRoom) {
       return rows;
     },
     inherited: () => !!env.KIT_QUEUE_JOB && !!mine(read()),
+    // A nested go can outlive the caller. Keep the same reservation through its last process group.
+    async attach() {
+      const pid = process.pid, started = kitJobProcess(pid).started;
+      await update(data => {
+        const job = mine(data);
+        if (!job) throw new Error("the parent job left the queue");
+        (job.children ??= []).push({ pid, started, group: pid, leader: started });
+      });
+    },
+    // Sample the timed scope before systemd removes it. Nested jobs keep the same place.
+    async trackScope(group) {
+      const scope = currentScope();
+      if (!scope || mine(read())?.pid !== group) return;
+      await update(data => { mine(data).scope = scope; });
+      return () => update(data => {
+        const job = mine(data);
+        if (job) job.peak = usage(job, "peak");
+      });
+    },
     async enter(request, options = {}) {
       const id = randomUUID(), pid = process.pid, { started, pgid } = kitJobProcess(pid);
       const group = options.background ? pgid : undefined;
-      const scope = join("/sys/fs/cgroup", text("/proc/self/cgroup").trim().split("::").at(-1));
       const key = request.key || request.name;
       await update(data => data.jobs.push({ ...request, id, pid, started, group, leader: group && kitJobProcess(group)?.started,
-        scope: scope.startsWith(kitSlice() + "/run-") ? scope : undefined, owner: env.ASE_OWNER || kitOwner(),
+        scope: currentScope(), owner: env.ASE_OWNER || kitOwner(),
         need: data.peaks[key] || request.need, running: false, since: Date.now(), reason: "checking room" }));
       const release = peak => update(data => {
         const job = data.jobs.find(j => j.id === id);
         if (!job) return;
-        const measured = peak ?? usage(job, "peak");
+        const measured = peak ?? job.peak ?? usage(job, "peak");
         if (job.running && measured > 0) data.peaks[key] = Math.max(data.peaks[key] || 0, Math.ceil(measured * 10) / 10);
-        data.jobs = data.jobs.filter(j => j !== job);
+        if (job.children?.length) job.finished = true;
+        else data.jobs = data.jobs.filter(j => j !== job);
       });
       try { await wait(id, options); }
       catch (error) { await release(0); throw error; }
@@ -244,9 +280,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
           const reason = await update(data => {
             const job = mine(data);
             if (!job) throw new Error("this browser step lost its job in the queue");
-            // A release waiting for its own turn must let the current landing finish.
-            const other = data.jobs.find(j => j !== job &&
-              ((j.running || j.paused && j.quiet) && j.release && !j.checked || j.running && usesBrowser(j)));
+            // Give a ready release first choice. A landing it needs to finish must still get the browser.
+            const active = data.jobs.filter(j => j.running);
+            const release = active.find(j => j.release && !j.checked);
+            const next = !release && !job.quiet && !usesBrowser(job) && data.jobs.find(j =>
+              !j.running && j.release && (j.paused && j.quiet || !blocked(j, active, sample(), true)));
+            const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));
             if (other) {
               job.browserWait = other.id;
               job.waitSince ||= Date.now();
