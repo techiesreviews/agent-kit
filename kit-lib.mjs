@@ -211,11 +211,27 @@ export function kitProjects(env = process.env) {
 // Some unit suites open real pages. Keep this compatible with git grep -E for the check outside the PR sandbox.
 export const browserTest = /(launchChrome|launchBrowser|[.](newPage|launch|launchPersistentContext))\s*[(]|puppeteer-core|@playwright\/test/;
 
+// Only a direct invocation of the project's specs or shots file identifies the entire job as a browser step.
+export function projectBrowserCommand(command, cwd, root = kitRoot()) {
+  const index = /^(bash|sh|node|python3)$/.test(basename(command[0])) ? 1 : 0;
+  const file = command[index];
+  if (!file || file.startsWith("-") || (!index && !file.includes("/"))) return false;
+  const name = basename(file).replace(/\.[^.]*$/, "");
+  if (name !== "specs" && name !== "shots") return false;
+  const settings = readSettings(root).settings;
+  const folder = process.env.KIT_COMMANDS_DIR || settings?.commands;
+  const path = resolve(cwd, file);
+  if (typeof folder !== "string" || !folder || dirname(path) !== resolve(root, folder) || !existsSync(path)) return false;
+  const args = command.slice(index + 1);
+  return !args.includes("--help") && !args.includes("-h") &&
+    (name !== "specs" || (!args.includes("--list") && settings?.specs?.browser !== false));
+}
+
 /**
  * Take a machine-wide lock in the kit's state folder (ticket ke-88): `<state>/<name>.lock`, held with flock(1) by a
  * small child process for as long as this process lives, so the system frees it when the holder ends however it
  * ends. While held the file reads `<pid> <owner>` (kitQuietLock reads the quiet lock's for the front door).
- * A held lock is waited for; onWait(owner) is told once. release() empties the file and lets the lock go,
+ * A held lock is waited for; onWait(owner, since) is told once. release() empties the file and lets the lock go,
  * resolving once flock has ended, so the next taker never finds it still held. Without flock (KIT_FLOCK names
  * another program) nothing is locked: the lock says `missing`, so the caller can say so.
  */
@@ -248,9 +264,10 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   let child = await hold(false);
   if (child === "missing") return { path: lock, missing: true, release: () => Promise.resolve() };
   if (!child) {
-    let text = "";
-    try { text = readFileSync(lock, "utf8"); } catch { /* Not written yet. */ }
-    onWait?.(text.trim().split(" ").slice(1).join(" ") || "unknown");
+    // The owner writes this file on acquisition. Its timestamp also works with older kit versions.
+    let text = "", since;
+    try { text = readFileSync(lock, "utf8"); since = statSync(lock).mtime.toISOString(); } catch { /* Not written yet. */ }
+    onWait?.(text.trim().split(" ").slice(1).join(" ") || "unknown", since);
     child = await hold(true);
     if (!child) throw new Error(`cannot lock ${lock}`);
   }

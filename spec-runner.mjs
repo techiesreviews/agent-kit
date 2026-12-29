@@ -61,7 +61,7 @@ export async function runSpecs({ changes, settings, base: baseBranch, io, log = 
     const line = "specs: problem: flock is not installed, so browser runs are not kept one at a time (install util-linux)";
     if (!lines.includes(`- ${line.slice("specs: ".length)}`)) { log(line); lines.push(`- ${line.slice("specs: ".length)}`); }
   };
-  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: owner => log(`specs: waiting for ${owner}'s full browser run`) });
+  const full = browser === false ? undefined : await io.machineLock("browser-run", { onWait: (owner, since) => log(`specs: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) });
   if (full?.missing) noFlock();
   try {
     const retry = [];

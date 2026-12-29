@@ -47,6 +47,7 @@ const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").leng
 appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
   ...(tool === "npm" && args[0] === "test" ? { full: held("browser-run") } : {}),
+  ...(env.FAKE_PROBE_SLOT && (tool === "gh" || tool === "npm" && args[0] !== "test") ? { full: held("browser-run") } : {}),
   ...(tool === "fake-kit" && args[0] === "specs" ? { full: held("browser-run"), quiet: held("quiet"), holder: env.KIT_QUIET_HOLDER || "" } : {}) }) + "\\n");
 const scripts = { "unit.sh": "unit", "tickets.mjs": "tickets", "check-colours.mjs": "colours" };
 const action = tool === "npm" ? (args[0] === "test" ? "unit" : args[1]) : scripts[tool] || (tool === "fake-kit" ? args[0] : args.slice(0, 2).join("-"));
@@ -183,12 +184,14 @@ else if (tool === "gh") {
 `;
 // kit pr's in-process steps (KIT_PR_CALLS): the review, the second look and the release check. Each call is logged as the
 // kit review or kit release-check command it stands for, so the tests read them beside the fake kit's own calls.
-const fakeCalls = `import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+const fakeCalls = `import { execFileSync, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { releaseCheck as realReleaseCheck } from ${JSON.stringify(pathToFileURL(resolve("release-check.mjs")).href)};
 const env = process.env, clean = ${JSON.stringify(cleanReview)};
+const slot = join(env.XDG_STATE_HOME, "agent-kit/browser-run.lock");
 const record = args => appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool: "fake-kit", args,
+  ...(env.FAKE_PROBE_SLOT ? { full: existsSync(slot) && spawnSync("flock", ["-n", slot, "true"]).status !== 0 } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}) }) + "\\n");
 const looks = second => readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n").map(line => JSON.parse(line))
   .filter(call => call.tool === "fake-kit" && call.args[0] === "review" && call.args.includes("--second-look") === second).length;
@@ -4750,7 +4753,7 @@ if (mine()) test("two full browser runs at once: the second waits for the first,
   const f = fixture(t), state = lockHolder(t, f, "browser-run", 4);
   const result = f.run(["--ticket", "ticket.md", "--no-merge"], { FAKE_SPECS: JSON.stringify({ files: [spec("a")] }) });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run$/gm)?.length, 1, result.stdout);
+  assert.equal(result.stdout.match(/^specs: waiting for ke-60's full browser run since \S+Z$/gm)?.length, 1, result.stdout);
   assert.equal(state(), "Z", "the run went on only after the first one ended");
   assert.equal(specsCalls(f).length, 1);
 });
@@ -6534,9 +6537,22 @@ if (mine()) test("a second-look follow-up failure names the follow-ups and stops
   assert.equal(f.ghCalls("merge").length, 0);
 });
 
-if (mine()) test("a project kit check receives its browser slot from outside the read-only sandbox", t => {
-  const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit typecheck" } });
-  writeFileSync(join(f.root, "scripts/agents/kit"), '#!/bin/sh\ntest -n "$KIT_BROWSER_HOLDER" || { echo "no slot" >&2; exit 1; }\n', { mode: 0o755 });
+if (mine()) test("wrapped kit pr holds the slot only for specs, through both reviews and the GitHub wait", t => {
+  const f = fixture(t);
+  const result = spawnSync(kit, ["go", "land", "--", "nice", "env", kit, "pr"], {
+    cwd: f.root, env: { ...f.env, KIT_HOME: resolve("."), FAKE_PROBE_SLOT: "1" }, encoding: "utf8", timeout: loadLimit(25_000).ms,
+  });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const calls = f.calls();
+  assert.equal(calls.filter(call => call.tool === "fake-kit" && call.args[0] === "review").length, 2);
+  assert.equal(f.ghCalls("merge").length, 1);
+  assert.equal(specsCalls(f).length, 1);
+  assert.deepEqual(calls.filter(call => call.full).map(call => call.args[0]), ["specs"]);
+});
+
+if (mine()) test("a project kit typecheck runs without a browser slot inside the read-only sandbox", t => {
+  const f = fixture(t, undefined, { checks: { check: "scripts/agents/kit typecheck", lint: "scripts/agents/kit unit --list" } });
+  writeFileSync(join(f.root, "scripts/agents/kit"), '#!/bin/sh\ntest -z "$KIT_BROWSER_HOLDER" || { echo "unneeded slot" >&2; exit 1; }\n', { mode: 0o755 });
   f.git("add", "scripts/agents/kit");
   f.git("commit", "-qm", "add project command");
   const result = f.run(["--no-merge"]);

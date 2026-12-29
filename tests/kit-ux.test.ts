@@ -269,7 +269,9 @@ function fixture(t: TestContext, gitConfig: [string, string][] = []) {
   // BIG_STRIP makes the strip 300,001 bytes, FAIL_EXIT_ONLY exits 1 from a screens run whose shots all passed, and SLEEP keeps it running.
   put(".scratch/shots.mjs", `#!${process.execPath}
 import { appendFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { join } from "node:path";
+if (process.env.PROBE_SLOT) appendFileSync(process.env.PROBE_SLOT, "shots " + spawnSync("flock", ["-n", join(process.env.XDG_STATE_HOME, "agent-kit/browser-run.lock"), "true"]).status + "\\n");
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(join(root, ".scratch/calls.jsonl"))}, JSON.stringify(args) + "\\n");
 if (process.env.SLEEP) await new Promise(resolve => setTimeout(resolve, 20_000));
@@ -289,9 +291,10 @@ process.exit(fail || (process.env.FAIL_EXIT_ONLY && args[0] !== "--steps") ? 1 :
   // The fake reviewer answers fine for every feature the brief lists; FAKE_VERDICTS maps an id to another verdict,
   // FAKE_ANSWER replaces the whole answer and FAKE_AGENT_FAIL fails like agent.sh. It keeps its brief and the bundle it read.
   put(".scratch/agent.mjs", `#!${process.execPath}
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+if (process.env.PROBE_SLOT) appendFileSync(process.env.PROBE_SLOT, "review " + spawnSync("flock", ["-n", join(process.env.XDG_STATE_HOME, "agent-kit/browser-run.lock"), "true"]).status + "\\n");
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(join(root, ".scratch/agent-calls.jsonl"))}, JSON.stringify(args) + "\\n");
 const brief = readFileSync(args[2], "utf8"), out = args[args.indexOf("--out") + 1];
@@ -323,6 +326,15 @@ console.log(answer);
   const calls = () => lines(".scratch/calls.jsonl"), agentCalls = (): string[][] => lines(".scratch/agent-calls.jsonl");
   return { root, env, git, put, run, calls, agentCalls, tools };
 }
+
+test("kit ux releases the browser lock between screenshots and review", t => {
+  const { root, put, run } = fixture(t);
+  put("src/page-builder/media-picker.css", ".a { gap: var(--space); }\n.b { gap: var(--space); }\n");
+  const probe = join(root, ".scratch/probe");
+  const result = run([], { PROBE_SLOT: probe });
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(readFileSync(probe, "utf8"), "shots 1\nreview 0\n");
+});
 
 test("kit ux reports nothing visible touched without starting kit shots", t => {
   const { put, run, calls } = fixture(t);
