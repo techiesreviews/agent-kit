@@ -18,7 +18,7 @@ import { fitBody } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
-const { kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore } = await import(
+const { browserTest, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitHidingLog, kitHome, kitJobPlatform, kitMachineLock, kitRoot, kitMainRoot, kitOwner, kitResult, kitSettings, kitStateDir, nodeEnv, kitScore, projectBrowserCommand } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const { runSpecs } = await import(pathToFileURL(resolve(import.meta.dirname, "../spec-runner.mjs")).href);
@@ -1275,6 +1275,26 @@ async function main(args) {
     // Browser specs are a project command (kit specs); a project without one skips the step.
     const hasSpecs = projectCommand("specs", root, settings);
     const beforeSpecs = review && hasSpecs && settings.specs?.browser !== false;
+    // A check can call kit directly or through an npm script. Only the unit step runs the whole test suite.
+    const usesBrowser = ([program, ...args]) => {
+      if (!program || args.includes("--help") || args.includes("-h")) return false;
+      if (basename(program) === "kit") return args[0] === "shots" || (!args.includes("--list") &&
+        (args[0] === "unit" || (args[0] === "specs" && settings.specs?.browser !== false)));
+      const [runner, action] = basename(program) === "npx" ? args : [basename(program), args[0]];
+      return (runner === "playwright" && action === "test") || (runner === "cypress" && action === "run") ||
+        projectBrowserCommand([program, ...args], root, root);
+    };
+    const browserCommand = ([program, args]) => {
+      if (usesBrowser([program, ...args])) return true;
+      if (basename(program) !== "npm" || args[0] !== "run" || !args[1]) return false;
+      const file = join(root, "package.json");
+      try {
+        if (!lstatSync(file).isFile()) return false;
+        const scripts = JSON.parse(readFileSync(file, "utf8")).scripts;
+        return ["pre", "", "post"].some(prefix => usesBrowser((scripts?.[prefix + args[1]] || "").trim().split(/\s+/)));
+      } catch { return false; } // npm reports a missing or invalid package file.
+    };
+    const browserFiles = async files => (await execute("tier", "git", ["grep", "-qE", browserTest.source, "HEAD", "--", ...files])).status !== 1;
     for (const id of steps) {
       if (id === "specs" && !hasSpecs) {
         const line = `specs: skipped (no specs command in ${settings.commands || "the project's commands folder"})`;
@@ -1300,7 +1320,14 @@ async function main(args) {
         continue;
       }
       for (const command of list) {
-        await run(name, ...command); ok(name);
+        // Inside the check sandbox the state folder is read-only. Take the slot here for browser tests.
+        const browser = id === "unit-files" ? await browserFiles(command[1].map(path => `:(literal)${path}`))
+          : browserCommand(command) || (name === "unit" &&
+            await browserFiles([settings.unit?.files ?? ["**/*.test.*", "**/*.spec.*"]].flat().map(pattern => `:(glob)${pattern}`)));
+        const slot = browser ? await kitMachineLock("browser-run", { onWait: (owner, since) => console.log(`${name}: waiting for ${owner}'s full browser run since ${since || "an unknown time"}`) }) : null;
+        if (slot?.missing) console.log(`${name}: flock is missing, so browser runs can overlap`);
+        try { await run(name, ...command, slot?.env); } finally { await slot?.release(); }
+        ok(name);
         tests.push(`- ${[command[0], ...command[1]].join(" ")}: ok`);
       }
     }

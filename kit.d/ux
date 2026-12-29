@@ -599,11 +599,13 @@ async function main() {
     console.log(`features: ${selected.map(feature => feature.id).join(", ")}`);
 
     // Tries: a steps file per feature; the rest share one run of their named screens.
+    const takeShots = (args, log) => process.platform === "win32" ? runLogged(root, shots, args, log)
+      : runLogged(root, process.execPath, [resolve(import.meta.dirname, "../browser-command.mjs"), shots, ...args], log);
     const tries = [];
     for (const feature of selected.filter(feature => feature.steps)) {
       const dir = join(triesDir, feature.id), log = join(triesDir, `${feature.id}.log`);
       mkdirSync(dir, { recursive: true });
-      const status = await runLogged(root, shots, ["--steps", join(root, feature.steps), "--width", feature.phone ? "390,1280" : "1280", "--out", dir], log);
+      const status = await takeShots(["--steps", join(root, feature.steps), "--width", feature.phone ? "390,1280" : "1280", "--out", dir], log);
       const index = readIndex(dir);
       const failures = tryFailures(index, status, log);
       tries.push({ kind: "steps", features: [feature], dir, index, failures, ok: !failures.length });
@@ -615,7 +617,7 @@ async function main() {
       const dir = join(triesDir, "untried"), log = join(triesDir, "untried.log");
       mkdirSync(dir, { recursive: true });
       const phone = untried.some(entry => entry.screens.length && entry.feature.phone);
-      const status = await runLogged(root, shots, [...screenList, "--width", phone ? "390,1280" : "1280", "--out", dir], log);
+      const status = await takeShots([...screenList, "--width", phone ? "390,1280" : "1280", "--out", dir], log);
       const index = readIndex(dir);
       const failures = tryFailures(index, status, log);
       tries.push({ kind: "screens", features: untried.filter(entry => entry.screens.length).map(entry => entry.feature), dir, index, failures, ok: !failures.length });
