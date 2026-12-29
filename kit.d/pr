@@ -504,6 +504,8 @@ async function main(args) {
         pushLock?.close?.();
         for (const target of pushTargets) target.close?.();
         if (checkNames.has(name)) shieldProcess();
+        // gh runs outside the lock. Refuse changed links before using its answer to prepare a write.
+        else if (guarded && command === "gh") checkLinks();
       }
       return { status, stderr, text: stdout, failure, bytes: bytes ? Buffer.concat(chunks) : undefined };
     }

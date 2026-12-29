@@ -6003,15 +6003,20 @@ if (mine()) test("on a system without bubblewrap kit pr's checks run unlocked an
   assert.deepEqual(readdirSync(tmp).filter(name => name.startsWith("kit-pr-programs-")), [], "the folder goes when kit pr ends");
 });
 
-// TOOLS-320: a program kit pr starts outside the lock (gh, after the checks) that changes kit pr's own program links stops
-// the very next start (the check before every start, not only the one after each check).
+// TOOLS-320: check the links when gh returns, before using its answer or starting the next program.
 if (mine()) test("a gh that changes kit pr's program links stops kit pr at its next start", t => {
-  const f = fixture(t);
-  const tmp = join(f.dir, "tmp"); mkdirSync(tmp);
-  const result = f.run([], { TMPDIR: tmp, FAKE_GH_SWAP: "1" });
-  assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^RESULT: fail open: kit pr's own link to git \(\S+\/kit-pr-programs-[^/]+\/git\) was changed while it ran; run kit pr again$/m);
-  assert.equal(f.calls().filter(call => call.tool === "gh").length, 1, "nothing started after the gh that changed the link");
+  for (const existing of ["", "1"]) {
+    const f = fixture(t);
+    const tmp = join(f.dir, "tmp"); mkdirSync(tmp);
+    const result = f.run([], { TMPDIR: tmp, FAKE_GH_SWAP: "1", FAKE_EXISTING: existing });
+    assert.equal(result.status, 1, result.stdout + result.stderr);
+    // The branch was pushed before the read. No create, edit, comment, queue or merge may follow it.
+    const calls = f.calls();
+    assert.deepEqual(calls.filter(call => call.tool === "gh").map(call => call.args.slice(0, 2)), [["pr", "list"]]);
+    assert.equal(calls.at(-1)?.tool, "gh");
+    assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
+    assert.match(result.stdout, /^RESULT: fail open: kit pr's own link to git \(\S+\/kit-pr-programs-[^/]+\/git\) was changed while it ran; run kit pr again$/m);
+  }
 });
 
 // TOOLS-320: git's ssh for kit pr's fetch and push is found as kit pr finds its own programs: an ssh PATH holds only as a
