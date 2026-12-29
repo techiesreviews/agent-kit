@@ -344,9 +344,28 @@ test("a piece in no map is filed under the card its branch or PR names, and its 
   kitScore({ ...brief, branch: "fix/current", about: ["TOOLS-700"] }, add);
   assert.equal(rounds("TOOLS-700/brief.json"), 1);
   assert.equal(rounds("_untracked/brief.json"), 1);
+  kitScore({ ...brief, branch: "fix/different", card: "TOOLS-702" }, add);
+  assert.equal(rounds("TOOLS-702/brief.json"), 1);
+  assert.equal(rounds("_untracked/brief.json"), 1);
+  mkdirSync(join(f.root, "other"));
+  writeFileSync(join(f.root, "other/brief.md"), "Another brief\n");
+  kitScore({ ...brief, ticket: "other/brief.md", branch: "fix/other", card: "TOOLS-705" }, add);
+  assert.equal(rounds("TOOLS-705/brief.json"), 1);
+  assert.equal(rounds("_untracked/brief.json"), 1);
   kitScore({ ...brief, branch: "fix/other", card: "TOOLS-701" }, add);
   assert.equal(rounds("TOOLS-701/brief.json"), 2);
   assert.equal(existsSync(join(board, "_untracked/brief.json")), false);
+  // Neither a mixed record nor one from before the branch was saved has a clear owner.
+  kitScore({ ...brief, branch: "fix/a" }, add);
+  kitScore({ ...brief, branch: "fix/b" }, add);
+  kitScore({ ...brief, branch: "fix/b", card: "TOOLS-703" }, add);
+  assert.equal(rounds("TOOLS-703/brief.json"), 1);
+  assert.equal(rounds("_untracked/brief.json"), 2);
+  writeFileSync(join(board, "_untracked/brief.json"), JSON.stringify({ ticket: brief.ticket, rounds: 4 }));
+  kitScore({ ...brief, branch: "fix/a" }, add);
+  kitScore({ ...brief, branch: "fix/a", card: "TOOLS-704" }, add);
+  assert.equal(rounds("TOOLS-704/brief.json"), 1);
+  assert.equal(rounds("_untracked/brief.json"), 5);
 });
 
 test("scoreReview reads a notes-only result.md without findings.json as zero counts, not unreadable", t => {
