@@ -2555,3 +2555,14 @@ test("public review comments give only the outcome, model and counts for both lo
     assert.match(readFileSync(join(f.evidence(result.stdout), "result.md"), "utf8"), /private-detail/);
   }
 });
+
+test("a review with a generic ticket follows the branch card outside a map", t => {
+  const f = fixture(t);
+  f.git("checkout", "-qb", "chore/sweep-paths-tools-646");
+  writeFileSync(join(f.root, "brief.md"), "A generic brief\n");
+  const result = f.run(["--base", "HEAD^", "--ticket", "brief.md"]);
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const board = join(f.main, ".scratch/scoreboard");
+  assert.deepEqual(readdirSync(board), ["TOOLS-646"]);
+  assert.equal(JSON.parse(readFileSync(join(board, "TOOLS-646/brief.json"), "utf8")).reviews.length, 1);
+});

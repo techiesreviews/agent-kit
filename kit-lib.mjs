@@ -976,14 +976,30 @@ export function cardNamed(text, own) {
   return keys.size === 1 ? [...keys][0] : "";
 }
 
+const cardInName = (name, own) => cardNamed(name.replace(/%[0-9A-F]{2}/g, " "), own);
+
+// Older kit versions wrote card names into _untracked. Group those records when reading them, without moving
+// files during a sweep or racing a writer. Keep the actual path separate from the card shown in reports.
+export function scoreFiles(main, own) {
+  const board = join(main, ".scratch/scoreboard"), files = [];
+  const list = path => { try { return readdirSync(path).sort(); } catch { return []; } };
+  for (const folder of list(board)) for (const name of list(join(board, folder))) {
+    if (!name.endsWith(".json")) continue;
+    const piece = name.slice(0, -5);
+    const map = folder === "_untracked" ? cardInName(piece, own) || folder : folder;
+    files.push({ map, piece, path: join(board, folder, name) });
+  }
+  return files;
+}
+
 /**
  * The scoreboard folder of a piece that is in no map: its card (`card`, else the one its name or PR text names), then the
  * card an earlier record of it is under, else _untracked. A record saved before its card was known moves to that card's
  * folder. A piece without a name of its own ("unknown", a detached HEAD) neither moves nor finds an earlier record.
  */
-function cardFolder(board, name, { card, about, own }) {
+function cardFolder(board, name, { card, branch, about, own }) {
   const file = `${name}.json`;
-  let key = card ? card.toUpperCase() : cardNamed(name.replace(/%[0-9A-F]{2}/g, " "), own);
+  let key = card ? card.toUpperCase() : cardInName(name, own) || cardNamed(branch, own);
   for (const text of [about].flat()) key ||= cardNamed(text, own);
   if (name === "unknown") return key || "_untracked";
   if (!key) {
@@ -1011,13 +1027,14 @@ function cardFolder(board, name, { card, about, own }) {
 export function kitScore({ ticket, branch, card, about, root = kitRoot() }, change) {
   try {
     const file = ticket && resolve(root, ticket);
-    const name = file ? basename(file, ".md") : encodeURIComponent(branch || git(["-C", root, "branch", "--show-current"]) || "unknown");
+    const current = branch || git(["-C", root, "branch", "--show-current"]);
+    const name = file ? basename(file, ".md") : encodeURIComponent(current || "unknown");
     let maps = null;
     try { maps = kitMaps(kitSettings(root)); } catch { /* No maps: the record is _untracked. */ }
     const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(file && relative(root, file), maps);
     let own;
     try { own = kitSettings(root).orbit?.project; } catch { /* No settings: Lex's four boards only. */ }
-    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, about, own }) : map, `${name}.json`);
+    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own }) : map, `${name}.json`);
     // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename. While this one waited,
     // that writer may have moved the record to its card, so the place is looked up again under the lock.
     let path = place(), release;
