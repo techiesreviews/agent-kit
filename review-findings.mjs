@@ -224,13 +224,35 @@ export function countsLine({ findings, counts, unreadable }) {
   return `findings ${findings.length}${findings.length ? `: ${nonzero(counts.kind)}; ${nonzero(counts.severity)}` : ""}`;
 }
 
-// Publication labels include earlier rounds and stay independent of model selection.
-// Small copies of kit-lib load this module without the reviewer settings.
-const reviewers = new Set([
-  "claude-opus-5-4", "claude-opus-5-5", "claude-sonnet-5-5",
-  "gpt-6.1-sol", "grok-4.7", "opencode/deepseek-v4.1-flash-free",
+// Publication labels include earlier rounds and supported aliases while staying independent of model selection.
+// Small copies of kit-lib load this module without the reviewer settings. Only fixed canonical labels are returned.
+const claudePublicModels = new Map([
+  ["opus", "claude-opus-5-5"],
+  ["sonnet", "claude-sonnet-5-5"],
+  ["haiku", "claude-haiku-5-5"],
+  ["fable", "claude-fable-5-2"],
+  ["claude-opus-5-4", "claude-opus-5-4"],
+  ["claude-opus-5-5", "claude-opus-5-5"],
+  ["claude-sonnet-5-5", "claude-sonnet-5-5"],
+  ["claude-haiku-5-5", "claude-haiku-5-5"],
+  ["claude-fable-5-2", "claude-fable-5-2"],
 ]);
-export const publicModel = model => reviewers.has(model) ? model : "unknown";
+const otherPublicModels = new Map([
+  ["gpt-6.1-sol", "gpt-6.1-sol"],
+  ["grok-4.7", "grok-4.7"],
+]);
+const exactPublicModels = new Map([
+  ["opencode/deepseek-v4.1-flash-free", "opencode/deepseek-v4.1-flash-free"],
+]);
+export function publicModel(model) {
+  if (typeof model !== "string") return "unknown";
+  const exact = exactPublicModels.get(model);
+  if (exact) return exact;
+  const lower = model.toLowerCase();
+  const other = otherPublicModels.get(lower);
+  if (other) return other;
+  return claudePublicModels.get(lower.replace(/\[1m\]$/, "")) ?? "unknown";
+}
 
 // Build every GitHub review from counts, even when the repository is private.
 export function publicReview(report, model, second, earlier = []) {
