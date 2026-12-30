@@ -5,33 +5,122 @@
 export const bodyCap = 60000;
 export const claudeCredit = "🤖 Generated with [Claude Code](https://claude.com/claude-code)";
 
-// Keep the author's sections on a rerun. Older Kit versions put diagnostics under Tests and
-// appended notes and waivers outside the review block. Never copy those sections into a new request.
-export function humanSections(body) {
+function ambiguous() {
+  throw new Error("cannot separate old Kit output from the PR description. Check the original PR before retrying.");
+}
+
+// Older versions flattened each finding and waiver reason onto one line. The line
+// after the last labelled finding or the waiver belongs to the author.
+const followup = /^(?:Second-look follow-ups|Follow-ups) \(non-blocking (?:after \d+ fix rounds|nits only|no reason given)\):(?: (\d+))?$/;
+const finding = /^- (?:Spec|Standards|Defects|Validation gaps|Previous findings|Review) \((?:P[0-3]|gap)(?:, second look)?\): .+$/;
+const waiver = /^(?:merged|queued) (?:with \d+ waived findings?(?: and without a feature-list update)?|without a feature-list update): .+$/;
+const knownCheck = "(?:skill guard|repeat guard|release check|check|unit|lint|colours|kit-clean|specs|tickets)";
+const legacyCommand = "(?:npm|npx|node|pnpm|yarn|bun|tsx|bash|sh|python3?|pytest|make|cargo|go|uv|scripts\\/agents\\/\\S+|\\.\\.?\\/\\S+|\\/\\S+)(?: .+)?";
+const check = new RegExp(`^- (?:(?:${knownCheck}|${legacyCommand}): ok$|(?:skill guard|repeat guard|kit release-check --land|checks|flaky under load): |kit specs .*: RESULT: |problem: flock is not installed|skipped for the (?:docs|css|tests|full) tier |(?:check|unit|lint|colours|kit-clean|specs|tickets): (?:skipped|no browser lock|no affected unit tests))`);
+const result = /^- (?:affected unit: ok \(\d+ selected\)|specs: (?:ok after retry \(\d+ passed alone\)|none selected|browser lock unavailable)|unit: none affected|release check: waived)$/;
+const partialNote = /^(?:(?:Second-look follow-ups|Follow-ups) \(non-blocking [^)]*\):|(?:merged|queued) (?:with \d+ waived findings?|without a feature-list update):|- (?:Spec|Standards|Defects|Validation gaps|Previous findings|Review) \()/;
+const verdictReason = "(?:approved|not approved \\((?:budget used, )?\\d+ open findings? (?:left for Lex(?:, waived by the lead|: no reason was given for it)?|waived by the lead)\\))";
+const reviewLine = new RegExp(`^(?:${[
+  "Verdict: pending \\(the new head [a-f0-9]{7} is being reviewed\\)",
+  "Verdict: not approved \\((?:open findings|unreadable review|the review did not finish|the review report could not be posted|the review follow-ups could not be saved) at the new head [a-f0-9]{7}; see (?:the review comments|the kit pr run for the error)\\)",
+  `Reviewed with review-loop: \\d+ rounds? with [a-z0-9., /-]+\\. Verdict: ${verdictReason}`,
+  `Review: Claude's review skipped \\((?:docs|unknown) tier\\)\\.(?: Verdict: ${verdictReason}\\.)?`,
+  "Review: nothing to review \\(the diff is empty\\)\\.",
+  "Second look: skipped\\.",
+  "Second look: complete \\(model unknown\\)\\.",
+  "Second look by [a-z0-9./-]+ \\((?:GPT through Codex|Grok|OpenCode, free|unknown family)\\)\\.",
+  "Findings ledger: none\\.",
+  "Findings ledger:",
+  "\\| id \\| severity \\| outcome \\|",
+  "\\| --- \\| --- \\| --- \\|",
+  "\\| (?:R\\d+-\\d+|SL-\\d+|unknown) \\| (?:blocker|should|nit) \\| (?:open at the end|resolved|still open|not marked by the next review|open, waived by the lead \\(second look\\)|follow-up, nit \\(second look\\)|open, follow-up for Lex \\(second look\\)) \\|",
+  "Reviewed head: (?:[a-f0-9]{40}|[a-f0-9]{64})",
+].join("|")})$`);
+
+function withoutNotes(text, generated, current) {
+  const lines = text.split("\n"), kept = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i], notes = followup.exec(line);
+    if (notes || waiver.test(line)) {
+      if (!generated || (current && (notes ? !notes[1] : !line.endsWith(": waived by the lead")))) ambiguous();
+      if (notes && !notes[1]) {
+        if (!finding.test(lines[i + 1])) ambiguous();
+        while (finding.test(lines[i + 1])) i++;
+        if (lines[i + 1]?.startsWith("- ")) ambiguous();
+      }
+      if (kept.at(-1) === "" && lines[i + 1] === "") i++;
+    } else {
+      if (partialNote.test(line) || (generated && (check.test(line) || result.test(line)))) ambiguous();
+      kept.push(line);
+    }
+  }
+  return kept.join("\n").replace(/^\n+|\n+$/g, "");
+}
+
+function stripSummary(intro, generatedSummary, current) {
+  if (current && typeof generatedSummary === "string") {
+    const section = [...intro.matchAll(/^## Summary\n+([\s\S]*?)(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
+    if (!section) return intro;
+    const expected = new Set([
+      ...generatedSummary.split("\n"),
+      ...generatedSummary.replaceAll("<!--", "&lt;!--").split("\n"),
+    ].filter(Boolean));
+    const sync = generatedSummary.startsWith("This joins origin/");
+    const isGenerated = line => expected.has(line) || morePattern.test(line) || (sync && /^This joins origin\/[^\n]*$/.test(line));
+    const lines = section[1].replace(/\n+$/, "").split("\n");
+    if (!lines.some(line => line && isGenerated(line))) return intro;
+    const remaining = lines.filter(line => !isGenerated(line)).join("\n").replace(/^\n+|\n+$/g, "");
+    const before = intro.slice(0, section.index).replace(/\n+$/, "");
+    const after = intro.slice(section.index + section[0].length).replace(/^\n+/, "");
+    return [before, remaining, after].filter(Boolean).join("\n\n");
+  }
+  const summary = [...intro.matchAll(/^## Summary\n+(?:(?:- [^\n]*\n)+|This joins origin\/[^\n]*\n)\n*(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
+  return summary ? intro.slice(0, summary.index) + intro.slice(summary.index + summary[0].length) : intro;
+}
+
+// Remove only the lines Kit wrote. A heading or blank line need not separate
+// the author's next paragraph from the last check, credit or review.
+export function humanSections(body, publicTitle, generatedSummary) {
   const text = body.replace(/\r\n?/g, "\n");
-  const markers = text.match(/<!-- \/?review-loop -->/g) ?? [];
-  if (markers.length % 2 || markers.some((marker, index) => marker !== (index % 2 ? "<!-- /review-loop -->" : "<!-- review-loop -->")))
-    throw new Error("cannot separate the old review from the PR description");
-  // A note an author adds below the checks or below the verdict need not have its own heading.
-  const parts = text.split(/<!-- review-loop -->[\s\S]*?<!-- \/review-loop -->/);
-  const [before, ...after] = parts[0].split("<!-- /kit-tests -->");
-  if (after.length > 1) throw new Error("cannot separate the old checks from the PR description");
-  if (/^## Tests\n+Tier: /m.test(before)) {
-    const start = before.search(/^## Tests\n+Tier: /m);
-    // A human may have edited the summary or inserted a section before Tests. Drop the
-    // old ticket path independently. Replace only the generated list nearest the checks.
-    let intro = before.slice(0, start).replace(/^Ticket: [^\n]*\n+(?=## Summary\n)/m, "");
-    const summary = [...intro.matchAll(/^## Summary\n+(?:(?:- [^\n]*\n)+|This joins origin\/[^\n]*\n)\n*(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
-    if (summary) intro = intro.slice(0, summary.index) + intro.slice(summary.index + summary[0].length);
-    // A legacy PR has no end marker. Its next heading starts the author's own section.
-    const extra = after.length ? after[0].trimStart()
-      : before.slice(start).replace(/^## Tests\n+Tier: [\s\S]*?(?=^#{1,6} |(?![\s\S]))/m, "");
-    parts[0] = intro + (extra.startsWith(claudeCredit) ? extra.slice(claudeCredit.length).trimStart() : extra);
-  } else if (after.length) throw new Error("cannot separate the old checks from the PR description");
-  return parts.map(part => part
-    .replace(/^(?:Second-look follow-ups|Follow-ups) \(non-blocking [^\n]*[\s\S]*?(?=^#{1,6} |(?![\s\S]))/gm, "")
-    .replace(/^(?:merged|queued) (?:with \d+ waived findings?|without a feature-list update)[\s\S]*?(?=^#{1,6} |(?![\s\S]))/gm, "")
-    .trim()).filter(Boolean).join("\n\n");
+  const reviewBlock = /^<!-- review-loop -->\n([\s\S]*?)^<!-- \/review-loop -->$/gm;
+  const blocks = [...text.matchAll(reviewBlock)];
+  const parts = text.split(/^<!-- review-loop -->\n[\s\S]*?^<!-- \/review-loop -->$/m);
+  if ((text.match(/<!-- \/?review-loop -->/g) ?? []).length !== 2 * blocks.length) ambiguous();
+  const tests = [...text.matchAll(/^## Tests\n+Tier: (?:docs|css|tests|full)(?: \(.*\))?$/gm)];
+  const end = "<!-- /kit-tests -->";
+  const [before, after] = parts[0].split(/^<!-- \/kit-tests -->$/m);
+  const current = after !== undefined;
+  if (tests.length > 1 || text.split(end).length !== (current ? 2 : 1)) ambiguous();
+  if (current) {
+    if (blocks.length > 1) ambiguous();
+    for (const block of blocks) {
+      const blockLines = block[1].replace(/\n$/, "").split("\n").filter(Boolean);
+      if (!blockLines.length || blockLines.some(line => !reviewLine.test(line))) ambiguous();
+    }
+  }
+  if (tests.length) {
+    const start = tests[0].index;
+    if (start >= before.length) ambiguous();
+    // A previous ticket label can include a local path. An author may have
+    // inserted a paragraph between that label and the generated summary.
+    let intro = before.slice(0, start).replace(/^Ticket: (.*)\n+/gm, (_, label) => {
+      if (label === publicTitle || /^[A-Z][A-Z0-9_]*-\d+$/.test(label) || / \(.+\.md\)$/.test(label)) return "";
+      ambiguous();
+    });
+    intro = stripSummary(intro, generatedSummary, current);
+    const lines = before.slice(start + tests[0][0].length).split("\n");
+    let i = 1;
+    while (/^(?:Feature list|UX check): /.test(lines[i])) i++;
+    if (lines[i] === "") i++;
+    const first = i;
+    while (check.test(lines[i]) || result.test(lines[i])) i++;
+    if (i === first || lines[i]?.startsWith("- ") || (current && lines.slice(i).some(Boolean))) ambiguous();
+    const extra = current ? after.split("\n") : lines.slice(i);
+    const credit = extra.findIndex(Boolean);
+    if (extra[credit] === claudeCredit) extra.splice(credit, 1);
+    parts[0] = [intro.replace(/^\n+|\n+$/g, ""), extra.join("\n").replace(/^\n+|\n+$/g, "")].filter(Boolean).join("\n\n");
+  } else if (current || /^## Tests\n+Tier: /m.test(text)) ambiguous();
+  return parts.map(part => withoutNotes(part, tests.length || parts.length > 1, current)).filter(Boolean).join("\n\n");
 }
 
 const size = text => Buffer.byteLength(text, "utf8");

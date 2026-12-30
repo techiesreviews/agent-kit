@@ -81,6 +81,10 @@ report its visibility. A review comment shows whether the report was readable, a
 gives the verdict and the exact commit for the release check. The findings table uses IDs, severity
 and fixed outcomes. Follow-ups and waivers show counts. When a PR enters the queue, the waiver says `Queued`.
 
+Kit repeats a card code in the description only when the explicit or existing PR title ends in that
+code in parentheses, such as `(TOOLS-672)`. It omits the ticket text and file name. On a retry,
+Kit stops before updating the description if it cannot tell where its earlier notes end.
+
 The Tests section lists which checks ran, which were skipped and whether any spec files needed
 a retry. The run folder under `.scratch/pr/` holds `local-checks.md` with commands and output details,
 and `local-follow-ups.md` when there are notes. Full reviews stay under `.scratch/reviews/` in

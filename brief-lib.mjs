@@ -180,8 +180,9 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   if (reviewing) out.push(reviewFormat.trimEnd());
   else if (stage === "fix") out.push("Report each finding as fixed or declined (with the reason), the RESULT lines, and the new head.", "Last line: FIXED <n>, DECLINED <n>, head <SHA>.");
   else out.push(task
-    ? "Proof: for each thing the note asks for, one line: `<what>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `<what>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Include the results in the PR. Keep reviewer notes, paths, waiver reasons and raw output out of the PR."
-    : "Proof: for each \"Done when\" item, one line: `Done when <n>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `Done when <n>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first. Include the results in the PR. Keep reviewer notes, paths, waiver reasons and raw output out of the PR.",
+    ? "Proof: for each thing the note asks for, one line: `<what>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `<what>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first."
+    : "Proof: for each \"Done when\" item, one line: `Done when <n>: met — <what you really tried on the real thing>` (the test that failed first and now passes, a command and what it printed, what you clicked on the preview and saw), or `Done when <n>: not met — <why>`; checks passing is not proof on its own. A bug fix shows its failing test first.",
+  "Keep the proof lines and command output in the private report. Only review outcomes and test results go in the PR.",
   "Report the proof lines, the RESULT lines, the PR URL and the merge SHA.", "Last line: PR <full URL>, head <SHA>, checks and reviews <state>.");
   out.push("", `kit-brief: ${version} ${ticket} ${stage}`);
   return out.join("\n");
