@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
-import { coveringReview, createReviewFolder, findingsSeenAt, gptLookDone, markSecondLook, previousReview, readReviewReport, reviewIncomplete, reviewReportPath, reviewsFolder, saveReview, secondLookMark } from "../review-records.mjs";
+import { coveringReview, createReviewFolder, findingsSeenAt, markSecondLook, previousReview, readReviewReport, reviewIncomplete, reviewReportPath, reviewsFolder, saveReview, secondLookMark } from "../review-records.mjs";
 
 // The review record module owns .scratch/reviews/<owner>/<stamp>: these tests use only its interface on a temporary folder.
 const complete = "REVIEW_STATUS: complete\nDefects: none\nValidation gaps: none.\n";
@@ -120,26 +120,6 @@ test("the earlier round a review answers is found in the owner's own folder or i
   assert.equal(found?.round, 1);
   assert.match(found?.name ?? "", /^\.\.\/builder\/\d{8}T\d{6}Z/);
   assert.equal(previousReview(reviews, "lead", options("other")), null, "another branch is never answered");
-});
-
-test("one GPT second look per PR: a GPT look that came back for this PR, or this branch's own work, counts; other looks do not", t => {
-  const { dir, git, heads } = repo(t);
-  const reviews = reviewsFolder(dir);
-  const options = (pr: string | undefined, branch = "feature") => ({ pr, branch, root: dir, head: heads[2], base: heads[0] });
-  save(reviews, "builder", { head: heads[1], base: heads[0], look: { kind: "code", model: "grok-4.7", branch: "feature", pr: "7" } });
-  assert.equal(gptLookDone(reviews, options("7")), null, "a Grok look is not GPT's");
-  const failed = save(reviews, "builder", { head: heads[1], base: heads[0], look: { kind: "code", model: "gpt-6.1-sol", branch: "feature", pr: "7" } });
-  writeFileSync(join(failed, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-6.1-sol", branch: "feature", pr: "7", ok: false }));
-  assert.equal(gptLookDone(reviews, options("7")), null, "a look that did not come back does not count");
-  const gpt = save(reviews, "lead", { head: heads[1], base: heads[0], look: { kind: "code", model: "gpt-6.1-sol", branch: "feature", pr: "7" } });
-  assert.equal(gptLookDone(reviews, options("7")), gpt, "any owner's look for this PR");
-  assert.equal(gptLookDone(reviews, options("8")), null, "both name a PR, and another one");
-  // No PR named: the branch's look counts while its own work is in this head.
-  assert.equal(gptLookDone(reviews, options(undefined)), gpt);
-  assert.equal(gptLookDone(reviews, options(undefined, "other")), null);
-  git("checkout", "-q", "-b", "fresh", heads[0]);
-  assert.equal(gptLookDone(reviews, { ...options(undefined), head: git("rev-parse", "HEAD") }), null, "work not in this head leaves the new PR its own look");
-  assert.equal(gptLookDone(reviewsFolder(join(dir, "missing")), options("7")), null);
 });
 
 test("every reader takes a record's refs the same way: a refs file with Windows line ends still names its head and base", t => {

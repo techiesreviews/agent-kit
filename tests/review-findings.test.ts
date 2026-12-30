@@ -1,9 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { afterFixRounds, blockingFindings, completedFixRounds, countsLine, findingsRecord, openFindings, publicModel, publicReview } from "../review-findings.mjs";
+import { blockingFindings, countsLine, findingsRecord, openFindings, publicModel, publicReview } from "../review-findings.mjs";
 import { defaultReviewers } from "../model-names.mjs";
 // The test environment (a temporary HOME, no lock settings from the shell): this file starts agent runs or kit doctor.
 import "./support/kit-env.ts";
@@ -224,21 +223,6 @@ test("blocking findings fail closed for defects and unreadable reviews, excludin
   }
   assert.deepEqual(blockingFindings(openFindings(review("Defects: none.\nValidation gaps: Add coverage.")).findings), []);
   assert.deepEqual(blockingFindings(openFindings("").findings), [finding("Review", "review format unreadable")]);
-  assert.equal(afterFixRounds(2), false);
-  assert.equal(afterFixRounds(3), true);
-  assert.equal(afterFixRounds(4), true);
-});
-
-test("completed rounds count only round files and exclude the pending round", t => {
-  const dir = mkdtempSync(join(tmpdir(), "review-rounds-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  assert.equal(completedFixRounds(join(dir, "missing")), 0);
-  for (const name of ["round-1.md", "round-2.md", "round-3.md", "round-4-review.log", "other.md"]) writeFileSync(join(dir, name), "round");
-  mkdirSync(join(dir, "round-4.md"));
-  assert.equal(completedFixRounds(dir), 3);
-  writeFileSync(join(dir, "pending.json"), JSON.stringify({ round: 3 }));
-  assert.equal(completedFixRounds(dir), 2);
-  assert.equal(completedFixRounds(join(dir, "missing"), dir), 2);
 });
 
 
