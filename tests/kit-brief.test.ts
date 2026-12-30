@@ -104,11 +104,12 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
     /Anything Lex sees or clicks follows the prototype he tried/,
     /a bug fix or work behind the scenes has no prototype, but still has its grill/,
     /Lex tries the result next to the prototype/,
-    // The proof lines: one per Done when item, what was really tried on the real thing, also in the PR text.
+    // The proof lines: one per Done when item, what was tried stays in the private report.
     /^Proof: for each "Done when" item, one line: `Done when <n>: met — <what you really tried on the real thing>`/m,
     /checks passing is not proof on its own/,
     /A bug fix shows its failing test first/,
-    /Keep reviewer notes, paths, waiver reasons and raw output out of the PR\./,
+    /Keep the proof lines and command output in the private report\./,
+    /Only review outcomes and test results go in the PR\./,
     // TOOLS-235 (item G): every screen change gets the automatic UX check before it lands, as kit slice gave it.
     /^- UX check: a change to what a person sees gets `scripts\/agents\/kit ux` once it is built/m,
     /fix what it calls broken or looks off, or say why not, and run it again after any later visible change or edit to the change's features in the feature list \(so update the feature list first\)\./,
@@ -361,6 +362,7 @@ test("brief --task: a project without ticket files gets a brief for a named task
   assert.match(text, /`git fetch -q origin && git switch -c build\/cf-12-fix-the-login-form origin\/dev`/);
   assert.match(text, /`scripts\/agents\/kit pr --title 'Fix the login form'`/);
   assert.doesNotMatch(text, /--ticket|kit slice/);
+  assert.match(text, /Keep the proof lines and command output in the private report\. Only review outcomes and test results go in the PR\./);
   // A form task brings the UI set from its words.
   assert.match(text, /^- \/emil-forms-and-inputs — /m);
   assert.match(output.stdout.trimEnd().split("\n").at(-2)!, /^kit-brief: \S+ task:fix-the-login-form build$/);

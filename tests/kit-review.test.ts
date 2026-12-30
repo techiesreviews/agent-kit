@@ -36,6 +36,7 @@ import { basename, dirname, join } from "node:path";
 const cli = basename(process.argv[1]);
 const args = process.argv.slice(2);
 if (cli === "gh") {
+  appendFileSync(process.env.FAKE_GH + ".args", JSON.stringify(args) + "\\n");
   if (args[0] === "repo") { console.log(JSON.stringify({ visibility: process.env.FAKE_VISIBILITY || "PRIVATE" })); process.exit(0); }
   if (args[1] === "view") { console.log(process.env.FAKE_GH_PR || "{}"); process.exit(0); }
   writeFileSync(process.env.FAKE_GH, JSON.stringify({ args, body: readFileSync(args[args.indexOf("--body-file") + 1], "utf8"), cwd: process.cwd(), repo: process.env.GH_REPO, host: process.env.GH_HOST }));
@@ -2558,6 +2559,9 @@ test("standalone review comments give only the outcome, model and counts for bot
     const result = f.run(["--base", "HEAD^", "--pr", "7", ...(second ? ["--second-look"] : [])],
       { FAKE_VISIBILITY: visibility, FAKE_REPORT: report });
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    const calls = readFileSync(f.ghFile + ".args", "utf8").trim().split("\n").map(line => JSON.parse(line) as string[]);
+    assert.ok(calls.some(args => args[1] === "comment"));
+    assert.ok(!calls.some(args => args[0] === "repo" || args.some(arg => /\bvisibility\b/i.test(arg))));
     const posted = JSON.parse(readFileSync(f.ghFile, "utf8"));
     assert.match(posted.body, new RegExp(`^${second ? "Second look" : "Review"}: complete\\nModel: [^\\n]+\\nfindings 1: fault 1; P1 1\\n$`));
     assert.match(readFileSync(join(f.evidence(result.stdout), "result.md"), "utf8"), /private-detail/);

@@ -1395,11 +1395,14 @@ async function main(args) {
     // The range is worked out at each write: the head can move after a "behind" rebase.
     const fitted = async text => fitBody(text, { range: `${(await git("body", ["rev-parse", `origin/${flags.base}`])).slice(0, 12)}..${head.slice(0, 12)}` });
     writeFileSync(join(directory, "local-checks.md"), `## Tests\n\n${tests.join("\n")}\n`);
-    const ticketLine = flags.ticket && title && title === prTitle ? `Ticket: ${title}\n\n` : "";
+    // A card brief can supply just --title. Copy only its public code, never the ticket file or prose.
+    let publicTitle = flags.title;
     const followups = new Set();
     let kept = "", verdict = "", waiver = "";
     // Rebuild every request from this run's data. The previous body file is never an input.
     const writeBody = async () => {
+      const code = / \(([A-Z][A-Z0-9_]*-[0-9]+)\)$/.exec(publicTitle ?? "")?.[1];
+      const ticketLine = code ? `Ticket: ${code}\n\n` : "";
       // A subject can discuss the review-loop markers. It must not create one for release-check to read.
       const content = `${ticketLine}## Summary\n\n${summary}`.replaceAll("<!--", "&lt;!--");
       const initial = `${content}\n\n## Tests\n\n${evidence.join("\n")}\n<!-- /kit-tests -->\n${claude ? `\n${claudeCredit}\n` : ""}`;
@@ -1466,12 +1469,13 @@ async function main(args) {
       if (refusal) throw new Error(refusal);
     }
     await push();
-    const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number,body"]));
+    const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number,title,body"]));
     number = existing[0]?.number;
     // `gh pr edit` fails on this repo: it queries the retired Projects (classic) field
     // (repository.pullRequest.projectCards). The REST endpoint updates only the body.
     if (number) {
-      kept = humanSections(existing[0].body ?? "");
+      publicTitle = existing[0].title;
+      kept = humanSections(existing[0].body ?? "", publicTitle, summary);
       await patchBody("open", number);
     } else {
       await writeBody();
@@ -1554,7 +1558,6 @@ async function main(args) {
       await recordReviewLoop();
       return true;
     }
-    // Send the verdict and the sync summary together, so a retry never republishes an earlier approval.
     async function replaceBlock(text, create = false) {
       if (!create && !verdict) return;
       verdict = `<!-- review-loop -->\n${text}\n<!-- /review-loop -->`;

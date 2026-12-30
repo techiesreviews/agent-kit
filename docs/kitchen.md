@@ -66,7 +66,7 @@ says where its job went.
   very short English there, never in anything a person reads; the Classical Chinese trial ended on 2026-11-14.
 - **Every card takes [the road](#the-road-seven-steps)** (Lex, 2026-11-14): a grill for Lex in
   its own desk thread before any helper starts, a prototype he tries first for anything he sees or clicks,
-  and proof lines per "Done when" item in every helper's report and PR.
+  and private proof for each "Done when" item. Only results go in the PR.
 - **Briefs come from the kit** (Lex, 2026-10-31): every child's brief is the output of
   `scripts/agents/kit brief <ticket> [--stage build|review|second-look|fix] [--note "<text>"]`, never
   retyped, so a rule changes once, in the kit. The `brief-guard` hook refuses a `delegate_task` or

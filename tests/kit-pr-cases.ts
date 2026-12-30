@@ -103,7 +103,7 @@ if (tool === "fake-kit" && action === "specs" && env.FAKE_SPECS) {
 }
 if (tool === "fake-kit") console.log("RESULT: ok " + args[0] + " " + (env.FAKE_OUTPUT || "done"));
 else if (tool === "gh") {
-  if (action === "pr-list") console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, body: env.FAKE_BODY || "" }]) : "[]");
+  if (action === "pr-list") console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, title: env.FAKE_TITLE, body: env.FAKE_BODY || "" }]) : "[]");
   else if (action === "pr-create") console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
   else if (action === "repo-view") {
     // FAKE_REPO_ERROR: gh cannot name the repo.
@@ -459,7 +459,7 @@ if (mine()) test("dry-run builds the body, shows next commands and neither pushe
   assert.ok(result.stdout.indexOf("'review'") < result.stdout.indexOf("'push'"));
   assert.equal(f.calls().some(claudeReview), false);
   assert.equal(f.gitAt(f.origin, "show-ref"), refs); assert.equal(f.calls().some(call => call.tool === "gh"), false);
-  assert.match(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket: Ticket title/);
+  assert.doesNotMatch(readFileSync(join(f.logDir(), "body.md"), "utf8"), /Ticket:|Ticket title/);
 });
 
 if (mine()) test("checks come from the settings file: every extra runs in order, a missing one is skipped with a line", t => {
@@ -942,14 +942,15 @@ if (mine()) test("a land branch that gained commits after the branch started lan
   assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.git("rev-parse", "HEAD"));
 });
 
-if (mine()) test("PR body includes ordered commits, checks, ticket and conditional Claude credit", t => {
+if (mine()) test("PR body includes ordered commits, checks and conditional Claude credit without copying ticket prose", t => {
   for (const mode of ["none", "env", "trailer"]) {
     const f = fixture(t);
     if (mode === "trailer") f.commit("Third change\n\nCo-Authored-By: Claude <noreply@anthropic.com>");
     const result = f.run(["--ticket", "ticket.md", "--no-merge"], { CLAUDECODE: mode === "env" ? "1" : "" });
     assert.equal(result.status, 0, result.stderr); assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7}/);
     const body = f.body();
-    assert.match(body, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change/);
+    assert.doesNotMatch(body, /Ticket:|Ticket title/);
+    assert.match(body, /^## Summary\n\n- First change\n- Second change/);
     for (const line of ["- check: ok", "- unit: ok", "- lint: ok", "- specs: ok"])
       assert.ok(body.includes(line), line);
     assert.equal(body.includes("🤖 Generated with [Claude Code](https://claude.com/claude-code)"), mode !== "none");
@@ -983,7 +984,7 @@ if (mine()) test("a PR body whose Summary would pass GitHub's limit keeps the su
   }
 });
 
-if (mine()) test("a release of thousands of commits opens its PR and updates an open one, with the ticket line and Tests kept whole (TOOLS-497)", t => {
+if (mine()) test("a release of thousands of commits opens its PR and updates an open one, with Tests kept whole (TOOLS-497)", t => {
   // The Site Editor's release of 1,658 commits failed at "gh pr create": "Body is too long (maximum is 65536 characters)".
   // The fake gh refuses such a body as GitHub does, so this run fails wherever the body is not cut.
   const count = 2000;
@@ -1004,7 +1005,8 @@ if (mine()) test("a release of thousands of commits opens its PR and updates an 
     assert.ok(sent.length > 0);
     for (const call of sent) assert.ok(Buffer.byteLength(call.body!) <= bodyCap, `body is ${Buffer.byteLength(call.body!)} bytes`);
     const body = existing ? f.apiCalls()[0].body! : f.ghCalls("create")[0].body!;
-    assert.match(body, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
+    assert.doesNotMatch(body, /Ticket:|Ticket title/);
+    assert.match(body, /^## Summary\n\n- First change\n- Second change\n- fix: change 1 keeps /);
     const kept = body.split("\n").filter(line => /^- fix: change \d+ keeps /.test(line)).length;
     assert.ok(kept > 100 && kept < count, `kept ${kept}`);
     const base = f.git("rev-parse", "origin/main"), head = f.git("rev-parse", "HEAD");
@@ -1080,6 +1082,24 @@ if (mine()) test("fitBody leaves a body that fits alone, cuts only the Summary l
   const sync = `## Summary\n\nThis joins origin/main into dev.\n\n## Tests\n\n${"t".repeat(300)}\n`;
   assert.equal(fitBody(sync, { cap: 100, range }), sync);
   assert.equal(bodyCap, 60000);
+});
+
+if (mine()) test("the PR body repeats only an exact card code already in its public title", t => {
+  for (const [title, existing, code] of [
+    ["Change layout (TOOLS-672)", "", "TOOLS-672"],
+    ["Change layout (TOOLS-672)", "Approved title (KIT-12)", "KIT-12"],
+    ["Change layout (TOOLS-672-private)", "", ""],
+  ]) {
+    const f = fixture(t);
+    const result = f.run(["--title", title, "--no-merge"], { FAKE_EXISTING: existing, FAKE_TITLE: existing });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const writes = f.calls().filter(call => call.tool === "gh" && call.body?.includes("## Tests"));
+    assert.ok(writes.length);
+    for (const { body } of writes) {
+      assert.equal(body!.split("## Summary")[0], code ? `Ticket: ${code}\n\n` : "");
+      assert.doesNotMatch(body!, /Change layout|Approved title|private/);
+    }
+  }
 });
 
 if (mine()) test("explicit title wins; latest subject is the fallback; existing PR body is updated", t => {
@@ -5248,7 +5268,7 @@ if (mine()) test("on Orbit, a landed PR closes its card: Done, a note with the P
   assert.ok(!task.description.includes("Claimed by"));
   assert.ok(!task.description.includes("## Notes"), "the landing is a comment, not a Notes section");
   assert.match(log(), /card=KIT-1 action=close fields=status_id,description who=ak-14 result=ok/);
-  assert.match(body(), /^Ticket: Card title$/m);
+  assert.doesNotMatch(body(), /Ticket:|Card title|KIT-1/);
   assert.doesNotMatch(git("log", "--format=%s", "origin/dev..HEAD"), /docs: KIT-1/);
   assert.equal(JSON.parse(readFileSync(join(main, ".scratch/scoreboard/KIT-1/KIT-1.json"), "utf8")).landed.ci, "pass");
 });
@@ -5275,7 +5295,7 @@ if (mine()) test("on Orbit, kit pr --ticket KEY reads the card into its brief an
   assert.equal(finalLine(output), "RESULT: ok merged #73 abcdef0 (card KIT-1 Done)");
   // The brief stays in kit pr's own run folder, never the worktree's saved briefs.
   assert.ok(!existsSync(join(root, ".scratch/kit-tickets/KIT-1.md")));
-  assert.match(body(), /^Ticket: Straight from the card$/m);
+  assert.doesNotMatch(body(), /Ticket:|Straight from the card|KIT-1/);
   assert.equal(orbit.statusOf(task), "Done");
 });
 
@@ -6335,6 +6355,11 @@ for (const visibility of ["private", "public"]) if (mine()) test(`without gh, ki
   assert.match(result.stdout, /RESULT: ok merged #73 abcdef0/);
   const asked = github.requests();
   assert.deepEqual(asked.filter(request => request.authorization !== `Bearer ${token}`), []);
+  // One lookup identifies the repository for the merge. Neither look asks for visibility.
+  assert.equal(asked.filter(request => request.path === "/repos/test/repo").length, 1);
+  for (const request of asked) {
+    if (request.body?.body) assert.doesNotMatch(request.body.body, /REVIEW_STATUS|\.scratch\/|Ticket title|RESULT:/);
+  }
   const create = asked.find(request => request.method === "POST" && request.path === "/repos/test/repo/pulls");
   assert.deepEqual([create?.body.base, create?.body.head, create?.body.title], ["dev", "feature/kit-pr", "Ticket title"]);
   assert.match(create?.body.body, /## Summary\n\n- First change\n- Second change/);
@@ -6359,7 +6384,8 @@ if (mine()) test("without gh or a GitHub token, kit pr pushes the branch, prints
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
   assert.match(result.stdout, /^title: Ticket title$/m);
-  assert.match(result.stdout, /^Ticket: Ticket title\n\n## Summary\n\n- First change\n- Second change/m);
+  assert.doesNotMatch(result.stdout, /^Ticket:/m);
+  assert.match(result.stdout, /^## Summary\n\n- First change\n- Second change/m);
   const link = "https://github.com/test/repo/compare/dev...feature/kit-pr?expand=1&title=Ticket%20title";
   assert.equal(result.stdout.trimEnd().split("\n").at(-1),
     `RESULT: fail pushed feature/kit-pr ${f.head.slice(0, 7)}; PR not opened (no gh and no GitHub token on this machine): open it at ${link}, or set GH_TOKEN and run kit pr again`);
@@ -6514,24 +6540,113 @@ if (mine()) test("a failed post of a completed early review reports the posting 
   assert.equal(f.ghCalls("merge").length, 0);
 });
 
+if (mine()) test("retries keep author paragraphs between generated lines and reject unclear old checks", () => {
+  const tests = "## Tests\n\nTier: full (2 files)\n\n- skill guard: ok\n- repeat guard: ok\n";
+  const current = tests + "- affected unit: ok (3 selected)\n- specs: ok after retry (1 passed alone)\n<!-- /kit-tests -->\n";
+  const intro = "Ticket: Old (.scratch/LOCAL_ONLY_672.md)\nFrom the author.\n\n## Summary\n\n- Old change\n\n";
+  assert.equal(humanSections(intro + tests + "After tests."), "From the author.\n\nAfter tests.");
+  assert.equal(humanSections(current + "After tests."), "After tests.");
+  assert.equal(humanSections("## Summary\n\n- First\nAuthor note.\n- Second\n\n" + current +
+    "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n\n" +
+    "Second look by opencode/deepseek-v4.1-flash-free (OpenCode, free).\n\nFindings ledger: none.\n<!-- /review-loop -->",
+    undefined, "- First\n- Second"), "Author note.");
+  assert.throws(() => humanSections(current + "<!-- review-loop -->\nVerdict: pending\nAn author edited this.\n<!-- /review-loop -->"), /cannot separate/);
+  assert.throws(() => humanSections(tests + "Personal note.\n- kit specs --affected: RESULT: ok LOCAL_ONLY_672"), /cannot separate/);
+  assert.throws(() => humanSections(tests + "- staging: ok"), /cannot separate/);
+  assert.equal(humanSections("Ticket: KIT-23\n\n## Summary\n\n- Old change\n\n" + current), "");
+  assert.equal(humanSections("Ticket: Public title\n\n## Summary\n\n- Old change\n\n" + current, "Public title"), "");
+  assert.throws(() => humanSections("Ticket: Whose line?\n\n## Summary\n\n- Change\n\n" + current), /cannot separate/);
+  assert.throws(() => humanSections(tests + "- unexpected diagnostic LOCAL_ONLY_672"), /cannot separate/);
+  assert.throws(() => humanSections(current + "merged with 1 waived finding: author or old reason?"), /cannot separate/);
+  assert.throws(() => humanSections(current + "<!-- /kit-tests -->"), /cannot separate/);
+  assert.throws(() => humanSections(current + "Follow-ups (non-blocking nits only): 1\n- Spec (P3): LOCAL_ONLY_672"), /cannot separate/);
+  assert.throws(() => humanSections(tests + "Follow-ups (non-blocking nits only):\n- Spec (P3): first\n- Standards (?): LOCAL_ONLY_672"), /cannot separate/);
+});
+
+if (mine()) test("a retry preserves paragraphs after legacy checks, follow-ups and waivers", () => {
+  const prior = [
+    "## Summary", "", "- Old change", "", "## Tests", "", "Tier: full (one changed file)", "",
+    "- skill guard: ok — LOCAL_ONLY_672", "- repeat guard: ok", "- npm test LOCAL_ONLY_672: ok",
+    "Keep this after checks.", "",
+    "Follow-ups (non-blocking nits only):", "- Spec (P3): LOCAL_ONLY_672", "Keep this after notes.", "",
+    "Second-look follow-ups (non-blocking after 3 fix rounds):", "- Validation gaps (gap, second look): LOCAL_ONLY_672",
+    "Keep this after the second look.", "",
+    "<!-- review-loop -->", "LOCAL_ONLY_672", "<!-- /review-loop -->",
+    "merged with 1 waived findings and without a feature-list update: LOCAL_ONLY_672", "Keep this after the waiver.",
+  ].join("\n");
+  assert.equal(humanSections(prior), ["Keep this after checks.", "Keep this after notes.",
+    "Keep this after the second look.", "Keep this after the waiver."].join("\n\n"));
+  const human = "Follow-ups (non-blocking tasks) for next week\nmerged with 1 waived finding in an earlier release.";
+  assert.equal(humanSections(human), human);
+});
+
+if (mine()) test("a generated PR survives a retry with a reused review, comments, waiver and author edits", t => {
+  const f = fixture(t);
+  const marker = "LOCAL_ONLY_672";
+  const report = cleanReview.replace("Spec: none.", "Spec: P3: " + marker).replace("Standards: none.", "Standards: P1: " + marker);
+  savedFindings(f, f.saveReview(report, lead.ASE_OWNER), { findings: [
+    { id: "R1-1", severity: "P3", text: marker }, { id: "R1-2", severity: "P1", text: marker },
+  ] });
+  const run = (old?: string) => {
+    const start = f.calls().length;
+    const result = f.run(["--waive", "1 finding: " + marker], { ...lead, CLAUDECODE: "1",
+      ...(old ? { FAKE_EXISTING: "1", FAKE_BODY: old } : {}) });
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    const calls = f.calls().slice(start);
+    assert.ok(!calls.some(claudeReview));
+    noVisibilityLookup(calls);
+    const writes = calls.filter(call => call.tool === "gh" && call.body);
+    for (const call of writes) assert.doesNotMatch(call.body!, /LOCAL_ONLY_672|REVIEW_STATUS|\.scratch\//);
+    const bodies = writes.filter(call => call.args.includes("PATCH") || call.args[1] === "create").map(call => call.body!);
+    assert.doesNotMatch(bodies[0], /<!-- review-loop -->|waived by the lead|Follow-ups \(/);
+    return bodies;
+  };
+  const first = run().at(-1)!;
+  const followup = "Follow-ups (non-blocking nits only): 1", waiver = "merged with 1 waived finding: waived by the lead";
+  for (const line of ["## Tests", "<!-- /kit-tests -->", "🤖 Generated with", followup, "<!-- review-loop -->", waiver])
+    assert.equal(first.split(line).length, 2, first);
+  assert.equal(run(first).at(-1), first);
+  const edited = first.replace(followup, followup + "\nKeep after notes.").replace(waiver, waiver + "\nKeep after waiver.")
+    .replace("- Second change", "- Second change\n- Extra instructions from the author");
+  for (const body of run(edited)) {
+    assert.equal(body.split("Extra instructions from the author").length, 2);
+    assert.equal(body.split("Keep after notes.").length, 2);
+    assert.equal(body.split("Keep after waiver.").length, 2);
+  }
+  assert.ok(f.ghCalls("comment").some(call => call.body === "Merged with 1 waived finding: waived by the lead"));
+});
+
+if (mine()) test("unrecognized old review notes stop a retry before any GitHub write", t => {
+  const f = fixture(t);
+  const result = f.run([], { FAKE_EXISTING: "1", FAKE_BODY:
+    "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- skill guard: ok\n- repeat guard: ok\n\n" +
+    "Follow-ups (non-blocking nits only):\nLOCAL_ONLY_672 or a human paragraph?" });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /cannot separate/);
+  assert.ok(!f.calls().some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+});
+
 if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {
   const human = "## Summary\n\n- Instructions from the author\n\n## Checklist\n\n- [ ] Verify";
   assert.equal(humanSections(human), human);
   const old = "Ticket: Old (.scratch/LOCAL_ONLY_672.md)\n\n## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n" +
-    "- old LOCAL_ONLY_672\n\n## Checklist\n\nKeep this.\n\n<!-- review-loop -->\nLOCAL_ONLY_672\n<!-- /review-loop -->\n" +
+    "- npm test LOCAL_ONLY_672: ok\n\n## Checklist\n\nKeep this.\n\n<!-- review-loop -->\nLOCAL_ONLY_672\n<!-- /review-loop -->\n" +
     "merged with 1 waived findings: LOCAL_ONLY_672\n";
   assert.equal(humanSections(old.replaceAll("\n", "\r\n")), "## Checklist\n\nKeep this.");
   assert.equal(humanSections("Author's introduction.\n\n" + old), "Author's introduction.\n\n## Checklist\n\nKeep this.");
   const extra = "### Manual checks\n\nDone in staging.";
   assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", extra)), extra);
-  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\nAsk the release team.")), "Ask the release team.");
-  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nAsk the release team.")), "Ask the release team.");
+  const marked = old
+    .replace("<!-- review-loop -->\nLOCAL_ONLY_672", "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved")
+    .replace("waived findings: LOCAL_ONLY_672", "waived finding: waived by the lead");
+  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\nAsk the release team.")), "Ask the release team.");
+  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nAsk the release team.")), "Ask the release team.");
   assert.equal(humanSections(human + "\n\n" + old), human + "\n\n## Checklist\n\nKeep this.");
   assert.equal(humanSections(old.replace("- Old change", "Author's own summary.")), "## Summary\n\nAuthor's own summary.\n\n## Checklist\n\nKeep this.");
   assert.equal(humanSections(old.replace("## Tests", "## Rollout\n\nLeave this here.\n\n## Tests")), "## Rollout\n\nLeave this here.\n\n## Checklist\n\nKeep this.");
   assert.throws(() => humanSections(old.replace("Tier: full", "Tier: full\n<!-- review-loop -->")), /cannot separate/);
   assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "").replace("merged with 1 waived findings: LOCAL_ONLY_672", "Ask the release team.")), "Ask the release team.");
-  assert.equal(humanSections(old.replace("waived findings:", "waived findings: first line\nmore")), "## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old + "more"), "## Checklist\n\nKeep this.\n\nmore");
   assert.throws(() => humanSections(old.replace("<!-- /review-loop -->", "")), /cannot separate/);
 });
 
@@ -6547,12 +6662,19 @@ if (mine()) test("the first failure or unreadable second look never leaves an ap
   }
 });
 
+function noVisibilityLookup(calls: Call[]) {
+  for (const { tool, args } of calls) if (tool === "gh") {
+    assert.ok(!args.some(arg => /\bvisibility\b/i.test(arg)));
+    if (args[0] === "repo" && args[1] === "view") assert.equal(args[args.indexOf("--json") + 1], "nameWithOwner");
+  }
+}
+
 if (mine()) test("creation and replacement expose only structured checks, even on a retry", t => {
   for (const [visibility, existing] of [["PRIVATE", ""], ["PUBLIC", "1"], ["UNKNOWN", "1"]]) {
     const marker = "LOCAL_ONLY_672";
     const f = fixture(t, visibleChange, { checks: { test: "npm test " + marker, check: "npm run check" } });
-    const old = "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- " + marker +
-      "\n\nFollow-ups (non-blocking nits only):\n- Spec (P3): " + marker +
+    const old = "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- npm test " + marker +
+      ": ok\n\nFollow-ups (non-blocking nits only):\n- Spec (P3): " + marker +
       "\n<!-- review-loop -->\n" + marker + "\n<!-- /review-loop -->\n\n## Deployment\n\nHuman instructions.\n";
     f.commit("Discuss <!-- review-loop --> in the guide", "guide.md");
     const result = f.run(["--full", "--not-visible", marker, "--title", "Keep this title"], {
@@ -6560,6 +6682,7 @@ if (mine()) test("creation and replacement expose only structured checks, even o
       FAKE_REVIEW: cleanReview + marker, FAKE_SECOND: "skip", FAKE_RECORD: JSON.stringify({ model: "claude-" + marker, findings: [] }),
     });
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    noVisibilityLookup(f.calls());
     const bodies = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
     assert.match(bodies[0], /## Summary/);
     assert.match(bodies[0], /<!-- \/kit-tests -->/);
@@ -6588,6 +6711,7 @@ if (mine()) test("private PRs keep reused notes local from the first request thr
   writeFileSync(join(second, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-" + marker, ok: true }));
   const result = f.run(["--ticket", "ticket.md", "--title", "Keep this title"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  noVisibilityLookup(f.calls());
   const writes = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
   assert.ok(writes.length >= 3);
   assert.ok(f.ghCalls("create")[0].args.includes("Keep this title"));
@@ -6609,6 +6733,7 @@ if (mine()) test("public PRs keep saved and early review details out of comments
     const result = f.run(["--ticket", "ticket.md"], { FAKE_VISIBILITY: saved ? "PUBLIC" : "UNKNOWN", FAKE_REVIEW: report,
       FAKE_SECOND_REVIEW: report.replace("private-detail", "private-second") });
     assert.equal(result.status, 0, result.stdout + result.stderr);
+    noVisibilityLookup(f.calls());
     const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
     assert.doesNotMatch(published, /private-detail|private-second|REVIEW_STATUS|\.scratch\/reviews/);
     assert.equal(f.git("rev-parse", "HEAD"), f.head);
@@ -6625,6 +6750,7 @@ if (mine()) test("an unavailable visibility lookup keeps waiver details off the 
   const result = f.run(["--waive", "1 finding: private-reason"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: minorReview,
     FAKE_VISIBILITY_ERROR: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  noVisibilityLookup(f.calls());
   const published = f.calls().filter(call => call.tool === "gh").map(call => call.body).join("\n");
   assert.doesNotMatch(published, /private-reason|REVIEW_STATUS/);
   assert.match(published, /1 waived finding/);
