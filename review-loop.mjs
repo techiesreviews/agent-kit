@@ -3,88 +3,8 @@
 // The pure parts live here so kit review and kit pr never read the rules differently; the saved review records
 // (.scratch/reviews) are read and written in review-records.mjs.
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { doneHeading } from "./pr-tier.mjs";
 import { parseMarks } from "./review-findings.mjs";
 export { parseMarks };
-
-// Security, permissions, auth, data loss, state and concurrency: by path, or by the words of a ticket or title.
-const named = names => new RegExp(`(?:^|/)(?:${names})(?:\\.[^/]+)?(?:/|$)`, "i");
-const riskyPaths = [named("auth|authn|authz|security|permissions?|acl|rbac|crypto|secrets?|credentials?|sessions?|oauth|login|passwords?"),
-  /(?:^|\/)\.env(?:\.|$)/i, /(?:^|\/)migrations?\//i, named("locks?|queues?|transactions?|concurrency"), /(?:^|\/)(?:state|states|stores?)\//i];
-const riskyWords = /\b(?:security|permissions?|authenticat\w*|authoriz\w*|auth|credentials?|secrets?|data loss|lose data|delete data|deletion|destructive|concurren\w+|race conditions?|deadlocks?|transactions?|shared state|global state|stale state|persisted state|state machine|state sync\w*)\b/i;
-
-/**
- * Whether a change touches sensitive areas: any changed path, or the text (a ticket's title and goal), names
- * security, permissions, auth, data loss, state or concurrency. `paths.risky` in the settings adds project patterns.
- * Returns { risky, reasons } with plain reasons.
- */
-export function riskyChange({ paths = [], text = "", settings = {} } = {}) {
-  // `paths.risky` is a list of regular expressions; a bad one is named, as the other path settings do.
-  const listed = settings.paths?.risky ?? [];
-  if (!Array.isArray(listed)) throw new Error("paths.risky in scripts/agents/kit.json must be a list of regular expressions");
-  const extra = listed.map(source => {
-    try { return new RegExp(source); }
-    catch (error) { throw new Error(`paths.risky in scripts/agents/kit.json: ${error.message}`); }
-  });
-  const reasons = [];
-  for (const path of paths) {
-    if ([...riskyPaths, ...extra].some(pattern => pattern.test(path))) reasons.push(`path ${path}`);
-  }
-  const word = riskyWords.exec(text)?.[0];
-  if (word) reasons.push(`text mentions "${word}"`);
-  return { risky: reasons.length > 0, reasons: reasons.slice(0, 5) };
-}
-
-/**
- * One risk function for every command (kit review, kit pr): the paths changed against `base` (a ref), the files a
- * ticket names in backticks, and the ticket's words. `ticket` is the ticket file's path or null.
- */
-export function branchRisk({ root, base, ticket, settings }) {
-  let paths = [];
-  try { paths = execFileSync("git", ["-C", root, "diff", "--name-only", `${base}...HEAD`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).split("\n").filter(Boolean); } catch { /* No base to compare: the ticket decides. */ }
-  // What the ticket says: its title and its whole text (a ticket file's Goal and Done when, an Orbit card's description), and the
-  // files it names. Not the Files list as words, and not the follow-up notes kit pr writes under "## Done (date)" or "### Review follow-ups" later.
-  let text = "", raw = "";
-  try { raw = ticket ? readFileSync(resolve(root, ticket), "utf8") : ""; } catch { /* No ticket text. */ }
-  const title = /^title:\s*["']?(.+?)["']?\s*$/m.exec(raw)?.[1] ?? "";
-  const files = /^##\s+Files\s*\n([\s\S]*?)(?=^##\s|$(?![\s\S]))/m.exec(raw)?.[1] ?? "";
-  // The body without the front matter, cut at the Done section kit pr writes its follow-ups into (a heading kit pr matches, dated
-  // or not, never "## Done when"), and without the bullet and backtick lines of the Files list (names, not words).
-  const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "");
-  // A card brief has no Done section: kit pr adds the notes of a review at its end under "### Review follow-ups", and those
-  // never count either, or notes added to a card later would raise the limit from 3 rounds to 5.
-  const doneAt = Math.min(doneHeading().exec(body)?.index ?? body.length, /^### Review follow-ups[ \t]*\r?$/m.exec(body)?.index ?? body.length);
-  let inFiles = false;
-  const own = body.slice(0, doneAt).split("\n").filter(line => {
-    if (/^##\s/.test(line)) inFiles = /^##\s+Files\s*$/.test(line);
-    return !(inFiles && /^\s*(?:[-*+]\s|\d+[.)]\s|`)/.test(line));
-  }).join("\n");
-  text = `${title}\n${own.slice(0, 4000)}`;
-  const named = [...files.matchAll(/`([^`\s]*[./][^`\s]*)`/g)].map(match => match[1]);
-  return riskyChange({ paths: [...paths, ...named], text, settings });
-}
-
-/**
- * The fix rounds a branch has used (TOOLS-287): every earlier head at which a review left a finding above a nit, answered by
- * a later commit. `chain` is Claude's chain of review records (reviewChain), the last one the review being weighed;
- * `secondLooks` are the branch's earlier second looks ([{ head, findings }], see earlierSecondLooks). A clean or nits-only
- * review called for no fix, so it counts none; reviews at the same head (both looks, or a round after a decline) are one
- * round, and one at the head being weighed is none. An old record that saved no head counts one round by itself.
- * `landed(head)` says a head is already in the land branch (work that landed before, such as an earlier branch of the same
- * name): a review there counts no round for this change.
- */
-export function fixRoundsDone(chain, secondLooks = [], landed = () => false) {
-  const above = record => (record.findings ?? []).some(item => !isNit(item));
-  const current = chain.at(-1)?.head, heads = new Set();
-  let headless = 0;
-  for (const record of [...chain.slice(0, -1), ...secondLooks].filter(above)) {
-    if (!record.head) headless++;
-    else if (record.head !== current && !landed(record.head)) heads.add(record.head);
-  }
-  return heads.size + headless;
-}
 
 /** Whether `commit` is an ancestor of `of` (or the same commit) in the repo at `root`; a git failure says no. */
 export function isAncestorOf(root, commit, of) {
@@ -228,23 +148,7 @@ export function renderLedger(rows) {
   return ["Findings ledger:", "", "| id | severity | outcome |", "| --- | --- | --- |", ...rows.map(row => `| ${row.id} | ${row.severity} | ${cell(row.outcome)} |`)].join("\n");
 }
 
-/** The most open findings and declined findings a budget report lists; the rest are counted. */
-const REPORT_LINES = 5;
 const oneLine = (text, size) => String(text).replace(/\s+/g, " ").trim().slice(0, size);
-
-/**
- * The report for a loop that ran out of budget or is stuck: both sides for Lex, never an approval. `open` is every finding
- * that is still open and not a nit (blockers first), `declined` what the builder declined with its reasons ([{ text, reason }]).
- */
-export function budgetReport({ rounds, limit, open, declined = [] }) {
-  const lines = open.slice(0, REPORT_LINES).map(item => `- ${item.id ? `${item.id} ` : ""}(${severityWord(item)}): ${oneLine(item.text, 160)}`);
-  if (open.length > REPORT_LINES) lines.push(`- … and ${open.length - REPORT_LINES} more`);
-  const builder = declined.filter(entry => entry && String(entry.text ?? "").trim());
-  const side = builder.length ? ["Builder's side (declined, with reasons):",
-    ...builder.slice(0, REPORT_LINES).map(({ text, reason }) => `- ${oneLine(text, 160)} — reason: ${oneLine(reason ?? "", 160) || "none given"}`),
-    ...(builder.length > REPORT_LINES ? [`- … and ${builder.length - REPORT_LINES} more`] : [])] : [];
-  return [`Review budget used: ${rounds} of ${limit} fix rounds, ${open.length} open finding${open.length === 1 ? "" : "s"}. Running out of budget is not approval; Lex decides.`, ...lines, ...side].join("\n");
-}
 
 /**
  * Ledger rows for a second look's findings, which have no earlier or later round to mark them: the ids are SL-<n> (second look),

@@ -6,29 +6,15 @@ import { join } from "node:path";
 import test from "node:test";
 import { kitEnv } from "./support/kit-env.ts";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
-import { fixRoundsDone, modelsLine, branchRisk, budgetReport, isNit, ledgerRows, loopBriefSection, loopStop, parseMarks, prLine, renderLedger, riskyChange, secondLookRows, severityWord, stoppingFindings, unmarkedIds, waiverCheck, waiverRefusal, withIds } from "../review-loop.mjs";
+import { modelsLine, isNit, ledgerRows, loopBriefSection, loopStop, parseMarks, prLine, renderLedger, secondLookRows, severityWord, stoppingFindings, unmarkedIds, waiverCheck, waiverRefusal, withIds } from "../review-loop.mjs";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
-import { earlierSecondLooks, findPreviousReview, reviewChain } from "../review-records.mjs";
+import { findPreviousReview, reviewChain } from "../review-records.mjs";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
 import { findingsRecord, openFindings } from "../review-findings.mjs";
 
-// The review loop (Lex, 2026-11-06, after Theo's sol-loop): budget by risk, stop on nits, ids, ledger, PR line.
+// The review loop (Lex, 2026-11-06; updated in TOOLS-682 to remove count-based caps): stop on nits, ids, ledger, PR line.
 const finding = (severity: string | null, extra: Record<string, unknown> = {}) => ({ group: "Spec", severity, kind: "fault", text: `${severity ?? "unread"} finding with its evidence`, ...extra });
 const gap = { group: "Validation gaps", severity: null, kind: null, text: "add a test" };
-
-test("risk classifier: identifies security, permissions, auth, data loss, state and concurrency", () => {
-  // Security, permissions, auth, data loss, state and concurrency: by path or by the words of the ticket.
-  for (const path of ["src/auth/login.ts", "server/permissions.js", "lib/crypto.py", "db/migrations/001.sql", "config/.env.production", "src/session.ts", "src/lock.ts"])
-    assert.equal(riskyChange({ paths: [path] }).risky, true, path);
-  for (const text of ["Fix a race condition in the saver", "No more data loss on crash", "Harden authentication", "Add a permission check"])
-    assert.equal(riskyChange({ text }).risky, true, text);
-  for (const path of ["src/ui/button.css", "docs/readme.md", "src/author-card.ts", "tests/unit.test.ts"]) assert.equal(riskyChange({ paths: [path] }).risky, false, path);
-  assert.equal(riskyChange({ text: "Change the button colour" }).risky, false);
-  assert.deepEqual(riskyChange({ paths: ["src/auth/x.ts"] }).reasons, ["path src/auth/x.ts"]);
-  // A project adds its own risky paths.
-  assert.equal(riskyChange({ paths: ["billing/charge.ts"], settings: { paths: { risky: ["^billing/"] } } }).risky, true);
-  assert.equal(riskyChange({ paths: ["billing/charge.ts"] }).risky, false);
-});
 
 test("severity words: P0 and P1 are blockers, P2 a should, P3 and validation gaps nits; an unread severity is never a nit", () => {
   assert.deepEqual(["P0", "P1", "P2", "P3", null].map(severity => severityWord(finding(severity))), ["blocker", "blocker", "should", "nit", "blocker"]);
@@ -61,10 +47,6 @@ test("no round budget relaxation: blockers and shoulds keep blocking on every ro
   // Nits alone still stop the loop early.
   assert.deepEqual(stoppingFindings([finding("P3")], 3, true), []);
   assert.equal(loopStop([finding("P3")], 3, true), "nits");
-  const report = budgetReport({ rounds: 5, limit: 5, open: withIds(blocker, 5) });
-  assert.match(report, /^Review budget used: 5 of 5 fix rounds, 2 open findings\. Running out of budget is not approval; Lex decides\.$/m);
-  assert.match(report, /- R5-1 \(blocker\): /);
-  assert.doesNotMatch(budgetReport({ rounds: 3, limit: 3, open: [finding("P2")] }), /undefined|finding \(/, "no id is made up when there is none");
 });
 
 test("later rounds: ids, marks and the brief section of a later round", () => {
@@ -135,26 +117,6 @@ test("a \"still open\" mark is an open finding (it blocks), a resolved one is no
   assert.deepEqual(stoppingFindings(stillOpen, 1, false).length, 1);
 });
 
-test("risk: plurals, state words and paths count; a bad paths.risky is named, never dropped", () => {
-  for (const text of ["Fix permissions on the admin page", "rotate secrets", "move the credentials", "wrap it in transactions", "make the state machine safe", "no more stale state"]) assert.equal(riskyChange({ text }).risky, true, text);
-  for (const path of ["src/state/store.ts", "src/stores/cart.ts"]) assert.equal(riskyChange({ paths: [path] }).risky, true, path);
-  assert.equal(riskyChange({ text: "Rename the empty state label" }).risky, false);
-  assert.throws(() => riskyChange({ settings: { paths: { risky: ["(unclosed"] } } }), /^Error: paths\.risky in scripts\/agents\/kit\.json: /);
-  assert.throws(() => riskyChange({ settings: { paths: { risky: "^billing/" } } }), /paths\.risky in scripts\/agents\/kit\.json must be a list of regular expressions/);
-});
-
-test("one risk function for every command: the diff, the files a ticket names and its words", t => {
-  const dir = mkdtempSync(join(tmpdir(), "kit-risk-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-  git("init", "-q", "-b", "main"); writeFileSync(join(dir, "a.txt"), "1\n"); git("add", "."); git("commit", "-qm", "base");
-  mkdirSync(join(dir, "docs")); writeFileSync(join(dir, "docs/ticket.md"), "# T\n\n## Files\n- `src/auth/x.ts`\n");
-  assert.equal(branchRisk({ root: dir, base: "main", ticket: "docs/ticket.md", settings: {} }).risky, true, "the ticket names an auth file");
-  assert.equal(branchRisk({ root: dir, base: "main", ticket: null, settings: {} }).risky, false);
-  git("checkout", "-qb", "feature"); mkdirSync(join(dir, "src/session"), { recursive: true }); writeFileSync(join(dir, "src/session/s.ts"), "x\n"); git("add", "."); git("commit", "-qm", "change");
-  assert.equal(branchRisk({ root: dir, base: "main", ticket: null, settings: {} }).risky, true, "the diff changes a session file");
-});
-
 test("old saved reviews without ids get the ids a new one would have", t => {
   const dir = mkdtempSync(join(tmpdir(), "kit-loop-old-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -184,11 +146,6 @@ test("the ledger links a carried finding to its first id: one row, the latest ou
   assert.deepEqual(ledgerRows(chain), [{ id: "R1-1", severity: "blocker", outcome: "resolved" }]);
   // Still open at the last round: one row with the reason.
   assert.deepEqual(ledgerRows(chain.slice(0, 2)), [{ id: "R1-1", severity: "blocker", outcome: "still open: drops" }]);
-});
-
-test("risk by path needs the name itself: auth/, auth.ts, session.ts, but not auth-card.ts, tokens.css or state-label.tsx", () => {
-  for (const path of ["src/auth/login.ts", "src/auth.ts", "lib/session.ts", "src/permissions/rules.ts", "src/state/store.ts"]) assert.equal(riskyChange({ paths: [path] }).risky, true, path);
-  for (const path of ["src/auth-card.tsx", "src/tokens.css", "src/state-label.tsx", "src/store-card.tsx", "src/session-card.tsx", "src/author.ts"]) assert.equal(riskyChange({ paths: [path] }).risky, false, path);
 });
 
 test("blockers and shoulds both keep blocking on every round", () => {
@@ -227,17 +184,6 @@ test("a later round answers only its own branch's history: a branch cut from a r
   git("checkout", "-qb", "rebuilt"); writeFileSync(join(dir, "a"), "2b\n"); git("commit", "-qam", "same work again");
   const rebuilt = git("rev-parse", "HEAD").stdout.trim(), newBase = git("rev-parse", "main").stdout.trim();
   assert.equal(findPreviousReview(parent, { head: rebuilt, base: newBase, root: dir, branch: "feature" }), null);
-});
-
-test("a ticket's risk is read from its title, goal and named files, not the follow-up notes written into it later", t => {
-  const dir = mkdtempSync(join(tmpdir(), "kit-risk2-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-  git("init", "-q", "-b", "main"); writeFileSync(join(dir, "a"), "1\n"); git("add", "."); git("commit", "-qm", "base");
-  writeFileSync(join(dir, "t.md"), '---\ntitle: "Change the button colour"\n---\n\n## Goal\nA bluer button.\n\n## Files\n- `src/ui/button.css`\n\n## Done (2026-11-06)\n\n### Follow-ups\n- Spec: a finding about authentication and src/auth/x.ts\n');
-  assert.equal(branchRisk({ root: dir, base: "main", ticket: "t.md", settings: {} }).risky, false);
-  writeFileSync(join(dir, "t2.md"), '---\ntitle: "Harden authentication"\n---\n\n## Goal\nx\n');
-  assert.equal(branchRisk({ root: dir, base: "main", ticket: "t2.md", settings: {} }).risky, true);
 });
 
 // Follow-ups of the review loop (TOOLS-13): items 1, 2 and 10.
@@ -324,18 +270,6 @@ test("the ledger keeps the severity known so far when a mark names none or the n
   assert.deepEqual(ledgerRows([unnamed[0], { round: 2, findings: [], marks: new Map() }]), [{ id: "R1-1", severity: "blocker", outcome: "not marked by the next review" }]);
 });
 
-test("budget report: every open item is counted and listed (blockers first), the builder's declined findings come with their reasons, and long lists are cut with a count", () => {
-  const open = withIds([finding("P1"), finding("P2")], 4);
-  const report = budgetReport({ rounds: 3, limit: 3, open, declined: [{ text: "the save drops a write", reason: "the spec keeps the last write" }, { text: "rename it" }, { text: "  " }] });
-  assert.match(report, /^Review budget used: 3 of 3 fix rounds, 2 open findings\./);
-  assert.deepEqual(report.split("\n").slice(1), ["- R4-1 (blocker): P1 finding with its evidence", "- R4-2 (should): P2 finding with its evidence",
-    "Builder's side (declined, with reasons):", "- the save drops a write — reason: the spec keeps the last write", "- rename it — reason: none given"]);
-  const many = budgetReport({ rounds: 3, limit: 3, open: Array.from({ length: 7 }, () => finding("P2")), declined: Array.from({ length: 6 }, (_, index) => ({ text: `d${index}`, reason: "r" })) });
-  assert.match(many, /^- … and 2 more$/m);
-  assert.match(many, /^- … and 1 more$/m);
-  assert.doesNotMatch(budgetReport({ rounds: 3, limit: 3, open }), /Builder's side/, "no declined finding, no builder's side");
-});
-
 test("second-look rows: ids say second look; the outcome says what the landing did with each finding", () => {
   const should = finding("P2", { text: "a.ts:1 P2 a should" }), nit = finding("P3", { text: "b.ts:2 P3 a nit" }), blocker = finding("P1", { text: "c.ts:3 P1 a blocker" });
   assert.deepEqual(secondLookRows([should, nit, blocker], { waived: [blocker] }), [
@@ -343,27 +277,6 @@ test("second-look rows: ids say second look; the outcome says what the landing d
     { id: "SL-2", severity: "nit", outcome: "follow-up, nit (second look): b.ts:2 P3 a nit" },
     { id: "SL-3", severity: "blocker", outcome: "open, waived by the lead (second look): c.ts:3 P1 a blocker" }]);
   assert.deepEqual(secondLookRows([]), []);
-});
-
-// TOOLS-105, TOOLS-106 and the carried-reason gap of TOOLS-107.
-test("a ticket's risk is read from its whole text (title, goal, Done when, an Orbit card's description), but not its Files list or the follow-ups kit pr adds later", t => {
-  const dir = mkdtempSync(join(tmpdir(), "kit-risk3-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-  git("init", "-q", "-b", "main"); writeFileSync(join(dir, "a"), "1\n"); git("add", "."); git("commit", "-qm", "base");
-  const risky = (name: string, text: string) => { writeFileSync(join(dir, name), text); return branchRisk({ root: dir, base: "main", ticket: name, settings: {} }); };
-  // A card brief: no Goal heading, the risk sits in the description and its Done when line.
-  const card = (body: string, title = "Tidy the saver") => `---\ntitle: ${title}\norbit: TOOLS-1\n---\n\nOrbit card TOOLS-1\n\n${body}`;
-  assert.equal(risky("card1.md", card("Make the saver tidier.\nDone when:\n- no data loss under concurrent saves\n\n## Files\n- `src/ui/saver.ts`\n")).risky, true, "Done when");
-  assert.equal(risky("card2.md", card("Next step (fleet): the saver can lose data when two saves race.\n\n## Files\n- `src/ui/saver.ts`\nDone when: it is tidy\n")).risky, true, "the description");
-  assert.equal(risky("file.md", "---\ntitle: Tidy the saver\n---\n\n## Files\n- `src/ui/saver.ts`\n\n## Done when\n- the saver survives a race condition\n").risky, true, "a ticket file's Done when");
-  assert.match(risky("card1.md", card("Done when:\n- no data loss\n")).reasons.join(), /text mentions "data loss"/);
-  assert.equal(risky("calm.md", card("Make the saver tidier.\nDone when:\n- the button is blue\n\n## Files\n- `src/ui/saver.ts`\n")).risky, false);
-  // The Files list is names, not words; and what kit pr writes under "## Done (date)" never counts.
-  assert.equal(risky("files.md", card("Make it blue.\nDone when: blue\n\n## Files\n- the authentication note in docs\n")).risky, false);
-  assert.equal(risky("plain.md", card("Make it blue.\nDone when: blue\n\n## Done\n\n### Follow-ups\n- a finding about authentication\n")).risky, false, "the builder's plain ## Done holds follow-ups too");
-  assert.equal(risky("order.md", card("Make it tidy.\n\n## Files\n- `src/ui/saver.ts`\nDone when: no data loss\n")).risky, true, "a Done when line after the Files list still counts");
-  assert.equal(risky("done.md", card("Make it blue.\nDone when: blue\n\n## Done (2026-11-09)\n\n### Follow-ups\n- a finding about authentication\n")).risky, false);
 });
 
 test("a lead's review answers the builder's rounds of the same branch (another owner's folder), and only that branch's", t => {
@@ -429,21 +342,6 @@ test("a long reason on a \"still open\" mark is cut, so the brief line still hol
   assert.match(carried.text, /^R1-2 still open: (?:because ){10,}/, "the reason is still there, cut");
 });
 
-test("a card brief's risk stops at its \"### Review follow-ups\": review notes added later never raise the limit from 3 to 5", t => {
-  const dir = mkdtempSync(join(tmpdir(), "kit-risk4-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => spawnSync("git", ["-C", dir, "-c", "user.name=T", "-c", "user.email=t@t", ...args], { encoding: "utf8" });
-  git("init", "-q", "-b", "main"); writeFileSync(join(dir, "a"), "1\n"); git("add", "."); git("commit", "-qm", "base");
-  const risky = (name: string, text: string) => { writeFileSync(join(dir, name), text); return branchRisk({ root: dir, base: "main", ticket: name, settings: {} }); };
-  const card = (body: string) => `---\ntitle: Tidy the saver\norbit: TOOLS-1\n---\n\nOrbit card TOOLS-1\n\nMake the saver tidier.\nDone when:\n- the button is blue\n${body}`;
-  const notes = "\n### Review follow-ups\n\n- Spec (P3): P3: a cosmetic point about authentication, data loss and a race condition.\n";
-  assert.equal(risky("calm.md", card(notes)).risky, false, "review notes under the brief never count");
-  assert.equal(risky("both.md", card(`${notes}\n### UX follow-ups\n\n- UX (looks off): F-1 S1: a hint about security\n`)).risky, false);
-  // What comes before the notes still counts, and so does a card with no notes.
-  assert.equal(risky("before.md", `${card("")}- no data loss under concurrent saves\n${notes}`).risky, true, "the card's own Done when, above the notes");
-  assert.equal(risky("none.md", card("- no data loss\n")).risky, true);
-});
-
 test("waiver: names by id anywhere in the text, or by a leading count; ids win; a bare reason names nothing", () => {
   const open = [{ id: "R1-1" }, { id: "R1-10" }, { id: "SL-1" }];
   assert.deepEqual(waiverCheck("R1-1 and SL-1: accepted", open), { mode: "ids", unnamed: [{ id: "R1-10" }] });
@@ -477,58 +375,6 @@ test("waiver: a carried finding is named by its newest id or by an id the ledger
   assert.deepEqual(waiverCheck("R1-1 and SL-1", open).unnamed, []);
   assert.deepEqual(waiverCheck("R3-1", open).unnamed.map((item: { id: string }) => item.id), ["SL-1"]);
   assert.match(waiverRefusal({ mode: "ids", open: [open[0]] }), /^- R3-1 \(the ledger's R1-1\) \(no severity\): x$/m);
-});
-
-// TOOLS-287: the fix rounds come from the review records: every earlier review that left a finding above a nit.
-test("fix rounds done: earlier reviews with a finding above a nit, Claude's rounds and second looks, one per head", () => {
-  const should = [finding("P2")], record = (head: string, findings: unknown[]) => ({ head, findings });
-  assert.equal(fixRoundsDone([]), 0);
-  assert.equal(fixRoundsDone([record("a", should)]), 0, "the review being weighed is no fix round yet");
-  assert.equal(fixRoundsDone([record("a", should), record("b", [finding("P1")]), record("c", should), record("d", should)]), 3);
-  // A clean or nits-only round called for no fix.
-  assert.equal(fixRoundsDone([record("a", []), record("b", [finding("P3"), gap]), record("c", []), record("d", should)]), 0);
-  // Earlier second looks count, once per head, and not again where Claude's round at that head already counted.
-  assert.equal(fixRoundsDone([record("c", [])], [record("a", should), record("a", should), record("b", should)]), 2);
-  assert.equal(fixRoundsDone([record("a", should), record("c", [])], [record("a", should), record("b", [finding("P3")])]), 1);
-  // Two rounds at one head (a decline, or a lead's round at the builder's last head) are one round; one at the head being weighed is none.
-  assert.equal(fixRoundsDone([record("a", should), record("b", should), record("c", should), record("c", should)]), 2);
-  assert.equal(fixRoundsDone([record("a", should), record("a", should), record("b", should)]), 1);
-  // An old record that saved no head counts one round by itself.
-  assert.equal(fixRoundsDone([{ findings: should }, { findings: should }, record("c", should)]), 2);
-  // Reviews at heads that already landed (an earlier branch of the same name) count none, Claude's and second looks alike.
-  const landed = (head: string) => ["a", "b"].includes(head);
-  assert.equal(fixRoundsDone([record("a", should), record("b", should), record("c", should), record("d", should)], [record("b", should), record("e", should)], landed), 2);
-});
-
-test("earlier second looks of a branch: only marked ones that came back, for this branch, at heads before the current one", t => {
-  const dir = mkdtempSync(join(tmpdir(), "kit-looks-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const git = (...args: string[]) => spawnSync("git", ["-C", dir, ...args], { encoding: "utf8" }).stdout.trim();
-  git("init", "-q"); git("config", "user.email", "k@example.com"); git("config", "user.name", "K");
-  const heads = ["one", "two", "three"].map(name => { writeFileSync(join(dir, "f.txt"), name); git("add", "."); git("commit", "-qm", name); return git("rev-parse", "HEAD"); });
-  git("checkout", "-q", "-b", "side", heads[0]); writeFileSync(join(dir, "f.txt"), "side"); git("commit", "-qam", "side");
-  const sideHead = git("rev-parse", "HEAD");
-  const reviews = join(dir, ".scratch/reviews");
-  const look = (owner: string, name: string, head: string, mark: Record<string, unknown>) => {
-    const folder = join(reviews, owner, name); mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "refs.txt"), `${head}\nbase\n`);
-    writeFileSync(join(folder, "result.md"), "REVIEW_STATUS: complete\nDefects:\n- Spec: f.txt:1 P2 a should.\n");
-    writeFileSync(join(folder, "second-look.json"), JSON.stringify(mark));
-  };
-  look("a", "1", heads[0], { ok: true, branch: "main" });
-  look("b", "2", heads[1], { ok: true, branch: "main" });
-  look("a", "3", heads[2], { ok: true, branch: "main" });
-  look("a", "4", heads[1], { ok: false, branch: "main" });
-  look("a", "5", heads[1], { ok: true, branch: "other" });
-  look("a", "6", sideHead, { ok: true, branch: "main" });
-  // A report kit cannot read (no REVIEW_STATUS) is no review that asked for a fix, even marked as come back.
-  look("a", "7", heads[1], { ok: true, branch: "main" });
-  writeFileSync(join(reviews, "a", "7", "result.md"), "the model wrote something else\n");
-  const found = earlierSecondLooks(reviews, { branch: "main", head: heads[2], root: dir });
-  assert.deepEqual(found.map((item: { head: string }) => item.head).sort(), [heads[0], heads[1]].sort());
-  assert.equal(found[0].findings[0].severity, "P2");
-  assert.deepEqual(earlierSecondLooks(join(dir, "missing"), { branch: "main", head: heads[2], root: dir }), []);
-
 });
 
 test("a waiver given as several reasons: ids anywhere in any of them, and counts that start each one add up", () => {
@@ -575,24 +421,7 @@ test("a re-cut after dev changed answers the review of the earlier release cut: 
   assert.equal(findPreviousReview(parent, { head: second, base: main, root: dir, branch: "release/cut" }), null);
 });
 
-test("the fix rounds count across re-cuts of one release: second looks at an earlier cut count, a later cut does not (TOOLS-310)", t => {
-  const { dir, first, second, other } = releaseRepo(t);
-  const reviews = join(dir, ".scratch/reviews");
-  const look = (name: string, head: string) => {
-    const folder = join(reviews, "lead", name); mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "refs.txt"), `${head}\nbase\n`);
-    writeFileSync(join(folder, "result.md"), "REVIEW_STATUS: complete\nDefects:\n- Spec: d:1 P2 a should.\n");
-    writeFileSync(join(folder, "second-look.json"), JSON.stringify({ ok: true, branch: "release/cut" }));
-  };
-  look("1", first); look("2", other);
-  const found = earlierSecondLooks(reviews, { branch: "release/cut", head: second, root: dir });
-  assert.deepEqual(found.map((item: { head: string }) => item.head), [first]);
-  assert.equal(fixRoundsDone([{ head: first, findings: [finding("P2")] }, { head: second, findings: [finding("P2")] }], found), 1, "the earlier cut is one fix round");
-  // A later cut is never an earlier one of an older cut.
-  assert.deepEqual(earlierSecondLooks(reviews, { branch: "release/cut", head: first, root: dir }), []);
-});
-
-test("a cut of a release that went out is never an earlier cut of the next release: its looks and review stay with it (TOOLS-310)", t => {
+test("a cut of a release that went out is never an earlier cut of the next release: its review stays with it (TOOLS-310)", t => {
   const { dir, git, first, second } = releaseRepo(t);
   // The second cut lands on main; the next release is cut from a newer dev, with the new main merged in.
   git("checkout", "-q", "main"); git("merge", "-q", "--ff-only", second);
@@ -600,13 +429,41 @@ test("a cut of a release that went out is never an earlier cut of the next relea
   git("checkout", "-q", "dev"); writeFileSync(join(dir, "d"), "dev 3\n"); git("commit", "-qam", "landed three");
   git("checkout", "-q", "--detach", "dev"); git("merge", "-q", "--no-edit", "-m", "Merge origin/main into the release cut", released);
   const next = git("rev-parse", "HEAD");
-  const reviews = join(dir, ".scratch/reviews"), folder = join(reviews, "lead", "1"); mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "refs.txt"), `${first}\nbase\n`);
-  writeFileSync(join(folder, "result.md"), "REVIEW_STATUS: complete\nDefects:\n- Spec: d:1 P2 a should.\n");
-  writeFileSync(join(folder, "second-look.json"), JSON.stringify({ ok: true, branch: "release/cut" }));
-  assert.deepEqual(earlierSecondLooks(reviews, { branch: "release/cut", head: next, root: dir, base: released }), []);
   const parent = join(dir, "reviews"), claude = join(parent, "20261116T100000Z"); mkdirSync(claude, { recursive: true });
   writeFileSync(join(claude, "refs.txt"), `${first}\n${released}\n`);
   writeFileSync(join(claude, "findings.json"), JSON.stringify({ round: 1, branch: "release/cut", model: "m", head: first, findings: withIds([finding("P2")], 1) }));
   assert.equal(findPreviousReview(parent, { head: next, base: released, root: dir, branch: "release/cut" }), null);
+});
+
+test("unused review-count cap helpers are removed while old record readers stay intact", async t => {
+  const [loopMod, findingsMod, recordsMod] = await Promise.all([
+    import("../review-loop.mjs"),
+    import("../review-findings.mjs"),
+    import("../review-records.mjs"),
+  ]);
+  for (const name of ["budgetReport", "fixRoundsDone", "branchRisk", "riskyChange"]) {
+    assert.equal(Object.hasOwn(loopMod, name), false, `review-loop.mjs must not export dead ${name}`);
+  }
+  for (const name of ["FIX_ROUNDS", "afterFixRounds", "completedFixRounds"]) {
+    assert.equal(Object.hasOwn(findingsMod, name), false, `review-findings.mjs must not export dead ${name}`);
+  }
+  for (const name of ["earlierSecondLooks", "gptLookDone"]) {
+    assert.equal(Object.hasOwn(recordsMod, name), false, `review-records.mjs must not export dead ${name}`);
+  }
+  // Old saved records (pre-TOOLS-682 findings.json without finding ids, legacy declined & second-look.json fields) still load.
+  const dir = mkdtempSync(join(tmpdir(), "kit-legacy-records-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const r1 = join(dir, "20261101T100000Z");
+  mkdirSync(r1, { recursive: true });
+  writeFileSync(join(r1, "findings.json"), JSON.stringify({
+    round: 1, model: "claude-opus-5-4", head: "a".repeat(40),
+    declined: [{ text: "old nit", reason: "accepted" }],
+    findings: [{ group: "Spec", severity: "P2", kind: "fault", text: "legacy finding without id" }],
+  }));
+  writeFileSync(join(r1, "result.md"), "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P2 legacy finding without id\n");
+  const chain = reviewChain(r1);
+  assert.equal(chain.length, 1);
+  assert.equal(chain[0].findings[0].id, "R1-1");
+  assert.deepEqual(chain[0].declined, [{ text: "old nit", reason: "accepted" }]);
+  assert.deepEqual(ledgerRows(chain), [{ id: "R1-1", severity: "should", outcome: "open at the end" }]);
 });

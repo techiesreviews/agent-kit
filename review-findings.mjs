@@ -1,22 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { resolve } from "node:path";
-
-export const FIX_ROUNDS = 3;
-export const afterFixRounds = rounds => rounds >= FIX_ROUNDS;
 
 export function blockingFindings(findings) {
   return findings.filter(item => item.group !== "Validation gaps" && !["P2", "P3"].includes(item.severity));
-}
-
-// Older kit fix versions save rounds in the worktree rather than the main root.
-export function completedFixRounds(directory, fallback = directory) {
-  const folder = existsSync(directory) ? directory : fallback;
-  if (!existsSync(folder)) return 0;
-  const pending = resolve(folder, "pending.json");
-  const round = existsSync(pending) ? JSON.parse(readFileSync(pending, "utf8")).round : null;
-  return readdirSync(folder, { withFileTypes: true }).filter(entry => entry.isFile() &&
-    /^round-[1-9]\d*\.md$/.test(entry.name) && Number(entry.name.slice(6, -3)) !== round).length;
 }
 
 // A ticket-only descendant preserves review coverage, including findings-bearing reviews.

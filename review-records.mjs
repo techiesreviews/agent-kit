@@ -7,11 +7,9 @@
 // - run.log and diff.patch: the run's log and the reviewed diff
 // kit review saves records (saveReview, markSecondLook) and kit pr asks them questions: which review covers this head,
 // the chain of rounds, which second looks ran. The loop's rules on what a finding means stay in review-loop.mjs.
-import { spawnSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
 import { writeAtomic } from "./atomic-write.mjs";
-import { lookFamily } from "./model-names.mjs";
 import { openFindings, reviewCoversHead, sameReviewPatch } from "./review-findings.mjs";
 import { inHistory, isAncestorOf, isNit, parseMarks } from "./review-loop.mjs";
 
@@ -72,11 +70,6 @@ export function reviewIncomplete(folder) {
 
 // A record's refs.txt as [reviewed head, reviewed base], each line trimmed; throws as readFileSync does when it is missing.
 const readRefs = folder => readFileSync(join(folder, "refs.txt"), "utf8").split(/\r?\n/).map(line => line.trim());
-
-// Every owner's record folders under `reviews`, owner by owner in the order readdirSync gives.
-const everyRecordFolder = reviews => readdirSync(reviews, { withFileTypes: true }).filter(entry => entry.isDirectory())
-  .flatMap(owner => readdirSync(join(reviews, owner.name), { withFileTypes: true }).filter(entry => entry.isDirectory())
-    .map(entry => join(reviews, owner.name, entry.name)));
 
 // The builder's declined findings a findings record saved (text, reason, round); a malformed entry is dropped.
 const savedDeclined = record => (Array.isArray(record.declined) ? record.declined : []).filter(entry => entry && typeof entry.text === "string" && entry.text.trim());
@@ -213,58 +206,4 @@ export function reviewChain(folder) {
     current = record.previous ? join(dirname(current), record.previous) : null;
   }
   return chain;
-}
-
-/**
- * The branch's earlier second looks that came back, under any owner in `reviews`: each one marked for `branch` whose
- * reviewed head is an ancestor of `head` (or an earlier cut of the same release, given `base`) and not `head` itself. kit pr passes the head Claude's review saw, which a review
- * reused after a rebase with the same patch keeps, so the count survives that rebase until the next commit (then, like Claude's
- * rounds, it starts again); a rebase that changes the patch, or one in the docs tier (no Claude review), starts it again at once.
- * Returns [{ head, findings }] with the findings its result.md left open; a result.md kit cannot read counts no round.
- */
-export function earlierSecondLooks(reviews, { branch, head, root, base }) {
-  if (!branch || !head || !existsSync(reviews)) return [];
-  const looks = [];
-  for (const folder of everyRecordFolder(reviews)) {
-    try {
-      const mark = secondLookMark(folder);
-      if (mark?.ok !== true || mark.branch !== branch) continue;
-      const [looked] = readRefs(folder);
-      if (!/^[0-9a-f]{7,64}$/.test(looked) || looked === head) continue;
-      if (!inHistory(root, looked, head, base)) continue;
-      // A report kit cannot read stands for a blocker when it is weighed, but it is no review that asked for a fix.
-      const report = openFindings(readReviewReport(folder));
-      if (report.readable) looks.push({ head: looked, findings: report.findings });
-    } catch { /* Not a second look of this branch's history, or unreadable: it counts no round. */ }
-  }
-  return looks;
-}
-
-// The commits of `head` whose patch is not in `upstream` (git cherry's "+" lines), or null when git fails.
-function cherryPlus(root, upstream, head) {
-  const run = spawnSync("git", ["-C", root, "cherry", upstream, head], { encoding: "utf8" });
-  return run.status === 0 ? run.stdout.split("\n").filter(line => line.startsWith("+ ")).map(line => line.slice(2).trim()) : null;
-}
-
-/**
- * The PR's GPT second look that already ran (a mark that came back, for `pr` or `branch`, under any owner), or null.
- * The cost guard: one GPT second look per PR. A branch match counts unless both name a PR, and only when the look's own
- * work (its HEAD's commits not in `base`, by patch) is all in `head`, by commit or by patch, so a rebase keeps it, while an
- * earlier PR on a branch name that comes back (its work already in the base, or never in this branch) leaves the new PR
- * its own GPT look. A look whose refs.txt cannot be read never counts: GPT looks again.
- */
-export function gptLookDone(reviews, { pr, branch, root, head, base }) {
-  if (!existsSync(reviews)) return null;
-  for (const folder of everyRecordFolder(reviews).sort().reverse()) {
-    const mark = secondLookMark(folder);
-    if (mark?.ok !== true || lookFamily(mark.model) !== "gpt") continue;
-    if (pr && mark.pr === pr) return folder;
-    if (!branch || mark.branch !== branch || (pr && mark.pr)) continue;
-    let looked = "";
-    try { [looked] = readRefs(folder); } catch { continue; }
-    if (!/^[0-9a-f]{7,64}$/.test(looked)) continue;
-    const own = cherryPlus(root, base, looked), missing = cherryPlus(root, head, looked);
-    if (own?.length && missing && own.every(commit => !missing.includes(commit))) return folder;
-  }
-  return null;
 }
