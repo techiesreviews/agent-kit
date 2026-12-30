@@ -57,26 +57,59 @@ function withoutNotes(text, generated, current) {
   return kept.join("\n").replace(/^\n+|\n+$/g, "");
 }
 
-function stripSummary(intro, generatedSummary, current) {
+function stripSummary(intro, generatedSummary, current, previousSummary) {
   if (current && typeof generatedSummary === "string") {
     const section = [...intro.matchAll(/^## Summary\n+([\s\S]*?)(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
     if (!section) return intro;
-    const expectedRaw = generatedSummary.split("\n").filter(Boolean);
-    const expected = new Set([
-      ...expectedRaw,
-      ...expectedRaw.map(line => line.replaceAll("<!--", "&lt;!--")),
-    ]);
+    const escape = line => line.replaceAll("<!--", "&lt;!--");
     const sync = generatedSummary.startsWith("This joins origin/");
-    const isGenerated = line => expected.has(line) || morePattern.test(line) || (sync && /^This joins origin\/[^\n]*$/.test(line));
+    const countLines = text => {
+      const counts = new Map();
+      if (typeof text !== "string") return counts;
+      for (const raw of text.split("\n").filter(Boolean)) {
+        const key = escape(raw);
+        counts.set(key, (counts.get(key) ?? 0) + 1);
+      }
+      return counts;
+    };
+    const priorText = typeof previousSummary === "string" ? previousSummary : previousSummary?.summary;
+    const hasPrior = typeof priorText === "string" && priorText.length > 0;
+    const priorExact = typeof previousSummary === "string" ? true : Boolean(previousSummary?.exact);
+    // When we have a proven previous remote tip, compare against what that tip could have generated;
+    // otherwise fall back to this run's summary and fail closed on any unmatched bullet.
+    const sourceCounts = hasPrior ? countLines(priorText) : countLines(generatedSummary);
     const lines = section[1].replace(/\n+$/, "").split("\n");
     const nonEmpty = lines.filter(Boolean);
-    const unmatched = nonEmpty.filter(line => !isGenerated(line));
-    const missingExpected = sync ? [] : expectedRaw.filter(line => !nonEmpty.includes(line) && !nonEmpty.includes(line.replaceAll("<!--", "&lt;!--")));
-    // Any unmatched bullet when the summary is missing current commits or has no matching generated line is ambiguous
-    // (e.g., an amended or squashed commit subject vs an author bullet): fail closed before any GitHub write.
-    if (unmatched.some(line => line.startsWith("- ")) && (missingExpected.length > 0 || !nonEmpty.some(isGenerated))) ambiguous();
-    if (!nonEmpty.some(isGenerated)) return intro;
-    const remaining = lines.filter(line => !isGenerated(line)).join("\n").replace(/^\n+|\n+$/g, "");
+    const hasMore = nonEmpty.some(line => morePattern.test(line));
+    const used = new Map();
+    const generatedFlags = lines.map(line => {
+      if (!line) return false;
+      if (morePattern.test(line)) return true;
+      if (sync && /^This joins origin\/[^\n]*$/.test(line)) return true;
+      const key = escape(line);
+      const limit = sourceCounts.get(key) ?? 0;
+      const seen = used.get(key) ?? 0;
+      if (seen < limit) {
+        used.set(key, seen + 1);
+        return true;
+      }
+      return false;
+    });
+    const anyGenerated = generatedFlags.some(Boolean);
+    const remainingLines = lines.filter((_, i) => !generatedFlags[i]);
+    const unmatched = remainingLines.filter(Boolean);
+    const unmatchedBullet = unmatched.some(line => line.startsWith("- "));
+    const coversAll = () => {
+      if (!sourceCounts.size) return false;
+      for (const [key, count] of sourceCounts) {
+        if ((used.get(key) ?? 0) < count) return false;
+      }
+      return true;
+    };
+    // Keep unmatched bullets only when every bullet of an exact, non-truncated proven prior tip is accounted for;
+    // otherwise fail closed so squashed/amended subjects, changed bases or unproven provenance never leak or drop edits.
+    if (unmatchedBullet && (hasMore || !anyGenerated || !hasPrior || !priorExact || !coversAll())) ambiguous();
+    const remaining = remainingLines.join("\n").replace(/^\n+|\n+$/g, "");
     const before = intro.slice(0, section.index).replace(/\n+$/, "");
     const after = intro.slice(section.index + section[0].length).replace(/^\n+/, "");
     return [before, remaining, after].filter(Boolean).join("\n\n");
@@ -87,7 +120,7 @@ function stripSummary(intro, generatedSummary, current) {
 
 // Remove only the lines Kit wrote. A heading or blank line need not separate
 // the author's next paragraph from the last check, credit or review.
-export function humanSections(body, publicTitle, generatedSummary) {
+export function humanSections(body, publicTitle, generatedSummary, previousSummary) {
   const text = body.replace(/\r\n?/g, "\n");
   const reviewBlock = /^<!-- review-loop -->\n([\s\S]*?)^<!-- \/review-loop -->$/gm;
   const blocks = [...text.matchAll(reviewBlock)];
@@ -114,7 +147,7 @@ export function humanSections(body, publicTitle, generatedSummary) {
       if (label === publicTitle || /^[A-Z][A-Z0-9_]*-\d+$/.test(label) || / \(.+\.md\)$/.test(label)) return "";
       ambiguous();
     });
-    intro = stripSummary(intro, generatedSummary, current);
+    intro = stripSummary(intro, generatedSummary, current, previousSummary);
     const lines = before.slice(start + tests[0][0].length).split("\n");
     let i = 1;
     while (/^(?:Feature list|UX check): /.test(lines[i])) i++;

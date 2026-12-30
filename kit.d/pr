@@ -1071,6 +1071,8 @@ async function main(args) {
     // Lease every push against what we knew of the PR branch before our own fetch (empty: must not exist),
     // then against our own last push, so a colleague's push to the branch is never overwritten.
     let pushed = (await execute("guards", "git", ["rev-parse", "--verify", "-q", `refs/remotes/origin/${branch}`])).text.trim();
+    const previousPushed = pushed;
+    const previousBase = (await execute("guards", "git", ["rev-parse", "--verify", "-q", `refs/remotes/origin/${flags.base}`])).text.trim();
     const own = flags.ticket ? ownSubjects(flags.ticket) : [];
     // The PR's subjects up to `commit`, oldest first; one of kit's own ticket commits on top carries the line as "this commit".
     const subjectsTo = (commit, carrier) => {
@@ -1489,14 +1491,37 @@ async function main(args) {
       const refusal = queue ? await queueRefusal(names) : "";
       if (refusal) throw new Error(refusal);
     }
-    await push();
-    const existing = JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number,title,body"]));
+    // Proven summary from the previous remote branch tip (before our push).
+    // `exact` is true only when origin/<base> did not move and is still an ancestor of that tip.
+    const previousSummaryFor = async commit => {
+      if (flags.syncMain || !commit || !/^[a-f0-9]{40,64}$/i.test(commit)) return undefined;
+      const currentBase = (await execute("body", "git", ["rev-parse", "--verify", "-q", `refs/remotes/origin/${flags.base}`])).text.trim();
+      const logged = await execute("body", "git", ["log", "--reverse", "--format=%s", `origin/${flags.base}..${commit}`]);
+      if (logged.status !== 0) return undefined;
+      const prior = logged.text.split(/\r?\n/).filter(subject => subject && !(flags.release && subject === joined));
+      if (!prior.length) return undefined;
+      const exact = Boolean(previousBase) && previousBase === currentBase && await isAncestor("body", currentBase, commit);
+      return { summary: prior.map(subject => `- ${subject}`).join("\n"), exact };
+    };
+    // Verify the push lease before touching GitHub, so a foreign push fails at `push` with zero gh calls.
+    await git("push", ["push", "--dry-run", ...pushArgs().slice(1)]);
+    const previousSummary = await previousSummaryFor(previousPushed);
+    const readExisting = async () => JSON.parse(await gh("open", ["pr", "list", "--head", branch, "--base", flags.base, "--state", "open", "--json", "number,title,body"]));
+    // Preflight any existing PR description BEFORE pushing or writing externally, so ambiguous bodies stop cleanly.
+    const existing = await readExisting();
     number = existing[0]?.number;
+    if (number) {
+      publicTitle = existing[0].title;
+      kept = humanSections(existing[0].body ?? "", publicTitle, summary, previousSummary);
+    }
+    await push();
     // `gh pr edit` fails on this repo: it queries the retired Projects (classic) field
     // (repository.pullRequest.projectCards). The REST endpoint updates only the body.
     if (number) {
-      publicTitle = existing[0].title;
-      kept = humanSections(existing[0].body ?? "", publicTitle, summary);
+      // Re-read the PR after push so concurrent author edits made while pushing are preserved (or fail closed).
+      const latest = (await readExisting()).find(pull => pull.number === number) ?? existing[0];
+      publicTitle = latest.title;
+      kept = humanSections(latest.body ?? "", publicTitle, summary, previousSummary);
       await patchBody("open", number);
     } else {
       await writeBody();
