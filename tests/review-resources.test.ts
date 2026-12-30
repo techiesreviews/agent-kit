@@ -21,6 +21,7 @@ const GIB = 1024 ** 3;
 const MIB = 1024 ** 2;
 const kit = resolve("kit");
 const reviewBin = resolve("kit.d/review");
+const reviewTestBin = resolve("tests/support/review-test-cli.mjs");
 const prBin = resolve("kit.d/pr");
 
 function temp(t: { after: (fn: () => void) => void }, prefix: string) {
@@ -511,4 +512,48 @@ test("in-process review and second look defer visibly to GM when busy/unknown, c
   const invoked = readFileSync(callsLog, "utf8").trim().split("\n");
   assert.equal(invoked.length, 3);
   assert.ok(readdirSync(join(repo, ".scratch/reviews/gm-resource")).length >= 3);
+});
+
+test("review CLI entry points use process.exitCode to flush piped stdout and exit cleanly without hanging", t => {
+  for (const file of [reviewBin, reviewTestBin]) {
+    const source = readFileSync(file, "utf8");
+    assert.doesNotMatch(source, /\bprocess\.exit\s*\(/, `${file} must not call process.exit()`);
+    assert.match(source, /\bprocess\.exitCode\s*=/, `${file} must set process.exitCode`);
+  }
+
+  const { repo, bin, state, codexHome } = makeTempRepo(t, "kit-res-flush-");
+  const baseEnv = {
+    ...kitEnv(),
+    PATH: `${bin}:${kitEnv().PATH}`,
+    KIT_ROOT: repo,
+    KIT_MAIN_ROOT: repo,
+    CODEX_HOME: codexHome,
+    XDG_STATE_HOME: state,
+    ASE_OWNER: "gm-resource",
+    ASE_KEY_GUARD: "off",
+  };
+
+  for (const entry of [reviewBin, reviewTestBin]) {
+    const help = spawnSync(entry, ["--help"], { cwd: repo, env: baseEnv, encoding: "utf8", timeout: 10_000 });
+    assert.equal(help.signal, null, `${entry} --help hung`);
+    assert.equal(help.status, 0, help.stdout + help.stderr);
+    assert.match(help.stdout, /^Usage: kit review /);
+    assert.match(help.stdout, /any other paid OpenCode model is refused\.\n$/);
+
+    const invalid = spawnSync(entry, ["--bogus-flag"], { cwd: repo, env: baseEnv, encoding: "utf8", timeout: 10_000 });
+    assert.equal(invalid.signal, null, `${entry} invalid option hung`);
+    assert.equal(invalid.status, 2, invalid.stdout + invalid.stderr);
+    assert.match(invalid.stdout, /^RESULT: fail Invalid option: --bogus-flag evidence none\n$/m);
+  }
+
+  // Full review + second-look runs through the test CLI over piped stdout: final RESULT line flushes and process exits cleanly.
+  const mainRun = spawnSync(reviewTestBin, ["--base", "HEAD~1"], { cwd: repo, env: baseEnv, encoding: "utf8", timeout: 10_000 });
+  assert.equal(mainRun.signal, null, "main review CLI hung");
+  assert.equal(mainRun.status, 0, mainRun.stdout + mainRun.stderr);
+  assert.match(mainRun.stdout, /^RESULT: ok review .* evidence .*\n$/m);
+
+  const secondRun = spawnSync(reviewTestBin, ["--base", "HEAD~1", "--second-look"], { cwd: repo, env: baseEnv, encoding: "utf8", timeout: 10_000 });
+  assert.equal(secondRun.signal, null, "second-look review CLI hung");
+  assert.equal(secondRun.status, 0, secondRun.stdout + secondRun.stderr);
+  assert.match(secondRun.stdout, /^RESULT: ok review .* evidence .*\n$/m);
 });
