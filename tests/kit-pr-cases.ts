@@ -103,7 +103,13 @@ if (tool === "fake-kit" && action === "specs" && env.FAKE_SPECS) {
 }
 if (tool === "fake-kit") console.log("RESULT: ok " + args[0] + " " + (env.FAKE_OUTPUT || "done"));
 else if (tool === "gh") {
-  if (action === "pr-list") console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, title: env.FAKE_TITLE, body: env.FAKE_BODY || "" }]) : "[]");
+  if (action === "pr-list") {
+    const path = env.FAKE_CALLS + ".lists";
+    const count = (existsSync(path) ? Number(readFileSync(path, "utf8")) : 0) + 1;
+    writeFileSync(path, String(count));
+    const body = count >= 2 && env.FAKE_BODY_SECOND !== undefined ? env.FAKE_BODY_SECOND : (env.FAKE_BODY || "");
+    console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, title: env.FAKE_TITLE, body }]) : "[]");
+  }
   else if (action === "pr-create") console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
   else if (action === "repo-view") {
     // FAKE_REPO_ERROR: gh cannot name the repo.
@@ -5869,11 +5875,11 @@ if (mine()) test("a gh that changes kit pr's program links stops kit pr at its n
     const tmp = join(f.dir, "tmp"); mkdirSync(tmp);
     const result = f.run([], { TMPDIR: tmp, FAKE_GH_SWAP: "1", FAKE_EXISTING: existing });
     assert.equal(result.status, 1, result.stdout + result.stderr);
-    // The branch was pushed before the read. No create, edit, comment, queue or merge may follow it.
+    // The preflight pr list runs before pushing; no push, create, edit, comment, queue or merge may follow a tampered gh.
     const calls = f.calls();
     assert.deepEqual(calls.filter(call => call.tool === "gh").map(call => call.args.slice(0, 2)), [["pr", "list"]]);
     assert.equal(calls.at(-1)?.tool, "gh");
-    assert.equal(f.gitAt(f.origin, "rev-parse", "feature/kit-pr"), f.head);
+    assert.equal(f.gitAt(f.origin, "branch", "--list", "feature/kit-pr"), "");
     assert.match(result.stdout, /^RESULT: fail open: kit pr's own link to git \(\S+\/kit-pr-programs-[^/]+\/git\) was changed while it ran; run kit pr again$/m);
   }
 });
@@ -6570,9 +6576,19 @@ if (mine()) test("retries keep author paragraphs between generated lines and rej
     "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n\n" +
     "Second look by opencode/deepseek-v4.1-flash-free (OpenCode, free).\n\nFindings ledger: none.\n<!-- /review-loop -->",
     undefined, "- First\n- Second"), "Author note.");
-  assert.equal(humanSections("## Summary\n\n- First\n- Second\n- Author bullet\n\n" + current, undefined, "- First\n- Second"), "- Author bullet");
+  // Proven prior summary allows keeping author bullets across retries, new commits, squashes and amends; unproven provenance fails closed.
+  assert.equal(humanSections("## Summary\n\n- First\n- Second\n- Author bullet\n\n" + current, undefined, "- First\n- Second", { summary: "- First\n- Second", exact: true }), "- Author bullet");
+  assert.equal(humanSections("## Summary\n\n- First\n- Second\n- Author bullet\n\n" + current, undefined, "- First\n- Second\n- Third", { summary: "- First\n- Second", exact: true }), "- Author bullet");
+  assert.equal(humanSections("## Summary\n\n- First\n- Second\n\n" + current, undefined, "- First", { summary: "- First\n- Second", exact: true }), "");
+  assert.equal(humanSections("## Summary\n\n- Fix\n- Fix\n\n" + current, undefined, "- Fix", { summary: "- Fix\n- Fix", exact: true }), "");
+  assert.equal(humanSections("## Summary\n\n- Fix\n- Fix\n\n" + current, undefined, "- Fix", { summary: "- Fix", exact: true }), "- Fix");
   assert.equal(humanSections("## Summary\n\n- First\n- Second\n\n" + current, undefined, "- First\n- Second\n- Third"), "");
-  assert.equal(humanSections("## Summary\n\nAuthor's own summary.\n\n" + current, undefined, "- First\n- Second"), "## Summary\n\nAuthor's own summary.");
+  assert.equal(humanSections("## Summary\n\nAuthor's own summary.\n\n" + current, undefined, "- First\n- Second"), "Author's own summary.");
+  assert.throws(() => humanSections("## Summary\n\n- First\n- Second\n- Author bullet\n\n" + current, undefined, "- First\n- Second"), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- First\n- Second\n\n" + current, undefined, "- First"), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- Fix\n- Fix\n\n" + current, undefined, "- Fix"), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- First\n- Second\n\n" + current, undefined, "- Second", { summary: "- Second", exact: false }), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- First\n- …and 1 more commit (git log --oneline aaaaaaaaaaaa..bbbbbbbbbbbb)\n- Extra bullet\n\n" + current, undefined, "- First\n- Second", { summary: "- First\n- Second", exact: true }), /cannot separate/);
   assert.throws(() => humanSections("## Summary\n\n- Old commit\n\n" + current, undefined, "- Amended commit"), /cannot separate/);
   assert.throws(() => humanSections("## Summary\n\n- First\n- Old second\n\n" + current, undefined, "- First\n- Amended second"), /cannot separate/);
   assert.throws(() => humanSections("## Summary\n\n- First\nAuthor note.\n- Old second\n\n" + current, undefined, "- First\n- Amended second"), /cannot separate/);
@@ -6642,58 +6658,148 @@ if (mine()) test("a generated PR survives a retry with a reused review, comments
   assert.ok(f.ghCalls("comment").some(call => call.body === "Merged with 1 waived finding: waived by the lead"));
 });
 
-if (mine()) test("unrecognized old review notes stop a retry before any GitHub write", t => {
+if (mine()) test("unrecognized old review notes stop a retry before pushing or writing to GitHub", t => {
   const f = fixture(t);
   const result = f.run([], { FAKE_EXISTING: "1", FAKE_BODY:
     "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- skill guard: ok\n- repeat guard: ok\n\n" +
     "Follow-ups (non-blocking nits only):\nLOCAL_ONLY_672 or a human paragraph?" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /cannot separate/);
+  assert.equal(f.gitAt(f.origin, "branch", "--list", "feature/kit-pr"), "", "must not push before preflight passes");
   assert.ok(!f.calls().some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
 });
 
-if (mine()) test("retries stop before GitHub writes when amended commits make the old summary ambiguous", t => {
-  // 1. Partly reworded summary after amending the latest commit of a multi-commit branch.
-  const partial = fixture(t);
-  const firstPartial = partial.run(["--no-merge"]);
-  assert.equal(firstPartial.status, 0, firstPartial.stdout + firstPartial.stderr);
-  const partialBody = (partial.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? partial.ghCalls("create")[0].body!)
-    .replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep this human paragraph.");
-  partial.git("commit", "--amend", "-m", "Reworded second change");
-  const startPartial = partial.calls().length;
-  const retryPartial = partial.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: partialBody });
-  assert.equal(retryPartial.status, 1, retryPartial.stdout + retryPartial.stderr);
-  assert.match(retryPartial.stdout, /cannot separate/);
-  assert.ok(!partial.calls().slice(startPartial).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
-
-  // 2. Wholly reworded summary after amending the sole commit on a branch.
-  const whole = fixture(t, { "feature.txt": "v1\n" });
-  const firstWhole = whole.run(["--no-merge"]);
-  assert.equal(firstWhole.status, 0, firstWhole.stdout + firstWhole.stderr);
-  const wholeBody = (whole.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? whole.ghCalls("create")[0].body!)
-    .replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep this whole-amend note.");
-  whole.git("commit", "--amend", "-m", "Completely reworded commit");
-  const startWhole = whole.calls().length;
-  const retryWhole = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: wholeBody });
-  assert.equal(retryWhole.status, 1, retryWhole.stdout + retryWhole.stderr);
-  assert.match(retryWhole.stdout, /cannot separate/);
-  assert.ok(!whole.calls().slice(startWhole).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
-
-  // 3. Once the ambiguous bullet is replaced by the author's prose summary, retry keeps all human text without stale bullets.
-  const clarified = wholeBody.replace("- Scoped change", "Author's own prose summary.");
-  const startClarified = whole.calls().length;
-  const retryClarified = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: clarified });
-  assert.equal(retryClarified.status, 0, retryClarified.stdout + retryClarified.stderr);
-  const clarifiedBodies = whole.calls().slice(startClarified)
+if (mine()) test("retries separate proven prior summaries across squashes, new commits, amends, prose replacements and concurrent edits", t => {
+  const patchBodies = (f: ReturnType<typeof fixture>, from: number) => f.calls().slice(from)
     .filter(call => call.tool === "gh" && call.body && (call.args.includes("PATCH") || call.args[1] === "create"))
     .map(call => call.body!);
-  assert.ok(clarifiedBodies.length >= 1);
-  assert.doesNotMatch(clarifiedBodies[0], /<!-- review-loop -->|waived by the lead|Follow-ups \(/);
-  const finalBody = clarifiedBodies.at(-1)!;
-  assert.match(finalBody, /- Completely reworded commit/);
-  assert.doesNotMatch(finalBody, /- Scoped change/);
-  assert.equal(finalBody.split("Author's own prose summary.").length, 2, finalBody);
-  assert.equal(finalBody.split("Keep this whole-amend note.").length, 2, finalBody);
+
+  // 1. Squash retaining one subject with proven remote tip: strips folded subject cleanly, single Summary, keeps author text once.
+  const squashed = fixture(t);
+  assert.equal(squashed.run(["--no-merge"]).status, 0);
+  const squashedBody = squashed.ghCalls("create")[0].body!.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nAuthor squash note.");
+  squashed.git("reset", "--soft", "HEAD~2");
+  squashed.git("commit", "-m", "First change");
+  const s1 = squashed.calls().length;
+  const squashRetry = squashed.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: squashedBody });
+  assert.equal(squashRetry.status, 0, squashRetry.stdout + squashRetry.stderr);
+  const squashFinal = patchBodies(squashed, s1).at(-1)!;
+  assert.equal((squashFinal.match(/^## Summary$/gm) ?? []).length, 1, squashFinal);
+  assert.match(squashFinal, /- First change/);
+  assert.doesNotMatch(squashFinal, /- Second change/);
+  assert.equal(squashFinal.split("Author squash note.").length, 2, squashFinal);
+
+  // 2. Author bullet inside Summary plus a new commit on retry: keeps author bullet once and adds the new commit subject.
+  const added = fixture(t);
+  assert.equal(added.run(["--no-merge"]).status, 0);
+  const withBullet = added.ghCalls("create")[0].body!.replace("- Second change", "- Second change\n- Author bullet");
+  added.commit("Third change");
+  const s2 = added.calls().length;
+  const addRetry = added.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: withBullet });
+  assert.equal(addRetry.status, 0, addRetry.stdout + addRetry.stderr);
+  const addFinal = patchBodies(added, s2).at(-1)!;
+  assert.equal((addFinal.match(/^## Summary$/gm) ?? []).length, 1, addFinal);
+  assert.match(addFinal, /- First change\n- Second change\n- Third change/);
+  assert.equal(addFinal.split("- Author bullet").length, 2, addFinal);
+
+  // 3. Partial and full amends with proven prior tip replace stale subjects cleanly; unproven or mismatched prior bullets fail closed BEFORE git push and GitHub writes.
+  const partial = fixture(t);
+  assert.equal(partial.run(["--no-merge"]).status, 0);
+  const partialBefore = partial.gitAt(partial.origin, "rev-parse", "refs/heads/feature/kit-pr");
+  const partialOriginal = partial.ghCalls("create")[0].body!.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep amend note.");
+  const partialMismatched = partialOriginal.replace("- Second change", "- Unproven bullet");
+  partial.git("commit", "--amend", "-m", "Reworded second change");
+  const s3 = partial.calls().length;
+  const partialStop = partial.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: partialMismatched });
+  assert.equal(partialStop.status, 1, partialStop.stdout + partialStop.stderr);
+  assert.match(partialStop.stdout, /cannot separate/);
+  assert.equal(partial.gitAt(partial.origin, "rev-parse", "refs/heads/feature/kit-pr"), partialBefore, "remote branch must stay unchanged on ambiguous retry");
+  assert.ok(!partial.calls().slice(s3).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+  // With the authentic body from the proven prior tip, the partial amend updates cleanly without stale bullets.
+  const s3b = partial.calls().length;
+  const partialOk = partial.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: partialOriginal });
+  assert.equal(partialOk.status, 0, partialOk.stdout + partialOk.stderr);
+  const partialFinal = patchBodies(partial, s3b).at(-1)!;
+  assert.equal((partialFinal.match(/^## Summary$/gm) ?? []).length, 1, partialFinal);
+  assert.match(partialFinal, /- First change\n- Reworded second change/);
+  assert.doesNotMatch(partialFinal, /- Second change/);
+  assert.equal(partialFinal.split("Keep amend note.").length, 2, partialFinal);
+
+  // 4. Wholly reworded single commit: unproven prior tip fails closed BEFORE git push; proven prior tip updates cleanly.
+  const whole = fixture(t, { "feature.txt": "v1\n" });
+  const wholeUnprovenBody = "## Summary\n\n- Old unpushed commit\n\n## Tests\n\nTier: full (1 file)\n\n- skill guard: ok\n- repeat guard: ok\n<!-- /kit-tests -->\n\nKeep this whole-amend note.\n";
+  whole.git("commit", "--amend", "-m", "Completely reworded commit");
+  const s4 = whole.calls().length;
+  const wholeStop = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: wholeUnprovenBody });
+  assert.equal(wholeStop.status, 1, wholeStop.stdout + wholeStop.stderr);
+  assert.match(wholeStop.stdout, /cannot separate/);
+  assert.equal(whole.gitAt(whole.origin, "branch", "--list", "feature/kit-pr"), "", "must not create remote branch on ambiguous retry");
+  assert.ok(!whole.calls().slice(s4).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+
+  const wholeProven = fixture(t, { "feature.txt": "v1\n" });
+  assert.equal(wholeProven.run(["--no-merge"]).status, 0);
+  const wholeProvenBody = wholeProven.ghCalls("create")[0].body!.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep proven whole note.");
+  wholeProven.git("commit", "--amend", "-m", "Completely reworded proven commit");
+  const s4b = wholeProven.calls().length;
+  const wholeProvenRetry = wholeProven.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: wholeProvenBody });
+  assert.equal(wholeProvenRetry.status, 0, wholeProvenRetry.stdout + wholeProvenRetry.stderr);
+  const wholeProvenFinal = patchBodies(wholeProven, s4b).at(-1)!;
+  assert.equal((wholeProvenFinal.match(/^## Summary$/gm) ?? []).length, 1, wholeProvenFinal);
+  assert.match(wholeProvenFinal, /- Completely reworded proven commit/);
+  assert.doesNotMatch(wholeProvenFinal, /- Scoped change/);
+  assert.equal(wholeProvenFinal.split("Keep proven whole note.").length, 2, wholeProvenFinal);
+
+  // 5. Wholly author-written replacement prose keeps a single ## Summary heading, preserves prose once, and is idempotent on repeat retry.
+  const proseBody = wholeUnprovenBody.replace("- Old unpushed commit", "Author's own prose summary.");
+  const s5 = whole.calls().length;
+  const proseRetry = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: proseBody });
+  assert.equal(proseRetry.status, 0, proseRetry.stdout + proseRetry.stderr);
+  const proseBodies = patchBodies(whole, s5);
+  assert.ok(proseBodies.length >= 1);
+  assert.doesNotMatch(proseBodies[0], /<!-- review-loop -->|waived by the lead|Follow-ups \(/);
+  const proseFinal = proseBodies.at(-1)!;
+  assert.equal((proseFinal.match(/^## Summary$/gm) ?? []).length, 1, proseFinal);
+  assert.match(proseFinal, /- Completely reworded commit/);
+  assert.doesNotMatch(proseFinal, /- Old unpushed commit/);
+  assert.equal(proseFinal.split("Author's own prose summary.").length, 2, proseFinal);
+  assert.equal(proseFinal.split("Keep this whole-amend note.").length, 2, proseFinal);
+  const s5b = whole.calls().length;
+  const repeatRetry = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: proseFinal });
+  assert.equal(repeatRetry.status, 0, repeatRetry.stdout + repeatRetry.stderr);
+  const repeatFinal = patchBodies(whole, s5b).at(-1)!;
+  assert.equal((repeatFinal.match(/^## Summary$/gm) ?? []).length, 1, repeatFinal);
+  assert.equal(repeatFinal.split("Author's own prose summary.").length, 2, repeatFinal);
+  assert.equal(repeatFinal.split("Keep this whole-amend note.").length, 2, repeatFinal);
+
+  // 6. Changed base absorbing an earlier commit makes prior summary provenance inexact: stops BEFORE git push and GitHub writes.
+  const absorbed = fixture(t), peer = absorbed.peer();
+  assert.equal(absorbed.run(["--no-merge"]).status, 0);
+  const absorbedRemote = absorbed.gitAt(absorbed.origin, "rev-parse", "refs/heads/feature/kit-pr");
+  const absorbedBody = absorbed.ghCalls("create")[0].body!;
+  // Advance origin/dev to include First change so origin/dev..previousPushed drops First change.
+  absorbed.gitAt(peer, "fetch", "-q", "origin", "feature/kit-pr");
+  absorbed.gitAt(peer, "checkout", "-q", "dev");
+  absorbed.gitAt(peer, "merge", "-q", "--ff-only", "FETCH_HEAD~1");
+  absorbed.gitAt(peer, "push", "-q", "origin", "dev");
+  const s6 = absorbed.calls().length;
+  const absorbedStop = absorbed.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: absorbedBody });
+  assert.equal(absorbedStop.status, 1, absorbedStop.stdout + absorbedStop.stderr);
+  assert.match(absorbedStop.stdout, /cannot separate/);
+  assert.equal(absorbed.gitAt(absorbed.origin, "rev-parse", "refs/heads/feature/kit-pr"), absorbedRemote, "remote branch must not move when changed base makes old summary ambiguous");
+  assert.ok(!absorbed.calls().slice(s6).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+
+  // 7. Concurrent author edit arriving between preflight pr list and post-push PATCH is preserved rather than overwritten.
+  const concurrent = fixture(t);
+  assert.equal(concurrent.run(["--no-merge"]).status, 0);
+  const beforeEdit = concurrent.ghCalls("create")[0].body!;
+  const afterEdit = beforeEdit.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nConcurrent author note.");
+  concurrent.commit("Third change");
+  const s7 = concurrent.calls().length;
+  const concurrentRetry = concurrent.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: beforeEdit, FAKE_BODY_SECOND: afterEdit });
+  assert.equal(concurrentRetry.status, 0, concurrentRetry.stdout + concurrentRetry.stderr);
+  const concurrentFinal = patchBodies(concurrent, s7).at(-1)!;
+  assert.equal(concurrentFinal.split("Concurrent author note.").length, 2, concurrentFinal);
+  assert.match(concurrentFinal, /- Third change/);
 });
 
 if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {
