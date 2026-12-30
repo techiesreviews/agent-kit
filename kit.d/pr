@@ -1422,6 +1422,8 @@ async function main(args) {
     let publicTitle = flags.title;
     const followups = new Set();
     let kept = "", verdict = "", waiver = "";
+    const normalizeBody = text => String(text ?? "").replace(/\r\n?/g, "\n");
+    let lastSentBody;
     // Rebuild every request from this run's data. The previous body file is never an input.
     const writeBody = async () => {
       const code = / \(([A-Z][A-Z0-9_]*-[0-9]+)\)$/.exec(publicTitle ?? "")?.[1];
@@ -1430,11 +1432,42 @@ async function main(args) {
       const content = `${ticketLine}## Summary\n\n${summary}`.replaceAll("<!--", "&lt;!--");
       const initial = `${content}\n\n## Tests\n\n${evidence.join("\n")}\n<!-- /kit-tests -->\n${claude ? `\n${claudeCredit}\n` : ""}`;
       const extra = [kept, ...followups, verdict, waiver].filter(Boolean).map(section => `\n${section}\n`).join("");
-      writeFileSync(body, await fitted(initial + extra));
+      const text = await fitted(initial + extra);
+      writeFileSync(body, text);
+      return text;
     };
-    const patchBody = async (name, pr) => {
-      await writeBody();
+    const readLivePull = async (name, pr) => {
+      // Read stdout as bytes so the raw PR body is never written to the step log or echoed on failure.
+      const checked = await execute(name, "gh", ["api", `repos/{owner}/{repo}/pulls/${pr}`], undefined, undefined, true);
+      if (checked.status !== 0) {
+        throw new Error(`could not verify PR #${pr} description before updating; left unchanged to preserve author edits`);
+      }
+      let live;
+      try { live = JSON.parse(checked.bytes.toString("utf8")); }
+      catch (error) {
+        throw new Error(`could not verify PR #${pr} description before updating; left unchanged to preserve author edits`, { cause: error });
+      }
+      if (!live || typeof live !== "object" || String(live.number) !== String(pr)) {
+        throw new Error(`PR #${pr} could not be verified before updating; description left unchanged`);
+      }
+      return live;
+    };
+    const patchBody = async (name, pr, { allowMerged = false } = {}) => {
+      if (lastSentBody !== undefined) {
+        const live = await readLivePull(name, pr);
+        const state = String(live.state ?? "").toUpperCase();
+        const merged = Boolean(live.merged || live.merged_at || state === "MERGED");
+        const open = state === "OPEN" && !merged;
+        if (!(open || (allowMerged && merged))) {
+          throw new Error(`PR #${pr} is no longer ${allowMerged ? "open or merged" : "open"}; description left unchanged`);
+        }
+        if (normalizeBody(live.body ?? "") !== normalizeBody(lastSentBody)) {
+          throw new Error(`PR #${pr} description changed while kit pr was running; left unchanged to preserve author edits`);
+        }
+      }
+      const next = await writeBody();
       await gh(name, ["api", "--method", "PATCH", `repos/{owner}/{repo}/pulls/${pr}`, "-F", `body=@${body}`]);
+      lastSentBody = next;
     };
     await writeBody();
     ok("body");
@@ -1525,9 +1558,10 @@ async function main(args) {
       kept = humanSections(latest.body ?? "", publicTitle, summary, previousSummary);
       await patchBody("open", number);
     } else {
-      await writeBody();
+      const createdBody = await writeBody();
       const created = await gh("open", createArgs);
       number = /\/pull\/(\d+)/.exec(created)?.[1];
+      lastSentBody = createdBody;
     }
     if (!/^[1-9]\d*$/.test(String(number))) throw new Error("could not determine PR number");
     number = String(number);
@@ -1739,10 +1773,19 @@ async function main(args) {
       const { waived } = gate;
       const what = [waived && `with ${waived} waived finding${waived === 1 ? "" : "s"}`, featuresWaived && "without a feature-list update"].filter(Boolean).join(" and ");
       waiver = `${queued ? "queued" : "merged"} ${what}: ${reason}`;
-      await patchBody("waiver", number);
+      try {
+        await patchBody("waiver", number, { allowMerged: !queued });
+      } catch (error) {
+        // The merge or queue step already succeeded on GitHub: leave the PR description untouched and keep the run ok.
+        console.log(`waiver: ${error.message}`);
+      }
       const comment = join(directory, "waiver.md");
       writeFileSync(comment, `${queued ? "Queued" : "Merged"} ${what}: ${reason}`);
-      await gh("waiver", ["pr", "comment", number, "--body-file", comment]);
+      try {
+        await gh("waiver", ["pr", "comment", number, "--body-file", comment]);
+      } catch (error) {
+        console.log(`waiver: could not post waiver comment on PR #${number} (${error.message})`);
+      }
     }
     // GitHub's rebase merge writes every commit anew, ending at the merge commit: the PR's commits are the last
     // ones up to it, compared by subject in order, so another PR's commit with the same subject is never named.
