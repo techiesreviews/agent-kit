@@ -113,11 +113,45 @@ else if (tool === "gh") {
       if (count >= 2 && env.FAKE_EXISTING_SECOND === "none") console.log("[]");
       else {
         const number = count >= 2 && env.FAKE_EXISTING_SECOND ? Number(env.FAKE_EXISTING_SECOND) : 73;
+        writeFileSync(env.FAKE_CALLS + ".pr-state", "open");
         console.log(JSON.stringify([{ number, title: env.FAKE_TITLE, body }]));
       }
     }
   }
-  else if (action === "pr-create") console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
+  else if (action === "pr-create") {
+    if (!env.FAKE_BAD_URL && bodyPath) {
+      writeFileSync(env.FAKE_CALLS + ".pr-body", readFileSync(bodyPath, "utf8"));
+      writeFileSync(env.FAKE_CALLS + ".pr-state", "open");
+    }
+    console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
+  }
+  else if (args[0] === "api" && args.includes("PATCH") && bodyPath) {
+    writeFileSync(env.FAKE_CALLS + ".pr-body", readFileSync(bodyPath, "utf8"));
+    if (!existsSync(env.FAKE_CALLS + ".pr-state")) writeFileSync(env.FAKE_CALLS + ".pr-state", "open");
+  }
+  else if (args[0] === "api" && !args.includes("--method") && /^repos\\/[^/]+\\/[^/]+\\/pulls\\/(\\d+)$/.test(args[1] || "")) {
+    const pullNum = Number(/^repos\\/[^/]+\\/[^/]+\\/pulls\\/(\\d+)$/.exec(args[1])[1]);
+    const getPath = env.FAKE_CALLS + ".pr-gets";
+    const getCount = (existsSync(getPath) ? Number(readFileSync(getPath, "utf8")) : 0) + 1;
+    writeFileSync(getPath, String(getCount));
+    if (env.FAKE_LIVE_ERROR === "1" || env.FAKE_LIVE_ERROR_AT === String(getCount)) {
+      console.error("HTTP 404: Not Found");
+      process.exit(1);
+    }
+    const atValue = spec => {
+      if (!spec) return undefined;
+      const idx = spec.indexOf(":");
+      return idx > 0 && getCount >= Number(spec.slice(0, idx)) ? spec.slice(idx + 1) : undefined;
+    };
+    const savedState = existsSync(env.FAKE_CALLS + ".pr-state") ? readFileSync(env.FAKE_CALLS + ".pr-state", "utf8") : "open";
+    const state = atValue(env.FAKE_LIVE_STATE_AT) ?? env.FAKE_LIVE_STATE ?? savedState;
+    const savedBody = existsSync(env.FAKE_CALLS + ".pr-body") ? readFileSync(env.FAKE_CALLS + ".pr-body", "utf8") : "";
+    let liveBody = atValue(env.FAKE_LIVE_BODY_AT) ?? env.FAKE_LIVE_BODY ?? savedBody;
+    if (env.FAKE_LIVE_CRLF === "1") liveBody = liveBody.replace(/\\n/g, "\\r\\n");
+    const num = env.FAKE_LIVE_NUMBER ? Number(env.FAKE_LIVE_NUMBER) : pullNum;
+    const merged = state === "merged";
+    console.log(JSON.stringify({ number: num, state: merged ? "closed" : state, merged, merged_at: merged ? "2026-12-30T08:00:00Z" : null, body: liveBody }));
+  }
   else if (action === "repo-view") {
     // FAKE_REPO_ERROR: gh cannot name the repo.
     if (env.FAKE_REPO_ERROR) { console.error("repo unavailable"); process.exit(1); }
@@ -184,6 +218,7 @@ else if (tool === "gh") {
       git("push", "-q", "origin", base);
       writeFileSync(env.FAKE_CALLS + ".landed", git("rev-parse", "HEAD"));
     }
+    if (!args.includes("--auto")) writeFileSync(env.FAKE_CALLS + ".pr-state", "merged");
   } else if (action === "pr-view") {
     if (env.FAKE_VIEW_ERROR) process.exit(1);
     if (args.includes("comments")) {
@@ -6831,6 +6866,122 @@ if (mine()) test("a retry stops without patching when the open PR closes or chan
     assert.equal(after.filter(call => call.tool === "gh" && call.args.includes("PATCH")).length, 0, `${label}: must not PATCH`);
     assert.equal(after.filter(call => call.tool === "gh" && call.args[0] === "pr" && ["create", "comment", "merge"].includes(call.args[1])).length, 0, `${label}: must not create, comment or merge`);
   }
+});
+
+if (mine()) test("later automated body updates verify the last sent body, tolerate CRLF, stop on mid-run changes, and never fail a completed merge", async t => {
+  const patches = (f: ReturnType<typeof fixture>, from = 0) => f.calls().slice(from).filter(call => call.tool === "gh" && call.args.includes("PATCH"));
+
+  // 1. Fresh PR: successive automated writes (follow-ups -> review-loop -> post-merge waiver on MERGED PR) succeed even with CRLF line endings.
+  const crlf = fixture(t);
+  const nitReport = cleanReview.replace("Spec: none.", "Spec: P3: LOCAL_ONLY_672").replace("Standards: none.", "Standards: P1: LOCAL_ONLY_672");
+  savedFindings(crlf, crlf.saveReview(nitReport, lead.ASE_OWNER), { findings: [
+    { id: "R1-1", severity: "P3", text: "LOCAL_ONLY_672" }, { id: "R1-2", severity: "P1", text: "LOCAL_ONLY_672" },
+  ] });
+  const crlfOk = crlf.run(["--waive", "1 finding: LOCAL_ONLY_672"], { ...lead, FAKE_LIVE_CRLF: "1" });
+  assert.equal(crlfOk.status, 0, crlfOk.stdout + crlfOk.stderr);
+  assert.match(crlfOk.stdout, /^RESULT: ok merged #73 /m);
+  assert.ok(patches(crlf).length >= 3, "follow-ups, review-loop and post-merge waiver all patched");
+  assert.match(patches(crlf).at(-1)!.body!, /merged with 1 waived finding: waived by the lead/);
+
+  // 2. Fresh PR: mid-run author edit before follow-ups stops without patching (including error handler) and echoes no private text.
+  const editFollowup = fixture(t);
+  const editFollowupRes = editFollowup.run([], {
+    FAKE_REVIEW: cleanReview.replace("Spec: none.", "Spec: P3: LOCAL_ONLY_672"),
+    FAKE_LIVE_BODY: "Author replaced PR description with SECRET_AUTHOR_TEXT.",
+  });
+  assert.equal(editFollowupRes.status, 1, editFollowupRes.stdout + editFollowupRes.stderr);
+  assert.match(editFollowupRes.stdout, /RESULT: fail follow-ups: PR #73 description changed while kit pr was running; left unchanged to preserve author edits/);
+  assert.doesNotMatch(editFollowupRes.stdout + editFollowupRes.stderr, /SECRET_AUTHOR_TEXT/);
+  assert.doesNotMatch(resultLine(editFollowupRes.stdout), /LOCAL_ONLY_672|SECRET_AUTHOR_TEXT/);
+  assert.equal(patches(editFollowup).length, 0, "neither follow-ups nor error-handler review-loop may PATCH");
+  assert.equal(editFollowup.ghCalls("merge").length, 0);
+
+  // 3. Fresh PR: mid-run disappearance / closure / unverifiable PR stops before review-loop PATCH and before merge.
+  for (const [label, extraEnv] of [
+    ["closed mid-run", { FAKE_LIVE_STATE: "closed" }],
+    ["unverifiable 404", { FAKE_LIVE_ERROR: "1" }],
+    ["wrong PR number", { FAKE_LIVE_NUMBER: "99" }],
+  ] as const) {
+    const gone = fixture(t);
+    savedFindings(gone, gone.saveReview(cleanReview), {});
+    const res = gone.run([], extraEnv);
+    assert.equal(res.status, 1, `${label}: ${res.stdout + res.stderr}`);
+    assert.match(res.stdout, /left unchanged/, label);
+    assert.equal(patches(gone).length, 0, `${label}: must not PATCH`);
+    assert.equal(gone.ghCalls("merge").length, 0, `${label}: must not merge`);
+  }
+
+  // 4. Existing PR: mid-run author edit after open PATCH (before review-loop) stops without overwriting and without merging.
+  const existing = fixture(t);
+  savedFindings(existing, existing.saveReview(cleanReview), {});
+  assert.equal(existing.run(["--no-merge"]).status, 0);
+  const openBody = existing.ghCalls("create")[0].body!;
+  const s4 = existing.calls().length;
+  const existingEdit = existing.run([], { FAKE_EXISTING: "1", FAKE_BODY: openBody, FAKE_LIVE_BODY: openBody + "\nLate author edit.\n" });
+  assert.equal(existingEdit.status, 1, existingEdit.stdout + existingEdit.stderr);
+  assert.match(existingEdit.stdout, /description changed while kit pr was running; left unchanged to preserve author edits/);
+  assert.equal(patches(existing, s4).length, 1, "only the initial open PATCH ran; review-loop refused to overwrite");
+  assert.equal(existing.ghCalls("merge").length, 0);
+
+  // 5. Behind CI/rebase retry: author edit arriving before Verdict: pending stops without overwriting.
+  const behind = fixture(t);
+  savedFindings(behind, behind.saveReview(cleanReview), {});
+  // GET #1 is initial recordReviewLoop (matches); GET #2 is behind-retry replaceBlock("Verdict: pending") (edited by author).
+  const behindRes = behind.run([], {
+    FAKE_BEHIND: "1", FAKE_ADVANCE: behind.peer(), FAKE_ADVANCE_PATCH: "1",
+    FAKE_LIVE_BODY_AT: "2:Author edited during CI wait.",
+  });
+  assert.equal(behindRes.status, 1, behindRes.stdout + behindRes.stderr);
+  assert.match(behindRes.stdout, /description changed while kit pr was running; left unchanged to preserve author edits/);
+  assert.equal(patches(behind).filter(call => /Verdict: pending|not approved/.test(call.body ?? "")).length, 0, "neither pending nor error-handler PATCH may overwrite");
+
+  // 6. Post-merge waiver: author edit before post-merge waiver skips PATCHing the body, posts waiver comment, and STILL reports ok merged.
+  const postMerge = fixture(t);
+  savedFindings(postMerge, postMerge.saveReview(nitReport, lead.ASE_OWNER), { findings: [
+    { id: "R1-1", severity: "P3", text: "LOCAL_ONLY_672" }, { id: "R1-2", severity: "P1", text: "LOCAL_ONLY_672" },
+  ] });
+  // GET #1: follow-ups (ok), GET #2: review-loop (ok), GET #3: post-merge waiver (author edited!).
+  const postMergeRes = postMerge.run(["--waive", "1 finding: LOCAL_ONLY_672"], {
+    ...lead, FAKE_LIVE_BODY_AT: "3:Author edited right after merge.",
+  });
+  assert.equal(postMergeRes.status, 0, postMergeRes.stdout + postMergeRes.stderr);
+  assert.match(postMergeRes.stdout, /^RESULT: ok merged #73 /m, "must never claim an already-completed merge failed");
+  assert.match(postMergeRes.stdout, /waiver: PR #73 description changed while kit pr was running; left unchanged to preserve author edits/);
+  assert.equal(patches(postMerge).some(call => call.body?.includes("merged with 1 waived finding:")), false, "waiver must not overwrite author's PR body");
+  assert.ok(postMerge.ghCalls("comment").some(call => call.body === "Merged with 1 waived finding: waived by the lead"));
+
+  // 7. Queued waiver: author edit before queued waiver skips PATCHing the body and STILL reports ok queued.
+  const queued = fixture(t);
+  savedFindings(queued, queued.saveReview(nitReport, lead.ASE_OWNER), { findings: [
+    { id: "R1-1", severity: "P3", text: "LOCAL_ONLY_672" }, { id: "R1-2", severity: "P1", text: "LOCAL_ONLY_672" },
+  ] });
+  const queuedRes = queued.run(["--waive", "1 finding: LOCAL_ONLY_672"], {
+    ...lead, FAKE_QUEUE: "1", FAKE_LIVE_BODY_AT: "3:Author edited while entering merge queue.",
+  });
+  assert.equal(queuedRes.status, 0, queuedRes.stdout + queuedRes.stderr);
+  assert.match(queuedRes.stdout, /^RESULT: ok queued #73 /m);
+  assert.equal(patches(queued).some(call => call.body?.includes("queued with 1 waived finding:")), false);
+
+  // 8. REST adapter (without gh): mid-run author edit stops before review-loop PATCH and before merge.
+  const rest = fixture(t), token = "ghp_restGuardTestToken";
+  const config = join(rest.dir, "credential.gitconfig"), helper = join(rest.dir, "git-credential-saved");
+  writeFileSync(helper, `#!/bin/sh\ntest "$1" = get && echo username=x-access-token && echo password=${token}\nexit 0\n`, { mode: 0o755 });
+  writeFileSync(config, `[credential]\n\thelper = ${helper}\n`);
+  savedFindings(rest, rest.saveReview(cleanReview), {});
+  const restPull = { number: 73, node_id: "PR_73", html_url: "https://github.com/test/repo/pull/73", state: "open", title: "Ticket title",
+    head: { ref: "feature/kit-pr", sha: rest.head, repo: { full_name: "test/repo" } }, base: { ref: "dev" } };
+  const restGithub = await githubStub(t, {
+    "GET /repos/test/repo/pulls": { body: [] },
+    "POST /repos/test/repo/pulls": { status: 201, body: restPull },
+    "GET /repos/test/repo/pulls/73": { body: { ...restPull, body: "Author edited via GitHub web UI." } },
+    "PATCH /repos/test/repo/pulls/73": { body: restPull },
+    "POST /repos/test/repo/issues/73/comments": { status: 201, body: { html_url: "https://github.com/test/repo/pull/73#issuecomment-1" } },
+  });
+  const restRes = rest.run(["--ticket", "ticket.md"], noGh(rest, { GIT_CONFIG_GLOBAL: config, KIT_GH_API: restGithub.url }));
+  assert.equal(restRes.status, 1, restRes.stdout + restRes.stderr);
+  assert.match(restRes.stdout, /description changed while kit pr was running; left unchanged to preserve author edits/);
+  assert.equal(restGithub.requests().some(req => req.method === "PATCH"), false, "REST adapter must not PATCH after author edit");
+  assert.equal(restGithub.requests().some(req => req.method === "PUT"), false, "REST adapter must not merge after refusal");
 });
 
 if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {
