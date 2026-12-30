@@ -6850,6 +6850,49 @@ if (mine()) test("retries separate proven prior summaries across squashes, new c
   assert.match(concurrentFinal, /- Third change/);
 });
 
+if (mine()) test("retry keeps author summary bullet when origin/dev advances with an unrelated commit", t => {
+  const f = fixture(t), peer = f.peer();
+  assert.equal(f.run(["--no-merge"]).status, 0);
+  const withBullet = f.ghCalls("create")[0].body!.replace("- Second change", "- Second change\n- Author bullet");
+  // Push an unrelated commit to origin/dev from a peer.
+  writeFileSync(join(peer, "unrelated.txt"), "peer work\n");
+  f.gitAt(peer, "add", ".");
+  f.gitAt(peer, "commit", "-q", "-m", "Unrelated dev change");
+  f.gitAt(peer, "push", "-q", "origin", "dev");
+  // Add a new commit on the PR branch and retry.
+  f.commit("Third change");
+  const start = f.calls().length;
+  const retry = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: withBullet });
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  const finalBody = f.calls().slice(start)
+    .filter(call => call.tool === "gh" && call.body && (call.args.includes("PATCH") || call.args[1] === "create"))
+    .map(call => call.body!).at(-1)!;
+  assert.equal((finalBody.match(/^## Summary$/gm) ?? []).length, 1, finalBody);
+  assert.match(finalBody, /- First change\n- Second change\n- Third change/);
+  assert.doesNotMatch(finalBody, /- Unrelated dev change/);
+  assert.equal(finalBody.split("- Author bullet").length, 2, finalBody);
+
+  // When origin/dev merges a PR commit alongside unrelated work, both the first retry and a repeat retry still fail closed.
+  const merged = fixture(t), peer2 = merged.peer();
+  assert.equal(merged.run(["--no-merge"]).status, 0);
+  const mergedRemote = merged.gitAt(merged.origin, "rev-parse", "refs/heads/feature/kit-pr");
+  const mergedBody = merged.ghCalls("create")[0].body!;
+  writeFileSync(join(peer2, "unrelated.txt"), "peer work\n");
+  merged.gitAt(peer2, "add", ".");
+  merged.gitAt(peer2, "commit", "-q", "-m", "Unrelated dev change");
+  merged.gitAt(peer2, "fetch", "-q", "origin", "feature/kit-pr");
+  merged.gitAt(peer2, "merge", "-q", "--no-ff", "-m", "Merge first change", "FETCH_HEAD~1");
+  merged.gitAt(peer2, "push", "-q", "origin", "dev");
+  for (const label of ["first retry", "repeat retry"]) {
+    const before = merged.calls().length;
+    const stop = merged.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: mergedBody });
+    assert.equal(stop.status, 1, `${label}: ${stop.stdout + stop.stderr}`);
+    assert.match(stop.stdout, /cannot separate/, label);
+    assert.equal(merged.gitAt(merged.origin, "rev-parse", "refs/heads/feature/kit-pr"), mergedRemote, `${label}: remote branch must stay unchanged`);
+    assert.ok(!merged.calls().slice(before).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")), label);
+  }
+});
+
 if (mine()) test("a retry stops without patching when the open PR closes or changes during push", t => {
   for (const [label, secondPr] of [["closed or retargeted", "none"], ["replaced by another PR", "74"]] as const) {
     const f = fixture(t);
