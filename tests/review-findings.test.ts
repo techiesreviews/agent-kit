@@ -3,23 +3,61 @@ import test from "node:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterFixRounds, blockingFindings, completedFixRounds, countsLine, findingsRecord, openFindings, publicReview } from "../review-findings.mjs";
+import { afterFixRounds, blockingFindings, completedFixRounds, countsLine, findingsRecord, openFindings, publicModel, publicReview } from "../review-findings.mjs";
 import { defaultReviewers } from "../model-names.mjs";
 // The test environment (a temporary HOME, no lock settings from the shell): this file starts agent runs or kit doctor.
 import "./support/kit-env.ts";
 
 const review = (body: string) => `REVIEW_STATUS: complete\n\n${body}\n`;
-test("review comments name current and historical reviewers only by exact label", () => {
+test("review comments name current and historical reviewers only by fixed canonical labels", () => {
   const report = review("Defects: none.\nValidation gaps: none.");
   const looks: Record<string, { order: string[] }> = JSON.parse(readFileSync("second-look.json", "utf8")).kinds;
-  const labels = new Set([...defaultReviewers, ...Object.values(looks).flatMap(look => look.order), "claude-opus-5-4"]);
+  const labels = new Set([...defaultReviewers, ...Object.values(looks).flatMap(look => look.order), "claude-opus-5-4", "claude-haiku-5-5", "claude-fable-5-2"]);
   for (const model of labels) {
+    assert.equal(publicModel(model), model);
     assert.ok(publicReview(report, model, false).includes(`\nModel: ${model}\n`));
     for (const invalid of [model + "-private", model + "\nprivate", [model]]) {
       const body = publicReview(report, invalid, true);
       assert.match(body, /\nModel: unknown\n/);
       assert.doesNotMatch(body, /private/);
     }
+  }
+  const aliases: Array<[string, string]> = [
+    ["opus", "claude-opus-5-5"],
+    ["Opus", "claude-opus-5-5"],
+    ["opus[1m]", "claude-opus-5-5"],
+    ["CLAUDE-OPUS-5-5", "claude-opus-5-5"],
+    ["claude-opus-5-5[1m]", "claude-opus-5-5"],
+    ["claude-opus-5-4[1M]", "claude-opus-5-4"],
+    ["sonnet", "claude-sonnet-5-5"],
+    ["Sonnet[1m]", "claude-sonnet-5-5"],
+    ["haiku", "claude-haiku-5-5"],
+    ["Haiku[1M]", "claude-haiku-5-5"],
+    ["fable", "claude-fable-5-2"],
+    ["Fable[1m]", "claude-fable-5-2"],
+    ["GPT-6.1-SOL", "gpt-6.1-sol"],
+    ["Grok-4.7", "grok-4.7"],
+  ];
+  for (const [alias, expected] of aliases) {
+    assert.equal(publicModel(alias), expected, alias);
+    assert.ok(publicReview(report, alias, false).includes(`\nModel: ${expected}\n`), alias);
+  }
+  for (const unsafe of [
+    "gpt-6.1-sol[1m]",
+    "OPENCODE/deepseek-v4.1-flash-free",
+    "claude-secret-9",
+    "gpt-99-internal",
+    "grok-private",
+    "opencode/paid-model",
+    "",
+    null,
+    undefined,
+    { toString: () => "claude-opus-5-5" },
+  ]) {
+    assert.equal(publicModel(unsafe), "unknown", String(unsafe));
+    const body = publicReview(report, unsafe, false);
+    assert.match(body, /\nModel: unknown\n/);
+    assert.doesNotMatch(body, /secret|internal|private|paid-model/i);
   }
 });
 
