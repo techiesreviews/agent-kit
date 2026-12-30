@@ -104,11 +104,18 @@ if (tool === "fake-kit" && action === "specs" && env.FAKE_SPECS) {
 if (tool === "fake-kit") console.log("RESULT: ok " + args[0] + " " + (env.FAKE_OUTPUT || "done"));
 else if (tool === "gh") {
   if (action === "pr-list") {
-    const path = env.FAKE_CALLS + ".lists";
-    const count = (existsSync(path) ? Number(readFileSync(path, "utf8")) : 0) + 1;
-    writeFileSync(path, String(count));
-    const body = count >= 2 && env.FAKE_BODY_SECOND !== undefined ? env.FAKE_BODY_SECOND : (env.FAKE_BODY || "");
-    console.log(env.FAKE_EXISTING ? JSON.stringify([{ number: 73, title: env.FAKE_TITLE, body }]) : "[]");
+    const path = env.FAKE_CALLS + ".existing-lists";
+    if (!env.FAKE_EXISTING) console.log("[]");
+    else {
+      const count = (existsSync(path) ? Number(readFileSync(path, "utf8")) : 0) + 1;
+      writeFileSync(path, String(count));
+      const body = count >= 2 && env.FAKE_BODY_SECOND !== undefined ? env.FAKE_BODY_SECOND : (env.FAKE_BODY || "");
+      if (count >= 2 && env.FAKE_EXISTING_SECOND === "none") console.log("[]");
+      else {
+        const number = count >= 2 && env.FAKE_EXISTING_SECOND ? Number(env.FAKE_EXISTING_SECOND) : 73;
+        console.log(JSON.stringify([{ number, title: env.FAKE_TITLE, body }]));
+      }
+    }
   }
   else if (action === "pr-create") console.log(env.FAKE_BAD_URL ? "no URL" : "https://github.com/test/repo/pull/73");
   else if (action === "repo-view") {
@@ -6800,6 +6807,30 @@ if (mine()) test("retries separate proven prior summaries across squashes, new c
   const concurrentFinal = patchBodies(concurrent, s7).at(-1)!;
   assert.equal(concurrentFinal.split("Concurrent author note.").length, 2, concurrentFinal);
   assert.match(concurrentFinal, /- Third change/);
+});
+
+if (mine()) test("a retry stops without patching when the open PR closes or changes during push", t => {
+  for (const [label, secondPr] of [["closed or retargeted", "none"], ["replaced by another PR", "74"]] as const) {
+    const f = fixture(t);
+    assert.equal(f.run(["--no-merge"]).status, 0);
+    const body = f.ghCalls("create")[0].body!;
+    const newHead = f.commit("Third change");
+    const start = f.calls().length;
+    const retry = f.run(["--no-merge"], {
+      FAKE_EXISTING: "1",
+      FAKE_BODY: body,
+      FAKE_EXISTING_SECOND: secondPr,
+      ...(secondPr !== "none" ? { FAKE_BODY_SECOND: body.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nDifferent PR body.") } : {}),
+    });
+    assert.equal(retry.status, 1, `${label}: ${retry.stdout + retry.stderr}`);
+    assert.match(retry.stdout, /^RESULT: fail open: open PR #73 for feature\/kit-pr -> dev is no longer open after pushing; run kit pr again$/m, label);
+    // Distinguish from preflight refusal: the branch push already ran before the post-push re-check.
+    assert.match(retry.stdout, /^push: ok$/m, label);
+    assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), newHead, label);
+    const after = f.calls().slice(start);
+    assert.equal(after.filter(call => call.tool === "gh" && call.args.includes("PATCH")).length, 0, `${label}: must not PATCH`);
+    assert.equal(after.filter(call => call.tool === "gh" && call.args[0] === "pr" && ["create", "comment", "merge"].includes(call.args[1])).length, 0, `${label}: must not create, comment or merge`);
+  }
 });
 
 if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {

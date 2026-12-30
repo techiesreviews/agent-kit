@@ -1519,7 +1519,8 @@ async function main(args) {
     // (repository.pullRequest.projectCards). The REST endpoint updates only the body.
     if (number) {
       // Re-read the PR after push so concurrent author edits made while pushing are preserved (or fail closed).
-      const latest = (await readExisting()).find(pull => pull.number === number) ?? existing[0];
+      const latest = (await readExisting()).find(pull => pull.number === number);
+      if (!latest) throw new Error(`open PR #${number} for ${branch} -> ${flags.base} is no longer open after pushing; run kit pr again`);
       publicTitle = latest.title;
       kept = humanSections(latest.body ?? "", publicTitle, summary, previousSummary);
       await patchBody("open", number);
