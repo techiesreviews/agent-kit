@@ -64,7 +64,7 @@ export function parseAgentArgs(args, env = {}) {
     // The model check compares OpenCode's provider/model, so a bare name could never pass.
     if (!/^[^/\s]+\/\S+$/.test(options.model)) throw new Error(`OpenCode needs a provider/model such as opencode/deepseek-v4.1-flash-free, not ${options.model}`);
     if (!opencodeModelRuns(options.model)) {
-      throw new Error(`OpenCode model ${options.model} is paid and has no weekly count; use a -free model, openai/… (counted as gpt) or xai/… (counted as grok)`);
+      throw new Error(`OpenCode model ${options.model} is paid and not allowed; use a -free model, openai/… (gpt) or xai/… (grok)`);
     }
     // OpenCode's --variant names differ by provider, so a given effort (kit ux always
     // passes one) is ignored and none is recorded.
@@ -429,8 +429,8 @@ function grokOutage(log) {
  *   no answer before the timeout: Grok prints its JSON only at the end), or the CLI crashed (a signal or an exit above
  *   128) on its first call. Any other failure, one before the CLI started included, failed.
  * - why: the last problem line's words, or what made the run unavailable when the problem line does not say it.
- * - spent: the run reached the model, so its weekly count stays; a refusal, an empty account, an outage, a silent or
- *   crashed first call, or a CLI that never started spent nothing.
+ * - spent: the run reached the model, so its recorded usage stays; a refusal, an empty account, an outage, a silent or
+ *   crashed first call, or a CLI that never started is not recorded as used.
  * A run stopped from outside (SIGHUP, SIGINT, SIGTERM) failed unless it was refused, whatever its log ends with.
  * The input is { cli, code: the exit code, problems: the problem lines in order, record: status.json, log: run.log }.
  */

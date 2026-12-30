@@ -112,13 +112,36 @@ process.env.PATH = cleanTestPath(process.env.PATH);
 // from a guarded kit pr or front door would pin or cache Node lookup across fixtures, and ASE_SECOND_LOOK from the kit
 // pr that runs these checks would swap the second-look table every fixture reads, so they are dropped; a test of any
 // of them sets it itself.
-for (const name of ["KIT_GO_BROWSER", "KIT_BROWSER_SOCKET", "KIT_BROWSER_HOLDER", "ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
+// Pure synthetic snapshot helper for isolated tests (never passed through production env vars).
+export function healthyResourceSnapshot() {
+  const gib = 1024 ** 3;
+  return {
+    platform: "linux",
+    hostname: "ubulex-test",
+    cpus: 16,
+    load1: 1.5,
+    memAvailableBytes: 20 * gib,
+    pressureSomeAvg60: 0.01,
+    pressureFullAvg60: 0,
+    sliceAnonBytes: 1 * gib,
+    sliceHigh: { kind: "bytes", bytes: 10 * gib },
+    sliceMax: { kind: "bytes", bytes: 14 * gib },
+    requireSlice: true,
+    mounts: [
+      { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+      { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+    ],
+  };
+}
+for (const name of ["KIT_GO_BROWSER", "KIT_BROWSER_SOCKET", "KIT_BROWSER_HOLDER", "ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "KIT_REVIEW_RESOURCES", "KIT_REVIEW_RESOURCES_REQUIRE_SLICE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
 // KIT_SKILL_HOME names a folder that never exists, so kit doctor's skills map note reads no real skill folder.
 const noSkills = resolve(import.meta.dirname, "../fixtures/no-skill-home");
 // KIT_TALK_STYLE=plain keeps briefs in plain English, and KIT_BG_SCOPE=off keeps kit bg jobs out of the user's
 // systemd; the tests of those two unset them.
 export function kitEnv(): NodeJS.ProcessEnv {
-  const { KIT_LIB: _lib, KIT_LIB_MJS: _libMjs, KIT_HOME: _home, KIT_HOME_DEFAULT: _default, KIT_NODE_PIN: _nodePin, KIT_NODE_FOUND_FOR: _nodeFoundFor, GH_REPO: _repo, GH_HOST: _host, KIT_BG_MEMORY_MAX: _cap, KIT_API_KEY_FILE: _key, KIT_API_CONFIG_DIR: _config, ASE_KEY_GUARD: _guard, KIT_KEY_PATHS: _paths, ...env } = process.env;
+  const { KIT_LIB: _lib, KIT_LIB_MJS: _libMjs, KIT_HOME: _home, KIT_HOME_DEFAULT: _default, KIT_NODE_PIN: _nodePin, KIT_NODE_FOUND_FOR: _nodeFoundFor, GH_REPO: _repo, GH_HOST: _host, KIT_BG_MEMORY_MAX: _cap, KIT_API_KEY_FILE: _key, KIT_API_CONFIG_DIR: _config, ASE_KEY_GUARD: _guard, KIT_KEY_PATHS: _paths, KIT_REVIEW_RESOURCES: _res, KIT_REVIEW_RESOURCES_REQUIRE_SLICE: _reqSlice, ...env } = process.env;
   return { ...env, KIT_SKILL_DIRS: "", GH_CONFIG_DIR: ghConfig, XDG_STATE_HOME: testState(), KIT_TALK_STYLE: "plain", KIT_BG_SCOPE: "off", KIT_SKILL_HOME: noSkills };
 }
 

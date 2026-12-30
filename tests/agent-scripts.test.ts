@@ -206,7 +206,7 @@ test("OpenCode runs free models uncounted, counts openai/… as GPT and xai/… 
     assert.equal(reviewFamily("opencode", model), family);
   }
   for (const model of ["opencode/deepseek-v4.1-flash", "anthropic/claude-opus-5-5", "openrouter/free-tier"]) {
-    assert.throws(() => opencode(model), (error: Error) => error.message === `OpenCode model ${model} is paid and has no weekly count; use a -free model, openai/… (counted as gpt) or xai/… (counted as grok)`);
+    assert.throws(() => opencode(model), (error: Error) => error.message === `OpenCode model ${model} is paid and not allowed; use a -free model, openai/… (gpt) or xai/… (grok)`);
   }
   assert.throws(() => parseAgentArgs(["review", ".", "brief", "--model", "opencode/big-pickle"]), /OpenCode model opencode\/big-pickle is paid/);
   assert.equal(reviewFamily("codex"), "gpt");
@@ -530,24 +530,23 @@ test("OpenCode results take the last message's text and accept only the requeste
   assert.equal(opencodeErrorProblem(event("error")), "problem: OpenCode reported an error: unknown error");
 });
 
-test("review allowance reads both ledgers without spending or moving counts and checks again on reservation", t => {
+test("review ledger check reads both ledgers without spending or moving counts and enforces no weekly or project cap", t => {
   const dir = mkdtempSync(join(tmpdir(), "ase-review-allowance-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "machine.json"), legacy = join(dir, "old.json"), ledger = { path, project: "a", legacy };
-  const date = new Date("2026-10-19T08:00:00Z"), run = { cli: "grok" }, env = { ASE_REVIEW_BUDGET_GROK: "4" };
+  const date = new Date("2026-10-19T08:00:00Z"), run = { cli: "grok" };
   const old = JSON.stringify({ "2026-W43": { grok: 1 } });
   writeFileSync(legacy, old);
-  assert.throws(() => checkReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "1" }, date), /budget used up: 1\/1/);
-  checkReviewBudget(ledger, run, env, date);
+  checkReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "0" }, date);
   assert.ok(!existsSync(path));
   assert.equal(readFileSync(legacy, "utf8"), old);
-  // A second landing uses the project's last review while this one runs its tests.
-  assert.equal(reserveReviewBudget(ledger, run, env, date).mine, 2);
-  assert.throws(() => reserveReviewBudget(ledger, run, env, date), /review share used up/);
-  assert.throws(() => checkReviewBudget(ledger, run, env, date), /review share used up/);
+  // Recording usage moves the legacy file and allows arbitrary counts with no weekly or per-project cap.
+  assert.equal(reserveReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "0" }, date).mine, 2);
+  assert.equal(reserveReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "1" }, date).mine, 3);
+  checkReviewBudget(ledger, run, { ASE_REVIEW_BUDGET_GROK: "0" }, date);
 });
 
-test("review budgets count outside families per ISO week, refuse at the limit and never count Claude", (t) => {
+test("review usage ledger records outside families per ISO week without weekly or project count caps and never counts Claude", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ase-review-budget-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "agent-kit/review-budget.json"), ledger = { path, project: "a" };
@@ -556,19 +555,16 @@ test("review budgets count outside families per ISO week, refuse at the limit an
   assert.equal(isoWeek(sunday), "2026-W43");
   assert.equal(isoWeek(next), "2026-W44");
   assert.equal(isoWeek(new Date("2027-01-01T12:00:00Z")), "2026-W53");
-  const env = { ASE_REVIEW_BUDGET_GROK: "4" };
+  const env = { ASE_REVIEW_BUDGET_GROK: "0", ASE_REVIEW_BUDGET_GPT: "0" };
   assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, env, monday), null);
   assert.ok(!existsSync(path));
-  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, limit: 4, project: "a", mine: 1, share: 2 });
-  assert.deepEqual(reserveReviewBudget(ledger, { cli: "codex" }, env, monday), { family: "gpt", week: "2026-W43", used: 1, limit: 12, project: "a", mine: 1, share: 6 });
+  assert.deepEqual(reserveReviewBudget(ledger, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W43", used: 1, project: "a", mine: 1 });
+  assert.deepEqual(reserveReviewBudget(ledger, { cli: "codex" }, env, monday), { family: "gpt", week: "2026-W43", used: 1, project: "a", mine: 1 });
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, sunday).used, 2);
-  // A project alone still gets only its share: the week is split into at least two (TOOLS-572).
-  assert.throws(() => reserveReviewBudget(ledger, { cli: "grok" }, env, sunday),
-    /^Error: grok review share used up: a used 2 of its 2 in 2026-W43 \(4 a week split into 2 equal shares: 1 active project, never fewer than two shares\); it resets in 2026-W44; raise ASE_REVIEW_BUDGET_GROK to override$/);
-  // Raising the limit raises the share.
-  assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, { ASE_REVIEW_BUDGET_GROK: "6" }, sunday).used, 3);
+  // No weekly or per-project cap stops later reviews in the same week.
+  assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, sunday).used, 3);
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, next).used, 1);
-  assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, { ASE_REVIEW_BUDGET_GROK: "0" }, next), null);
+  assert.equal(reserveReviewBudget(ledger, { cli: "claude" }, env, next), null);
   // A new week starts from zero; last week stays for the sweep.
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { "2026-W43": { grok: { a: 3 }, gpt: { a: 1 } }, "2026-W44": { grok: { a: 1 } } });
   releaseReviewBudget(path, { family: "grok", week: "2026-W44", project: "a" });
@@ -576,8 +572,6 @@ test("review budgets count outside families per ISO week, refuse at the limit an
   // Two weeks on, the week before last goes.
   assert.equal(reserveReviewBudget(ledger, { cli: "grok" }, env, new Date("2026-11-02T09:00:00Z")).used, 1);
   assert.deepEqual(Object.keys(JSON.parse(readFileSync(path, "utf8"))), ["2026-W44", "2026-W45"]);
-  assert.throws(() => reserveReviewBudget(ledger, { cli: "grok" }, { ASE_REVIEW_BUDGET_GROK: "0" }, next), /0\/0/);
-  assert.throws(() => reserveReviewBudget(ledger, { cli: "codex" }, { ASE_REVIEW_BUDGET_GPT: "many" }, next), /ASE_REVIEW_BUDGET_GPT must be a whole number/);
   assert.throws(() => reserveReviewBudget({ path }, { cli: "grok" }, env, next), /review budget needs the project name/);
   assert.ok(!existsSync(`${path}.lock`));
   // A held lock times out without touching the ledger.
@@ -612,25 +606,24 @@ test("review budgets count outside families per ISO week, refuse at the limit an
   assert.ok(!existsSync(`${path}.lock`));
 });
 
-test("two projects share one count, and a project's old ledger moves in once", (t) => {
+test("two projects share one usage ledger with no count cap, and a project's old ledger moves in once", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ase-review-budget-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const path = join(dir, "state/agent-kit/review-budget.json"), legacy = join(dir, "editor/.scratch/review-budget.json");
-  const monday = new Date("2026-10-26T08:00:00Z"), env = { ASE_REVIEW_BUDGET_GROK: "8" };
+  const monday = new Date("2026-10-26T08:00:00Z"), env = { ASE_REVIEW_BUDGET_GROK: "2" };
   mkdirSync(dirname(legacy), { recursive: true });
   writeFileSync(legacy, JSON.stringify({ "2026-W43": { grok: 2 }, "2026-W44": { grok: 3, gpt: 1 } }));
   const editor = { path, project: "editor", legacy }, other = { path, project: "other", legacy: join(dir, "other/.scratch/review-budget.json") };
   assert.equal(reserveReviewBudget(editor, { cli: "grok" }, env, monday).used, 4);
   assert.ok(!existsSync(legacy), "moved, not copied");
-  for (const used of [5, 6, 7, 8]) assert.equal(reserveReviewBudget(other, { cli: "grok" }, env, monday).used, used);
-  assert.throws(() => reserveReviewBudget(editor, { cli: "grok" }, env, monday), /grok review budget used up: 8\/8 in 2026-W44/);
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { "2026-W43": { grok: { editor: 2 } }, "2026-W44": { grok: { editor: 4, other: 4 }, gpt: { editor: 1 } } });
+  for (const used of [5, 6, 7, 8, 9]) assert.equal(reserveReviewBudget(other, { cli: "grok" }, env, monday).used, used);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { "2026-W43": { grok: { editor: 2 } }, "2026-W44": { grok: { editor: 4, other: 5 }, gpt: { editor: 1 } } });
   // An older kit that wrote the old file again after the move: only its new counts move in.
   writeFileSync(legacy, JSON.stringify({ "2026-W44": { grok: 1 } }));
   releaseReviewBudget(path, { family: "grok", week: "2026-W44", project: "other" });
-  assert.throws(() => reserveReviewBudget(editor, { cli: "grok" }, env, monday), /used up: 8\/8/);
+  assert.equal(reserveReviewBudget(editor, { cli: "grok" }, env, monday).used, 10);
   assert.ok(!existsSync(legacy));
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { editor: 5, other: 3 });
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { editor: 6, other: 4 });
   // A held lock on the old file (an older kit, or a stale lock) is tried briefly, not for the machine
   // lock's full wait: the review counts as usual and the old file waits for the next review.
   writeFileSync(legacy, JSON.stringify({ "2026-W44": { gpt: 1 } }));
@@ -662,31 +655,17 @@ test("two projects share one count, and a project's old ledger moves in once", (
   assert.ok(!existsSync(`${legacy}.lock`) && !existsSync(`${path}.lock`));
 });
 
-test("each active project gets a fair share of the week, so one project cannot use it all (TOOLS-572)", (t) => {
+test("no project share cap stops later reviews in the same week (TOOLS-682 replaces TOOLS-572)", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ase-review-budget-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const path = join(dir, "state/agent-kit/review-budget.json"), env = { ASE_REVIEW_BUDGET_GROK: "8" };
-  const monday = new Date("2026-10-26T08:00:00Z"), nextMonday = new Date("2026-11-02T08:00:00Z");
-  const [a, b, c] = ["a", "b", "c"].map(project => ({ path, project }));
-  // A project that had a review last week still counts as active this week.
+  const path = join(dir, "state/agent-kit/review-budget.json"), env = { ASE_REVIEW_BUDGET_GROK: "2" };
+  const monday = new Date("2026-10-26T08:00:00Z");
+  const [a, b] = ["a", "b"].map(project => ({ path, project }));
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, JSON.stringify({ "2026-W43": { gpt: { c: 1 } } }));
   assert.equal(reserveReviewBudget(b, { cli: "grok" }, env, monday).used, 1);
-  // 8 split into 3 shares for a, b and c: 3 each, rounded up.
-  for (const used of [2, 3, 4]) assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, monday).used, used);
-  assert.throws(() => reserveReviewBudget(a, { cli: "grok" }, env, monday),
-    /^Error: grok review share used up: a used 3 of its 3 in 2026-W44 \(8 a week split into 3 equal shares: 3 active projects, never fewer than two shares\); it resets in 2026-W45; raise ASE_REVIEW_BUDGET_GROK to override$/);
-  // The refusal took nothing from the week, and another project still has room.
-  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { a: 3, b: 1 });
-  assert.equal(reserveReviewBudget(b, { cli: "grok" }, env, monday).used, 5);
-  // Each family has its own share: a's Grok share does not stop its GPT look.
-  assert.equal(reserveReviewBudget(a, { cli: "codex" }, env, monday).used, 1);
-  // A skipped look runs when the week turns over.
-  assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, nextMonday).used, 1);
-  // A project whose only count was given back (a refused call) is not active: two shares of 4, not three of 3.
-  writeFileSync(path, JSON.stringify({ "2026-W44": { grok: { a: 0, b: 3 } } }));
-  assert.deepEqual(reserveReviewBudget(b, { cli: "grok" }, env, monday), { family: "grok", week: "2026-W44", used: 4, limit: 8, project: "b", mine: 4, share: 4 });
-  assert.throws(() => reserveReviewBudget(b, { cli: "grok" }, env, monday), /b used 4 of its 4 in 2026-W44 \(8 a week split into 2 equal shares: 1 active project,/);
+  for (const used of [2, 3, 4, 5, 6]) assert.equal(reserveReviewBudget(a, { cli: "grok" }, env, monday).used, used);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8"))["2026-W44"].grok, { a: 5, b: 1 });
 });
 
 test("weeks moved in from an old ledger are pruned like any other", (t) => {

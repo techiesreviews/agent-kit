@@ -482,7 +482,7 @@ console.log(JSON.stringify({ type: "result", subtype: "success", result: ${JSON.
   writeFileSync(join(f.root, "file.txt"), "base\n"); git("add", "-A"); git("commit", "-m", "base");
   writeFileSync(join(f.root, ticket), "---\ntitle: X\ntype: task\n---\n\n## Files\n- `file.txt`\n\n## Done when\n- Works.\n");
   writeFileSync(join(f.root, "file.txt"), "changed\n"); git("add", "-A"); git("commit", "-m", "change");
-  const result = spawnSync(process.execPath, [resolve("kit.d/review"), "--commit", "HEAD", "--ticket", ticket], {
+  const result = spawnSync(process.execPath, [resolve("tests/support/review-test-cli.mjs"), "--commit", "HEAD", "--ticket", ticket], {
     cwd: f.root, encoding: "utf8", timeout: 20_000,
     env: { ...kitEnv(), PATH: `${bin}:${process.env.PATH}`, KIT_ROOT: f.root, KIT_MAIN_ROOT: f.main, ASE_OWNER: "demo-01",
       ASE_REVIEW_MODEL: "claude-opus-5-5", ASE_AGENT_CLI: "", ASE_AGENT_TIMEOUT: "10s" },

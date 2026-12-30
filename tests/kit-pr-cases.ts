@@ -190,7 +190,23 @@ const fakeCalls = `import { execFileSync, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { releaseCheck as realReleaseCheck } from ${JSON.stringify(pathToFileURL(resolve("release-check.mjs")).href)};
+import { checkMainReviewResources as realCheckMainReviewResources } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
 const env = process.env, clean = ${JSON.stringify(cleanReview)};
+const gib = 1024 ** 3;
+const healthyResourceSnapshot = {
+  platform: "linux", hostname: "ubulex-test", cpus: 16, load1: 1.5, memAvailableBytes: 20 * gib,
+  pressureSomeAvg60: 0.01, pressureFullAvg60: 0, sliceAnonBytes: 1 * gib,
+  sliceHigh: { kind: "bytes", bytes: 10 * gib }, sliceMax: { kind: "bytes", bytes: 14 * gib }, requireSlice: true,
+  mounts: [
+    { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+    { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+    { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+    { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+  ],
+};
+export function checkMainReviewResources(root, runEnv) {
+  return realCheckMainReviewResources(root, runEnv, { snapshot: healthyResourceSnapshot });
+}
 const slot = join(env.XDG_STATE_HOME, "agent-kit/browser-run.lock");
 const record = args => appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool: "fake-kit", args,
   ...(env.FAKE_PROBE_SLOT ? { full: existsSync(slot) && spawnSync("flock", ["-n", slot, "true"]).status !== 0 } : {}),
@@ -4031,6 +4047,7 @@ if (mine()) test("--full forces today's checks on a docs-only PR; a failing doc 
 });
 
 const minorReview = cleanReview.replace("Spec: none.", "Spec: P2: Minor defect.").replace("Validation gaps: none.", "Validation gaps: Add coverage.");
+const nitsReview = cleanReview.replace("Spec: none.", "Spec: P3: Minor defect.").replace("Validation gaps: none.", "Validation gaps: Add coverage.");
 
 for (const pending of [false, true]) if (mine()) test(`a should (P2) still blocks with only two completed rounds (pending=${pending})`, t => {
   const f = fixture(t);
@@ -4084,17 +4101,16 @@ if (mine()) test("follow-ups for a --ticket file in an ignored folder are writte
   const f = fixture(t);
   const brief = ".scratch/briefs/TOOLS-1.md", ticket = '---\ntitle: "Brief title"\n---\n\n## Done (2026-11-19)\n\nImplemented.\n';
   mkdirSync(join(f.root, ".scratch/briefs"), { recursive: true }); writeFileSync(join(f.root, brief), ticket);
-  f.rounds(3);
   const reviewed = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", brief], { FAKE_REVIEW: minorReview });
+  const result = f.run(["--ticket", brief], { FAKE_REVIEW: nitsReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.doesNotMatch(result.stdout, /RESULT: fail/);
-  assert.match(result.stdout, /review: 2 follow-ups after 3 fix rounds \(non-blocking\)/);
+  assert.match(result.stdout, /review: 2 follow-ups \(nits only\) \(non-blocking\)/);
   assert.match(result.stdout, /^follow-ups: \.scratch\/briefs\/TOOLS-1\.md is ignored by git, so its follow-ups note is written there and not committed$/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
   assert.equal(f.git("rev-parse", "HEAD"), reviewed, "no commit is made for an ignored ticket");
-  assert.match(readFileSync(join(f.root, brief), "utf8"), /### Follow-ups\n\n- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.match(readFileSync(join(f.root, brief), "utf8"), /### Follow-ups\n\n- Spec \(P3\): P3: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
+  const summary = "Follow-ups (non-blocking nits only): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1, "the PR holds the follow-ups");
   assert.equal(f.git("ls-files", "--", brief), "", "the brief stays out of the repo");
 });
@@ -4104,14 +4120,13 @@ if (mine()) test("follow-ups for a --ticket file outside the repo are written in
   const f = fixture(t);
   const brief = join(f.main, ".scratch/kit-briefs/TOOLS-1-build.md"), ticket = '---\ntitle: "Brief title"\n---\n\n## Done (2026-11-19)\n\nImplemented.\n';
   mkdirSync(dirname(brief), { recursive: true }); writeFileSync(brief, ticket);
-  f.rounds(3);
   const reviewed = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", brief], { FAKE_REVIEW: minorReview });
+  const result = f.run(["--ticket", brief], { FAKE_REVIEW: nitsReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout, new RegExp(`^follow-ups: ${brief.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&")} is outside the repo, so its follow-ups note is written there and not committed$`, "m"));
   assert.match(result.stdout, /RESULT: ok merged #73/);
   assert.equal(f.git("rev-parse", "HEAD"), reviewed, "no commit is made for a ticket outside the repo");
-  assert.match(readFileSync(brief, "utf8"), /### Follow-ups\n\n- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
+  assert.match(readFileSync(brief, "utf8"), /### Follow-ups\n\n- Spec \(P3\): P3: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
 });
 
 // git check-ignore itself fails (exit 128) for a path through a symlinked folder: kit pr cannot tell whether the ticket is
@@ -4123,9 +4138,8 @@ if (mine()) test("a --ticket file through a symlinked folder, which git check-ig
   writeFileSync(join(outside, "ticket.md"), '---\ntitle: "Linked title"\n---\n\n## Done (2026-11-19)\n\nImplemented.\n');
   symlinkSync(outside, join(f.root, "linked"));
   f.git("add", "linked"); f.git("commit", "-q", "-m", "Link a folder");
-  f.rounds(3);
   const reviewed = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", "linked/ticket.md"], { FAKE_REVIEW: minorReview });
+  const result = f.run(["--ticket", "linked/ticket.md"], { FAKE_REVIEW: nitsReview });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /^RESULT: fail .*could not tell whether git ignores linked\/ticket\.md: .+$/m);
   assert.equal(f.git("rev-parse", "HEAD"), reviewed, "no follow-ups commit is made");
@@ -4142,25 +4156,25 @@ if (mine()) test("a --ticket file git ignores whose Done names its commits gets 
   assert.equal(readFileSync(join(f.root, brief), "utf8"), ticket);
 });
 
-for (const local of [false, true]) for (const source of ["saved", "fresh"]) if (mine()) test(`three completed rounds merge follow-ups, preserve coverage and avoid duplicates (local=${local}, source=${source})`, t => {
+for (const local of [false, true]) for (const source of ["saved", "fresh"]) if (mine()) test(`nits-only reviews merge follow-ups, preserve coverage and avoid duplicates (local=${local}, source=${source})`, t => {
   const f = fixture(t);
   const ticket = '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n## Notes\n\nKeep this section.\n';
   f.commit("Close ticket", "ticket.md", ticket);
   f.rounds(3, undefined, local);
-  if (source === "saved") f.saveReview(minorReview);
+  if (source === "saved") f.saveReview(nitsReview);
   const expectedReviews = source === "saved" ? 0 : 1;
   const reviewed = f.git("rev-parse", "HEAD");
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_REVIEW: minorReview });
+  const result = f.run(["--ticket", "ticket.md"], { FAKE_REVIEW: nitsReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /review: 2 follow-ups after 3 fix rounds \(non-blocking\)/);
+  assert.match(result.stdout, /review: 2 follow-ups \(nits only\) \(non-blocking\)/);
   assert.match(result.stdout, /RESULT: ok merged #73/);
   const head = f.git("rev-parse", "HEAD");
   assert.equal(head, reviewed);
   assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), head);
   const updated = readFileSync(join(f.root, "ticket.md"), "utf8");
   assert.equal(updated, ticket);
-  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /- Spec \(P2\): P2: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /- Spec \(P3\): P3: Minor defect.\n- Validation gaps \(gap\): Add coverage./);
+  const summary = "Follow-ups (non-blocking nits only): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
   assert.ok(f.ghCalls("merge")[0].args.includes(head));
@@ -4181,8 +4195,8 @@ for (const defect of ["P0: Broken build.", "P1: Serious defect.", "a.ts:1 No rea
   f.saveReview(report);
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
-  assert.ok(result.stdout.indexOf(`Standards: ${defect}`) < result.stdout.indexOf("Spec: P2:"));
+  assert.match(result.stdout, /RESULT: fail review has 2 open findings/);
+  assert.ok(result.stdout.includes(`Standards: ${defect}`) && result.stdout.includes("Spec: P2:"));
   assert.equal(f.ghCalls("merge").length, 0);
 });
 
@@ -4196,66 +4210,65 @@ if (mine()) test("three rounds still fail closed on unreadable review", t => {
 if (mine()) test("local follow-ups leave the ticket commit list intact on a rerun", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", shaTicket("1111111", "2222222"));
-  f.rounds(3);
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_REVIEW: minorReview });
+  const result = f.run(["--ticket", "ticket.md"], { FAKE_REVIEW: nitsReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.deepEqual(f.git("log", "--format=%s", "-2").split("\n"), ["docs: ticket commits by subject", "Close ticket"]);
   const ticket = readFileSync(join(f.root, "ticket.md"), "utf8");
   assert.match(ticket, /^- Commits: "First change", "Second change", "Close ticket" and this commit\.$/m);
   assert.doesNotMatch(ticket, /### Follow-ups/);
   const head = f.git("rev-parse", "HEAD");
-  const rerun = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1", FAKE_REVIEW: minorReview });
+  const rerun = f.run(["--ticket", "ticket.md"], { FAKE_EXISTING: "1", FAKE_REVIEW: nitsReview });
   assert.equal(rerun.status, 0, rerun.stdout + rerun.stderr);
   assert.equal(f.git("rev-parse", "HEAD"), head);
   assert.equal(readFileSync(join(f.root, "ticket.md"), "utf8"), ticket);
 });
 
 if (mine()) test("ticket-only coverage excludes any other changed path", t => {
-  const f = fixture(t); f.rounds(3); f.saveReview(minorReview);
+  const f = fixture(t); f.saveReview(nitsReview);
   f.commit("New implementation", "file.txt", "changed after review\n");
   const result = f.run(["--ticket", "ticket.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.calls().filter(claudeReview).length, 1);
 });
 
-if (mine()) test("waiver and non-blocking follow-ups are recorded separately after three rounds", t => {
-  const f = fixture(t); f.rounds(3);
-  const report = minorReview.replace("Standards: none.", "Standards: P1: Serious defect.");
+if (mine()) test("waiver and non-blocking follow-ups are recorded separately", t => {
+  const f = fixture(t);
+  const report = nitsReview.replace("Standards: none.", "Standards: P1: Serious defect.");
   const result = f.run(["--waive", "1 finding: Lead accepts risk"], { ASE_OWNER: "ke-lead", FAKE_REVIEW: report });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
   const body = f.apiCalls().at(-1)?.body || "";
-  assert.match(body, /Follow-ups \(non-blocking after 3 fix rounds\):/);
+  assert.match(body, /Follow-ups \(non-blocking nits only\):/);
   assert.match(body, /merged with 1 waived finding: waived by the lead/);
 });
 
 
 if (mine()) test("follow-ups extend an existing subsection without duplicating existing lines", t => {
-  const f = fixture(t); f.rounds(3);
-  writeFileSync(join(f.root, ".scratch/brief.md"), '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n### Follow-ups\n\n- Spec (P2): P2: Minor defect.\n\n### Evidence\n\nKeep evidence.\n');
-  f.saveReview(minorReview);
+  const f = fixture(t);
+  writeFileSync(join(f.root, ".scratch/brief.md"), '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n\n### Follow-ups\n\n- Spec (P3): P3: Minor defect.\n\n### Evidence\n\nKeep evidence.\n');
+  f.saveReview(nitsReview);
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
   assert.equal(ticket.split("### Follow-ups").length, 2);
-  assert.equal(ticket.split("- Spec (P2): P2: Minor defect.").length, 2);
+  assert.equal(ticket.split("- Spec (P3): P3: Minor defect.").length, 2);
   assert.match(ticket, /- Validation gaps \(gap\): Add coverage.\n\n### Evidence/);
 });
 
-const long = `P2: ${"Evidence names the file and line. ".repeat(6)}Fix: keep the whole sentence in the ticket.`;
+const long = `P3: ${"Evidence names the file and line. ".repeat(6)}Fix: keep the whole sentence in the ticket.`;
 const longGap = `${"Test to add: a case that names its fixture. ".repeat(4)}Assert the whole sentence.`;
 const followupTicket = (lines: string[]) => `---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n${lines.length ? `\n### Follow-ups\n\n${lines.join("\n")}\n` : ""}`;
 
 if (mine()) test("a long follow-up reaches the local brief in full and the PR shows only a count", t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([]));
   assert.ok(long.length > 160);
-  f.saveReview(minorReview.replace("P2: Minor defect.", long));
+  f.saveReview(nitsReview.replace("P3: Minor defect.", long));
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
-  assert.ok(ticket.includes(`\n- Spec (P2): ${long}\n`), ticket);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  assert.ok(ticket.includes(`\n- Spec (P3): ${long}\n`), ticket);
+  const summary = "Follow-ups (non-blocking nits only): 2";
   assert.doesNotMatch(f.calls().map(call => call.body).join("\n"), /Evidence names|Add coverage/);
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
@@ -4268,9 +4281,9 @@ if (mine()) test("a long follow-up reaches the local brief in full and the PR sh
 });
 
 for (const [length, cut] of [[160, false], [161, true]] as const) if (mine()) test(`a ${length}-character follow-up ${cut ? "is" : "is not"} marked … in the local log`, t => {
-  const f = fixture(t); f.rounds(3);
-  const text = `P2: ${"x".repeat(length - 4)}`;
-  f.saveReview(minorReview.replace("P2: Minor defect.", text));
+  const f = fixture(t);
+  const text = `P3: ${"x".repeat(length - 4)}`;
+  f.saveReview(nitsReview.replace("P3: Minor defect.", text));
   const result = f.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(result.stdout.includes(cut ? `${text.slice(0, 160)}…` : text), result.stdout);
@@ -4278,30 +4291,30 @@ for (const [length, cut] of [[160, false], [161, true]] as const) if (mine()) te
 });
 
 for (const emoji of ["😀", "👨‍👩‍👧", "🇳🇱", "👍🏽"]) if (mine()) test(`the local console cut keeps ${emoji} whole`, t => {
-  const f = fixture(t); f.rounds(3);
-  const text = `P2: ${"x".repeat(155)}${emoji}${emoji} tail`;
-  f.saveReview(minorReview.replace("P2: Minor defect.", text));
+  const f = fixture(t);
+  const text = `P3: ${"x".repeat(155)}${emoji}${emoji} tail`;
+  f.saveReview(nitsReview.replace("P3: Minor defect.", text));
   const result = f.run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.ok(result.stdout.includes(`P2: ${"x".repeat(155)}${emoji}…`), result.stdout);
+  assert.ok(result.stdout.includes(`P3: ${"x".repeat(155)}${emoji}…`), result.stdout);
   assert.ok(!f.calls().some(call => call.body?.includes(emoji)));
 });
 
 if (mine()) test("a rerun upgrades an old local note and never copies a previous comment", t => {
-  const f = fixture(t); f.rounds(3);
-  const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`, oldGap = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
+  const f = fixture(t);
+  const oldSpec = `- Spec (P3): ${long.slice(0, 160)}`, oldGap = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, oldGap]));
-  const oldSummary = `Follow-ups (non-blocking after 3 fix rounds):\n${oldSpec}\n${oldGap}`;
+  const oldSummary = `Follow-ups (non-blocking nits only):\n${oldSpec}\n${oldGap}`;
   const posted = { tool: "gh", args: ["pr", "comment", "73", "--body-file", "old.md"], body: oldSummary } satisfies Call;
   appendFileSync(f.env.FAKE_CALLS!, JSON.stringify(posted) + "\n");
   assert.deepEqual(f.ghCalls("comment"), [posted]);
-  f.saveReview(minorReview.replace("P2: Minor defect.", long).replace("Add coverage.", longGap));
+  f.saveReview(nitsReview.replace("P3: Minor defect.", long).replace("Add coverage.", longGap));
   const before = f.git("rev-parse", "HEAD");
   const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), followupTicket([`- Spec (P2): ${long}`, `- Validation gaps (gap): ${longGap}`]));
+  assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), followupTicket([`- Spec (P3): ${long}`, `- Validation gaps (gap): ${longGap}`]));
   assert.equal(f.git("rev-parse", "HEAD"), before);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  const summary = "Follow-ups (non-blocking nits only): 2";
   assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [oldSummary, summary]);
   const patched = f.apiCalls().findLast(call => call.body?.includes("Follow-ups"))?.body || "";
   assert.equal(patched.split(summary).length, 2, patched);
@@ -4309,35 +4322,35 @@ if (mine()) test("a rerun upgrades an old local note and never copies a previous
 });
 
 for (const eol of ["\n", "\r\n"]) if (mine()) test(`a rerun upgrades a cut local follow-up in place and adds a new one without a commit (${JSON.stringify(eol)})`, t => {
-  const f = fixture(t); f.rounds(3);
-  const oldSpec = `- Spec (P2): ${long.slice(0, 160)}`;
+  const f = fixture(t);
+  const oldSpec = `- Spec (P3): ${long.slice(0, 160)}`;
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, "", "Kept note."]).replaceAll("\n", eol));
-  f.saveReview(minorReview.replace("P2: Minor defect.", long).replace("Add coverage.", longGap));
+  f.saveReview(nitsReview.replace("P3: Minor defect.", long).replace("Add coverage.", longGap));
   const before = f.git("rev-parse", "HEAD");
   const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"),
-    followupTicket([`- Spec (P2): ${long}`, "", "Kept note.", `- Validation gaps (gap): ${longGap}`]).replaceAll("\n", eol));
+    followupTicket([`- Spec (P3): ${long}`, "", "Kept note.", `- Validation gaps (gap): ${longGap}`]).replaceAll("\n", eol));
   assert.equal(f.git("rev-parse", "HEAD"), before);
 });
 
 if (mine()) test("findings that share their first 160 characters each upgrade one old cut bullet", t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   const first = `${longGap} First.`, second = `${longGap} Second.`, old = `- Validation gaps (gap): ${longGap.slice(0, 160)}`;
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([old, old]));
-  f.saveReview(minorReview.replace("Validation gaps: Add coverage.", `Validation gaps:\n- ${first}\n- ${second}`));
+  f.saveReview(nitsReview.replace("Validation gaps: Add coverage.", `Validation gaps:\n- ${first}\n- ${second}`));
   const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"),
-    followupTicket([`- Validation gaps (gap): ${first}`, `- Validation gaps (gap): ${second}`, "- Spec (P2): P2: Minor defect."]));
+    followupTicket([`- Validation gaps (gap): ${first}`, `- Validation gaps (gap): ${second}`, "- Spec (P3): P3: Minor defect."]));
 });
 
-const minorLines = ["- Spec (P2): P2: Minor defect.", "- Validation gaps (gap): Add coverage."];
+const minorLines = ["- Spec (P3): P3: Minor defect.", "- Validation gaps (gap): Add coverage."];
 
 if (mine()) test("a CRLF ticket without a Follow-ups section gets the new section in CRLF", t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([]).replaceAll("\n", "\r\n"));
-  f.saveReview(minorReview);
+  f.saveReview(nitsReview);
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
@@ -4346,30 +4359,30 @@ if (mine()) test("a CRLF ticket without a Follow-ups section gets the new sectio
 });
 
 if (mine()) test("a CRLF Follow-ups section whose last bullet has no final newline gets new bullets in CRLF", t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   const original = followupTicket([minorLines[0]]).replaceAll("\n", "\r\n").replace(/\r\n$/, "");
   writeFileSync(join(f.root, ".scratch/brief.md"), original);
-  f.saveReview(minorReview);
+  f.saveReview(nitsReview);
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), `${original}\r\n${minorLines[1]}`);
 });
 
 if (mine()) test("a ticket with any CRLF joins a new bullet with CRLF, even inside an LF Follow-ups section", t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   const original = followupTicket([minorLines[0]]).replace('---\ntitle: "Ticket title"\n---\n', '---\r\ntitle: "Ticket title"\r\n---\r\n');
   writeFileSync(join(f.root, ".scratch/brief.md"), original);
-  f.saveReview(minorReview);
+  f.saveReview(nitsReview);
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/brief.md"), "utf8"), original.replace(`${minorLines[0]}\n`, `${minorLines[0]}\r\n${minorLines[1]}\n`));
 });
 
 if (mine()) test("an old cut bullet beside its full line is left alone: file and HEAD unchanged, no third line", t => {
-  const f = fixture(t); f.rounds(3);
-  const original = followupTicket([`- Spec (P2): ${long.slice(0, 160)}`, `- Spec (P2): ${long}`, minorLines[1]]);
+  const f = fixture(t);
+  const original = followupTicket([`- Spec (P3): ${long.slice(0, 160)}`, `- Spec (P3): ${long}`, minorLines[1]]);
   writeFileSync(join(f.root, ".scratch/brief.md"), original);
-  f.saveReview(minorReview.replace("P2: Minor defect.", long));
+  f.saveReview(nitsReview.replace("P3: Minor defect.", long));
   const before = f.git("rev-parse", "HEAD");
   const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -4378,23 +4391,23 @@ if (mine()) test("an old cut bullet beside its full line is left alone: file and
 });
 
 for (const eol of ["\n", "\r\n"]) for (const commented of [true, false]) if (mine()) test(`an old cut that split an emoji, written as U+FFFD, is upgraded to one full bullet with ${commented ? "no second comment" : "one new comment"} (${JSON.stringify(eol)})`, t => {
-  const f = fixture(t); f.rounds(3);
-  const text = `P2: ${"x".repeat(155)}🙂🙂 tail`;
+  const f = fixture(t);
+  const text = `P3: ${"x".repeat(155)}🙂🙂 tail`;
   // The old run cut 🙂 at unit 160 and wrote its lone surrogate as U+FFFD.
   assert.equal(text.slice(0, 160).at(-1), "\uD83D");
-  const oldSpec = `- Spec (P2): ${text.slice(0, 159)}\uFFFD`;
+  const oldSpec = `- Spec (P3): ${text.slice(0, 159)}\uFFFD`;
   writeFileSync(join(f.root, ".scratch/brief.md"), followupTicket([oldSpec, minorLines[1]]).replaceAll("\n", eol));
-  const heading = "Follow-ups (non-blocking after 3 fix rounds):\n";
+  const heading = "Follow-ups (non-blocking nits only):\n";
   const oldSummary = `${heading}${oldSpec}\n${minorLines[1]}`;
   // Without an old comment only the ticket side can match, so each side is pinned on its own.
   if (commented) appendFileSync(f.env.FAKE_CALLS!, JSON.stringify({ tool: "gh", args: ["pr", "comment", "73", "--body-file", "old.md"], body: oldSummary } satisfies Call) + "\n");
-  f.saveReview(minorReview.replace("P2: Minor defect.", text));
+  f.saveReview(nitsReview.replace("P3: Minor defect.", text));
   const result = f.run(["--ticket", ".scratch/brief.md"], { FAKE_EXISTING: "1" });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
-  assert.equal(ticket, followupTicket([`- Spec (P2): ${text}`, minorLines[1]]).replaceAll("\n", eol));
+  assert.equal(ticket, followupTicket([`- Spec (P3): ${text}`, minorLines[1]]).replaceAll("\n", eol));
   if (eol === "\r\n") assert.doesNotMatch(ticket, /(?<!\r)\n/);
-  const summary = "Follow-ups (non-blocking after 3 fix rounds): 2";
+  const summary = "Follow-ups (non-blocking nits only): 2";
   assert.deepEqual(f.ghCalls("comment").filter(call => call.body?.startsWith("Follow-ups")).map(call => call.body), [...(commented ? [oldSummary] : []), summary]);
 });
 
@@ -4495,10 +4508,10 @@ const staging = args.includes("add");
 
 
 for (const eol of ["\n", "\r\n"]) if (mine()) test(`follow-ups create a dated Done section without changing Done when acceptance criteria (${JSON.stringify(eol)})`, t => {
-  const f = fixture(t); f.rounds(3);
+  const f = fixture(t);
   const original = '---\ntitle: "Ticket title"\n---\n\n## Files\n\n- `file.txt`\n\n## Done when\n\n- Required behaviour is present.\n- Required coverage passes.\n'.replaceAll("\n", eol);
   writeFileSync(join(f.root, ".scratch/brief.md"), original);
-  f.saveReview(minorReview);
+  f.saveReview(nitsReview);
   const result = f.run(["--ticket", ".scratch/brief.md"]);
   assert.equal(result.status, 0, result.stdout + result.stderr);
   const ticket = readFileSync(join(f.root, ".scratch/brief.md"), "utf8");
@@ -4506,7 +4519,7 @@ for (const eol of ["\n", "\r\n"]) if (mine()) test(`follow-ups create a dated Do
   const nl = eol === "\r\n" ? "\\r\\n" : "\\n";
   assert.match(ticket.slice(original.trimEnd().length), new RegExp(`^${nl}${nl}## Done \\(\\d{4}-\\d{2}-\\d{2}\\)${nl}${nl}### Follow-ups${nl}`));
   assert.equal(ticket.split("### Follow-ups").length, 2);
-  assert.match(ticket, /- Spec \(P2\): P2: Minor defect./);
+  assert.match(ticket, /- Spec \(P3\): P3: Minor defect./);
   assert.match(ticket, /- Validation gaps \(gap\): Add coverage./);
   if (eol === "\r\n") assert.doesNotMatch(ticket, /(?<!\r)\n/);
 });
@@ -4652,19 +4665,18 @@ if (mine()) test("dry-run leaves the ticket file out of the second look's kind w
   assert.match(result.stdout, /^second look: code \(src\/x\.ts\) /m);
 });
 
-if (mine()) test("after three rounds a second look's P2 and gap become follow-ups that say they came from the second look, and the PR merges", t => {
+if (mine()) test("a second look's P3 and gap become follow-ups that say they came from the second look, and the PR merges", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n');
-  f.rounds(3);
-  const result = f.run(["--ticket", "ticket.md"], { FAKE_SECOND_REVIEW: minorReview });
+  const result = f.run(["--ticket", "ticket.md"], { FAKE_SECOND_REVIEW: nitsReview });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^second look: 2 follow-ups after 3 fix rounds \(non-blocking\)$/m);
+  assert.match(result.stdout, /^second look: 2 follow-ups \(nits only\) \(non-blocking\)$/m);
   assert.doesNotMatch(result.stdout, /^review: \d+ follow-ups/m);
   assert.match(result.stdout, /RESULT: ok merged #73/);
-  const summary = "Second-look follow-ups (non-blocking after 3 fix rounds): 2";
+  const summary = "Second-look follow-ups (non-blocking nits only): 2";
   assert.equal(f.ghCalls("comment").filter(call => call.body === summary).length, 1);
   assert.ok(f.apiCalls().some(call => call.body?.includes(summary)));
-  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /Spec \(P2, second look\): P2: Minor defect\./);
+  assert.match(readFileSync(join(f.logDir(), "local-follow-ups.md"), "utf8"), /Spec \(P3, second look\): P3: Minor defect\./);
   assert.doesNotMatch(f.git("show", "HEAD:ticket.md"), /Minor defect/);
   assert.ok(f.ghCalls("merge")[0].args.includes(f.git("rev-parse", "HEAD")));
 });
@@ -4672,8 +4684,7 @@ if (mine()) test("after three rounds a second look's P2 and gap become follow-up
 if (mine()) test("a saved second look of the HEAD before Claude's follow-ups commit is reused after that ticket-only commit", t => {
   const f = fixture(t);
   f.commit("Close ticket", "ticket.md", '---\ntitle: "Ticket title"\n---\n\n## Done (2026-10-19)\n\nImplemented.\n');
-  f.rounds(3);
-  f.saveReview(minorReview);
+  f.saveReview(nitsReview);
   const reviewed = f.git("rev-parse", "HEAD"), folder = join(f.main, ".scratch/reviews/ak-14/20261019T110000Z");
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, "refs.txt"), `${reviewed}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
@@ -4892,35 +4903,27 @@ if (mine()) test("a machine without flock runs the browser specs unlocked and sa
   assert.match(result.stdout, /RESULT: ok opened #73 [a-f0-9]{7} \(flaky under load: tests\/native-save\/b\.spec\.ts\)$/m);
 });
 
-// The review loop: the budget follows the risk, running out is reported, and the PR says how it was reviewed.
-if (mine()) test("a risky change (a path named auth) gets 5 fix rounds: a should still blocks after 3, and lands as a follow-up after 5", t => {
+// Review loop standards stay strict across all rounds (TOOLS-682): no 3- or 5-round relaxation on either look.
+if (mine()) test("no round relaxation: a should still blocks after 3 or 5 rounds on both normal and risky changes", t => {
   const should = cleanReview.replace("Spec: none.", "Spec: P2: Real minor defect.");
-  const three = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
-  three.rounds(3); three.saveReview(should);
-  const blocked = three.run();
-  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
-  assert.match(blocked.stdout, /^review loop: risky change \(path src\/auth\/login\.ts\): up to 5 fix rounds$/m);
-  assert.match(blocked.stdout, /RESULT: fail review has 1 open finding/);
-  const five = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
-  five.rounds(5); five.saveReview(should);
-  const landed = five.run();
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /review: 1 follow-ups after 5 fix rounds \(non-blocking\)/);
-  // An ordinary change with the same finding after 3 rounds lands as a follow-up.
-  const plain = fixture(t);
-  plain.rounds(3); plain.saveReview(should);
-  const ordinary = plain.run();
-  assert.equal(ordinary.status, 0, ordinary.stdout + ordinary.stderr);
-  assert.doesNotMatch(ordinary.stdout, /review loop: risky change/);
+  for (const [files, rounds] of [[{ "src/auth/login.ts": "export const login = 1;\n" }, 5], [undefined, 3], [undefined, 8]] as const) {
+    const f = fixture(t, files);
+    f.rounds(rounds); f.saveReview(should);
+    const blocked = f.run();
+    assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
+    assert.match(blocked.stdout, /RESULT: fail review has 1 open finding/);
+    assert.doesNotMatch(blocked.stdout, /Review budget used|up to 5 fix rounds/);
+    assert.equal(f.ghCalls("merge").length, 0);
+  }
 });
 
-if (mine()) test("out of budget with a blocker left is reported for Lex and never approved", t => {
+if (mine()) test("many rounds with a blocker left still blocks and is never approved", t => {
   const f = fixture(t);
-  f.rounds(3); f.saveReview(cleanReview.replace("Spec: none.", "Spec: P1: Real wrong behaviour."));
+  f.rounds(5); f.saveReview(cleanReview.replace("Spec: none.", "Spec: P1: Real wrong behaviour."));
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\. Running out of budget is not approval; Lex decides\.$/m);
-  assert.doesNotMatch(result.stdout, /Verdict: approved/);
+  assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
+  assert.doesNotMatch(result.stdout, /Verdict: approved|Review budget used/);
 });
 
 if (mine()) test("the PR says how it was reviewed: the line and the findings ledger from the reviews' own evidence", t => {
@@ -4972,29 +4975,11 @@ if (mine()) test("a later review that marks an earlier id \"still open\" and fin
   assert.doesNotMatch(result.stdout, /Verdict: approved/);
 });
 
-if (mine()) test("out of budget with a should (P2) left lands as a follow-up for Lex but the PR says not approved, with the budget report and the saved ids", t => {
-  const f = fixture(t);
-  f.rounds(3);
-  const path = f.saveReview(cleanReview.replace("Spec: none.", "Spec: P2: Real minor defect."));
-  writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 4, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [{ id: "R4-1", group: "Spec", severity: "P2", kind: "unsorted", text: "P2: Real minor defect." }] }));
-  const result = f.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\. Running out of budget is not approval; Lex decides\.$/m);
-  assert.match(result.stdout, /^- R4-1 \(should\): /m);
-  assert.match(result.stdout, /^Reviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: not approved \(budget used, 1 open finding left for Lex\)$/m);
-  assert.doesNotMatch(result.stdout, /Verdict: approved/);
-});
-
-// TOOLS-287: kit pr counts the fix rounds from the review records themselves, since the cut kit fix no longer saves them:
-// every earlier review that left a finding above a nit (Claude's rounds and the branch's second looks). 3 fix rounds (5 for a
-// risky change), then only blockers block.
-// The review being weighed is round `round`, linked by `previous` to rounds 1 … round - 1, each of which left a finding of
-// severity `earlier` (none when null: a clean round).
 const reviewAtRound = (f: ReturnType<typeof fixture>, round: number, severity?: string, owner = f.env.ASE_OWNER!, earlier: string | null = "P2") => {
   const record = (n: number, level?: string | null) => ({ round: n, model: "claude-opus-5-5", ...(n > 1 ? { previous: `20261019T0900${String(n - 1).padStart(2, "0")}Z` } : {}),
     findings: level ? [{ id: `R${n}-1`, group: "Spec", severity: level, kind: "unsorted", text: `${level}: Real finding.` }] : [] });
   for (let n = 1; n < round; n++) {
-    const folder = join(f.main, ".scratch/reviews", owner, `20261019T0900${String(n).padStart(2, "0")}Z`);
+    const folder = join(f.main, ".scratch/reviews", owner, `20261019T0900${String(n - 1).padStart(2, "0")}Z`);
     mkdirSync(folder, { recursive: true });
     writeFileSync(join(folder, "findings.json"), JSON.stringify(record(n, earlier)));
   }
@@ -5002,170 +4987,36 @@ const reviewAtRound = (f: ReturnType<typeof fixture>, round: number, severity?: 
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ ...record(round, severity), head: f.git("rev-parse", "HEAD") }));
 };
 
-if (mine()) test("3 fix rounds recorded by the reviews (review round 4): an open should lands as a follow-up, listed for Lex, never approved", t => {
+if (mine()) test("at review round 4 or 6, a should still blocks without relaxation on both Claude and second look", t => {
   const f = fixture(t);
   reviewAtRound(f, 4, "P2");
-  const result = f.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\. Running out of budget is not approval; Lex decides\.$/m);
-  assert.match(result.stdout, /^- R4-1 \(should\): P2: Real finding\.$/m);
-  assert.match(result.stdout, /review: 1 follow-ups after 3 fix rounds \(non-blocking\)/);
-  assert.match(result.stdout, /Verdict: not approved \(budget used, 1 open finding left for Lex\)$/m);
-  assert.match(result.stdout.trim().split("\n").at(-1)!, /^RESULT: ok merged #73 /);
-  // Before the budget is used (review round 3, 2 fix rounds) the same should still blocks.
-  const early = fixture(t);
-  reviewAtRound(early, 3, "P2");
-  const blocked = early.run();
+  const blocked = f.run();
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
   assert.match(blocked.stdout, /RESULT: fail review has 1 open finding/);
   assert.doesNotMatch(blocked.stdout, /Review budget used/);
-});
 
-if (mine()) test("a clean or nits-only earlier review called for no fix: review round 4 after three clean rounds still blocks on a should", t => {
-  for (const earlier of [null, "P3"]) {
-    const f = fixture(t);
-    reviewAtRound(f, 4, "P2", undefined, earlier);
-    const result = f.run();
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
-    assert.doesNotMatch(result.stdout, /Review budget used/);
+  const second = fixture(t);
+  reviewAtRound(second, 6);
+  const secondBlocked = second.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n" });
+  assert.equal(secondBlocked.status, 1, secondBlocked.stdout + secondBlocked.stderr);
+  assert.match(secondBlocked.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
+  assert.doesNotMatch(secondBlocked.stdout, /Review budget used/);
+
+  // Earlier second looks on a branch (including docs tier) also never relax standards on a later should.
+  const docs = fixture(t, { "docs/guide.md": "# Guide\n" });
+  const heads = [docs.git("rev-parse", "HEAD")];
+  for (const n of [2, 3]) heads.push(docs.commit(`Docs ${n}`, "docs/guide.md", `# Guide ${n}\n`));
+  for (const [index, looked] of heads.entries()) {
+    const folder = join(docs.main, ".scratch/reviews/ak-14", `20261019T08000${index}Z`);
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(folder, "refs.txt"), `${looked}\n${docs.git("merge-base", "origin/dev", "HEAD")}\n`);
+    writeFileSync(join(folder, "result.md"), `REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 an earlier second-look should ${index}.\n`);
+    writeFileSync(join(folder, "second-look.json"), JSON.stringify({ kind: "code", model: "grok-4.7", ok: true, branch: "feature/kit-pr" }));
   }
-});
-
-// Earlier second looks of this branch at `heads`, each marked as come back (`marks` changes a look's mark) with a should.
-const earlierLooks = (f: ReturnType<typeof fixture>, heads: string[], marks: Record<string, unknown>[] = []) => heads.forEach((looked, index) => {
-  const folder = join(f.main, ".scratch/reviews/ak-14", `20261019T08000${index}Z`);
-  mkdirSync(folder, { recursive: true });
-  writeFileSync(join(folder, "refs.txt"), `${looked}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
-  writeFileSync(join(folder, "result.md"), `REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 an earlier second-look should ${index}.\n`);
-  writeFileSync(join(folder, "second-look.json"), JSON.stringify({ kind: "code", model: "grok-4.7", ok: true, branch: "feature/kit-pr", ...marks[index] }));
-});
-const secondShould = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a new second-look should.\n";
-
-if (mine()) test("the branch's earlier second looks count as fix rounds: Claude clean every time, three second looks with a should, then the fourth's should lands", t => {
-  const f = fixture(t);
-  // Three earlier heads, each with a second look that found a should, then the head kit pr lands.
-  earlierLooks(f, [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")]);
-  f.commit("Fourth change");
-  reviewAtRound(f, 1);
-  const landed = f.run([], { FAKE_SECOND_REVIEW: secondShould });
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\./m);
-  assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
-  // Another branch's second looks, or ones not marked as come back, count for nothing.
-  const g = fixture(t);
-  earlierLooks(g, [g.git("rev-parse", "HEAD~1"), g.git("rev-parse", "HEAD"), g.commit("Third change")], [{ ok: false }, { branch: "feature/other" }]);
-  g.commit("Fourth change");
-  reviewAtRound(g, 1);
-  const held = g.run([], { FAKE_SECOND_REVIEW: secondShould });
-  assert.equal(held.status, 1, held.stdout + held.stderr);
-  assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
-});
-
-if (mine()) test("second looks of an earlier branch of the same name, already in the base, count no round for new work", t => {
-  const f = fixture(t);
-  // The earlier branch's three looked-at heads landed in dev; the new work starts from there.
-  const old = [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")];
-  f.git("push", "-q", "origin", "HEAD:dev");
-  earlierLooks(f, old);
-  f.commit("New work");
-  reviewAtRound(f, 1);
-  const held = f.run([], { FAKE_SECOND_REVIEW: secondShould });
-  assert.equal(held.status, 1, held.stdout + held.stderr);
-  assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
-  assert.doesNotMatch(held.stdout, /Review budget used/);
-});
-
-if (mine()) test("Claude's rounds of an earlier branch of the same name, already in the base, count no round for new work", t => {
-  const f = fixture(t);
-  // The earlier branch's three reviewed heads landed in dev, each with a should; the new work's round 4 links to them.
-  const old = [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")];
-  f.git("push", "-q", "origin", "HEAD:dev");
-  f.commit("New work");
-  reviewAtRound(f, 4, "P2");
-  old.forEach((looked, index) => {
-    const path = join(f.main, ".scratch/reviews/ak-14", `20261019T0900${String(index + 1).padStart(2, "0")}Z`, "findings.json");
-    writeFileSync(path, JSON.stringify({ ...JSON.parse(readFileSync(path, "utf8")), head: looked }));
-  });
-  const held = f.run();
-  assert.equal(held.status, 1, held.stdout + held.stderr);
-  assert.match(held.stdout, /RESULT: fail review has 1 open finding/);
-  assert.doesNotMatch(held.stdout, /Review budget used/);
-});
-
-if (mine()) test("the second looks' rounds survive the rebase kit pr starts with when the patch stays the same", t => {
-  const f = fixture(t);
-  earlierLooks(f, [f.git("rev-parse", "HEAD~1"), f.git("rev-parse", "HEAD"), f.commit("Third change")]);
-  f.commit("Fourth change");
-  reviewAtRound(f, 1);
-  const peer = f.peer();
-  writeFileSync(join(peer, "upstream.txt"), "moved base\n");
-  f.gitAt(peer, "add", "."); f.gitAt(peer, "commit", "-m", "base moved"); f.gitAt(peer, "push", "origin", "dev");
-  const landed = f.run([], { FAKE_SECOND_REVIEW: secondShould });
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /review: reused \(same patch on new base\)/);
-  assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
-});
-
-if (mine()) test("the docs tier, with no Claude review, counts its earlier second looks alone", t => {
-  const f = fixture(t, { "docs/guide.md": "# Guide\n" });
-  const heads = [f.git("rev-parse", "HEAD")];
-  for (const n of [2, 3]) heads.push(f.commit(`Docs ${n}`, "docs/guide.md", `# Guide ${n}\n`));
-  earlierLooks(f, heads);
-  f.commit("Docs 4", "docs/guide.md", "# Guide 4\n");
-  const landed = f.run([], { FAKE_SECOND_REVIEW: secondShould });
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /review: skipped \(docs tier\)/);
-  assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
-});
-
-if (mine()) test("after the 3 fix rounds the reviews recorded, a P0 or P1 still blocks", t => {
-  for (const severity of ["P0", "P1"]) {
-    const f = fixture(t);
-    reviewAtRound(f, 4, severity);
-    const result = f.run();
-    assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 1 open finding\./m);
-    assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
-    assert.equal(f.ghCalls("merge").length, 0);
-  }
-});
-
-if (mine()) test("a risky change gets 5 fix rounds from the review records: a should at review round 4 blocks, at round 6 it lands", t => {
-  const four = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
-  reviewAtRound(four, 4, "P2");
-  const blocked = four.run();
-  assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr);
-  assert.match(blocked.stdout, /^review loop: risky change \(path src\/auth\/login\.ts\): up to 5 fix rounds$/m);
-  assert.match(blocked.stdout, /RESULT: fail review has 1 open finding/);
-  const six = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
-  reviewAtRound(six, 6, "P2");
-  const landed = six.run();
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /^Review budget used: 5 of 5 fix rounds, 1 open finding\./m);
-  assert.match(landed.stdout, /review: 1 follow-ups after 5 fix rounds \(non-blocking\)/);
-});
-
-if (mine()) test("the second look follows the same budget: once the reviews recorded 3 fix rounds its should lands, its P1 still blocks", t => {
-  const should = "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n";
-  const used = fixture(t);
-  reviewAtRound(used, 4);
-  const landed = used.run([], { FAKE_SECOND_REVIEW: should });
-  assert.equal(landed.status, 0, landed.stdout + landed.stderr);
-  assert.match(landed.stdout, /^second look: 1 follow-ups after 3 fix rounds \(non-blocking\)$/m);
-  assert.match(landed.stdout, /^- SL-1 \(should\): /m);
-  assert.match(landed.stdout, /Verdict: not approved \(budget used, 1 open finding left for Lex\)$/m);
-  const blocker = fixture(t);
-  reviewAtRound(blocker, 4);
-  const stopped = blocker.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 a second-look blocker.\n" });
-  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
-  assert.match(stopped.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
-  // Within the budget (review round 2) the second look's should still blocks.
-  const early = fixture(t);
-  reviewAtRound(early, 2);
-  const held = early.run([], { FAKE_SECOND_REVIEW: should });
-  assert.equal(held.status, 1, held.stdout + held.stderr);
-  assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
+  docs.commit("Docs 4", "docs/guide.md", "# Guide 4\n");
+  const docsBlocked = docs.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a new second-look should.\n" });
+  assert.equal(docsBlocked.status, 1, docsBlocked.stdout + docsBlocked.stderr);
+  assert.match(docsBlocked.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
 });
 
 if (mine()) test("kit pr takes several --waive values: each may name its own findings, and together they cover both looks", t => {
@@ -5202,15 +5053,15 @@ if (mine()) test("the PR's review block is replaced between markers on a later r
   assert.match(block, /<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: approved\n\nSecond look by grok-4\.7 \(Grok\)\.\n\nFindings ledger: none\.\n\nReviewed head: [a-f0-9]{40}\n<!-- \/review-loop -->/);
 });
 
-if (mine()) test("the PR's verdict counts the second look too: a second-look P2 after the budget is used, or a second-look P1 under --waive, is never approved", t => {
+if (mine()) test("the PR's verdict counts the second look too: a second-look P1 under --waive is never approved, and a second-look P2 blocks without a waiver", t => {
   const withEvidence = (f: ReturnType<typeof fixture>, owner?: string) => {
     const path = f.saveReview(cleanReview, owner);
     writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 1, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [] }));
   };
-  const budget = fixture(t); withEvidence(budget); budget.rounds(3);
-  const used = budget.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n" });
-  assert.equal(used.status, 0, used.stdout + used.stderr);
-  assert.match(used.stdout, /^Reviewed with review-loop: 1 round with claude-opus-5-5\. Verdict: not approved \(budget used, 1 open finding left for Lex\)$/m);
+  const blocked = fixture(t); withEvidence(blocked); blocked.rounds(3);
+  const held = blocked.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n" });
+  assert.equal(held.status, 1, held.stdout + held.stderr);
+  assert.match(held.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
   const waiver = fixture(t); withEvidence(waiver, "ke-lead");
   const waived = waiver.run(["--waive", "SL-1: accepted for follow-up"], { ASE_OWNER: "ke-lead", FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n" });
   assert.equal(waived.status, 0, waived.stdout + waived.stderr);
@@ -5227,16 +5078,14 @@ if (mine()) test("a saved review marked incomplete (a later round that left an i
   assert.ok(f.calls().some(claudeReview), "the incomplete review was not reused");
 });
 
-if (mine()) test("a should with no reason on a risky change at round 3 lands as a follow-up but the PR says nobody waived it and it is not approved", t => {
+if (mine()) test("a should with no reason still blocks after 3 rounds instead of landing unwaived", t => {
   const f = fixture(t, { "src/auth/login.ts": "export const login = 1;\n" });
   f.rounds(3);
   const path = f.saveReview("REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open (P2)\n\nDefects: none\nValidation gaps: none.\n");
   writeFileSync(join(dirname(path), "findings.json"), JSON.stringify({ round: 4, model: "claude-opus-5-5", head: f.git("rev-parse", "HEAD"), findings: [{ id: "R4-1", group: "Previous findings", severity: "P2", kind: "unsorted", text: "R1-1 still open: no reason given" }] }));
   const result = f.run();
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^review: 1 follow-ups \(no reason given\) \(non-blocking\)$/m);
-  assert.match(result.stdout, /Verdict: not approved \(1 open finding left for Lex: no reason was given for it\)$/m);
-  assert.doesNotMatch(result.stdout, /waived by the lead/);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: fail review has 1 open finding/);
 });
 
 // Stage 2: on a project with "tickets": "orbit", kit pr closes the card when its PR lands.
@@ -5498,38 +5347,27 @@ if (mine()) test("the ledger holds the second look's findings too, with ids that
     savedFindings(f, f.saveReview(cleanReview, waive ? "ke-lead" : undefined), {});
     return f;
   };
-  const budget = base(false); budget.rounds(3);
-  const used = budget.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n- Spec: file.txt:2 P3 a second-look nit.\n" });
-  assert.equal(used.status, 0, used.stdout + used.stderr);
-  const block = reviewBodies(budget).findLast(text => text.includes("<!-- review-loop -->"))!;
-  assert.match(block, /^\| SL-1 \| should \| .*\(second look\) \|$/m);
-  assert.match(block, /^\| SL-2 \| nit \| .*\(second look\) \|$/m);
-  assert.match(block, /Verdict: not approved \(budget used, 1 open finding left for Lex\)/);
-  assert.doesNotMatch(block, /Findings ledger: none/);
   const waiver = base(true);
-  const waived = waiver.run(["--waive", "SL-1: accepted for follow-up"], { ASE_OWNER: "ke-lead", FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n" });
+  const waived = waiver.run(["--waive", "SL-1: accepted for follow-up"], { ASE_OWNER: "ke-lead", FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P1 the second look found this.\n- Spec: file.txt:2 P3 a second-look nit.\n" });
   assert.equal(waived.status, 0, waived.stdout + waived.stderr);
   const waivedBlock = reviewBodies(waiver).findLast(text => text.includes("<!-- review-loop -->"))!;
   assert.match(waivedBlock, /^\| SL-1 \| blocker \| open, waived by the lead \(second look\) \|$/m);
+  assert.match(waivedBlock, /^\| SL-2 \| nit \| follow-up, nit \(second look\) \|$/m);
   assert.match(waivedBlock, /Verdict: not approved \(1 open finding waived by the lead\)/);
+  assert.doesNotMatch(waivedBlock, /Findings ledger: none/);
 });
 
-if (mine()) test("out of budget with a blocker and a should left: the report counts both, lists both, and shows the builder's declined findings with their reasons", t => {
+if (mine()) test("after many rounds a blocker and a should both still block together", t => {
   const f = fixture(t);
-  f.rounds(3);
+  f.rounds(5);
   const path = f.saveReview("REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 Real wrong behaviour.\n- Spec: b.ts:2 P2 Real minor defect.\n");
-  savedFindings(f, path, { round: 4, findings: [
-    { id: "R4-1", group: "Spec", severity: "P1", kind: "fault", text: "a.ts:1 P1 Real wrong behaviour." },
-    { id: "R4-2", group: "Spec", severity: "P2", kind: "fault", text: "b.ts:2 P2 Real minor defect." }],
-  declined: [{ text: "the save drops a write", reason: "the spec keeps the last write", round: 2 }, { text: "rename the helper", reason: "", round: 3 }] });
+  savedFindings(f, path, { round: 6, findings: [
+    { id: "R6-1", group: "Spec", severity: "P1", kind: "fault", text: "a.ts:1 P1 Real wrong behaviour." },
+    { id: "R6-2", group: "Spec", severity: "P2", kind: "fault", text: "b.ts:2 P2 Real minor defect." }] });
   const result = f.run();
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^Review budget used: 3 of 3 fix rounds, 2 open findings\. Running out of budget is not approval; Lex decides\.$/m);
-  assert.match(result.stdout, /^- R4-1 \(blocker\): /m);
-  assert.match(result.stdout, /^- R4-2 \(should\): /m);
-  assert.match(result.stdout, /^Builder's side \(declined, with reasons\):$/m);
-  assert.match(result.stdout, /^- the save drops a write — reason: the spec keeps the last write$/m);
-  assert.match(result.stdout, /^- rename the helper — reason: none given$/m);
+  assert.match(result.stdout, /RESULT: fail review has 2 open findings/);
+  assert.doesNotMatch(result.stdout, /Review budget used/);
 });
 
 if (mine()) test("after a behind rebase a failed review, a second look that stops it, or a review with no record never leaves 'pending' or 'approved' on the PR", t => {
@@ -5566,14 +5404,13 @@ if (mine()) test("a failed 'Verdict: pending' update stops the run and never lea
   assert.equal(f.calls().filter(claudeReview).length, 0, "the rebased head was not reviewed after the failed update");
 });
 
-if (mine()) test("a second look's out-of-budget report carries the builder's declined findings from Claude's review", t => {
+if (mine()) test("a second look's should still blocks after 3 rounds instead of relaxing into follow-ups", t => {
   const f = fixture(t);
   f.rounds(3);
-  savedFindings(f, f.saveReview(cleanReview), { round: 4, declined: [{ text: "the save drops a write", reason: "the spec keeps the last write", round: 2 }] });
+  savedFindings(f, f.saveReview(cleanReview), { round: 4 });
   const result = f.run([], { FAKE_SECOND_REVIEW: "REVIEW_STATUS: complete\nDefects:\n- Spec: file.txt:1 P2 a second-look should.\n" });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^- SL-1 \(should\): /m);
-  assert.match(result.stdout, /^- the save drops a write — reason: the spec keeps the last write$/m);
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: fail pr #73 second look has 1 open finding/);
 });
 
 if (mine()) test("the PR line counts a chain of rounds that runs into the builder's folder, and names every model the rounds used", t => {
@@ -5690,13 +5527,15 @@ if (mine()) test("a count waiver that is already too small stops before the seco
   assert.equal(f.calls().some(call => call.tool === "fake-kit" && call.args.includes("--second-look")), false);
 });
 
-if (mine()) test("once the fix rounds are used up only the P1 needs a name: the P2 goes to follow-ups and is not counted", t => {
+if (mine()) test("even after 3 rounds both P1 and P2 need to be covered by --waive: P2 never silently becomes a follow-up", t => {
   const f = fixture(t); f.rounds(3);
   const report = "REVIEW_STATUS: complete\nDefects:\n- Spec: a.ts:1 P1 The serious defect.\n- Standards: b.ts:1 P2 The should.\n";
-  const result = f.run(["--waive", "1 finding: Lex accepted the serious one."], { ...lead, FAKE_REVIEW: report });
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.ok(f.ghCalls("comment").some(call => call.body === "Follow-ups (non-blocking after 3 fix rounds): 1"));
-  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 1 waived finding: waived by the lead");
+  const tooSmall = f.run(["--waive", "1 finding: Lex accepted the serious one."], { ...lead, FAKE_REVIEW: report });
+  assert.equal(tooSmall.status, 1, tooSmall.stdout + tooSmall.stderr);
+  assert.match(tooSmall.stdout, /The --waive reason says 1 finding, but 2 open findings above P3 would be waived:/);
+  const both = f.run(["--waive", "2 findings: Lex accepted both."], { ...lead, FAKE_REVIEW: report });
+  assert.equal(both.status, 0, both.stdout + both.stderr);
+  assert.equal(f.ghCalls("comment").at(-1)?.body, "Merged with 2 waived findings: waived by the lead");
 });
 
 if (mine()) test("a waived finding that a fresh review raises again unchanged after a rebase still lands under the same waiver", t => {
@@ -6415,16 +6254,107 @@ if (mine()) test("without gh or a GitHub token, a release and a sync stop before
   assert.deepEqual(github.requests(), []);
 });
 
-if (mine()) test("review allowance stops a fresh review before checks but permits a saved review", t => {
-  const f = fixture(t), exhausted = { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "0" };
-  const stopped = f.run([], exhausted);
-  assert.match(stopped.stdout, /RESULT: fail review: grok review budget used up: 0\/0/);
+if (mine()) test("busy or unknown machine resources defer a fresh review before checks, permit a saved review, and never skip a second look to land", t => {
+  const f = fixture(t), gib = 1024 ** 3;
+  const busySnapshot = {
+    platform: "linux", hostname: "ubulex-test", cpus: 16, load1: 14.5, memAvailableBytes: 20 * gib,
+    pressureSomeAvg60: 0.01, pressureFullAvg60: 0, sliceAnonBytes: 1 * gib,
+    sliceHigh: { kind: "bytes", bytes: 10 * gib }, sliceMax: { kind: "bytes", bytes: 14 * gib }, requireSlice: true,
+    mounts: [
+      { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+      { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+    ],
+  };
+  const busyCalls = join(f.bin, "busy-calls.mjs");
+  writeFileSync(busyCalls, `import { checkMainReviewResources as realCheck, secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { review } from "./fake-calls.mjs";
+const snapshot = ${JSON.stringify(busySnapshot)};
+export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+`);
+  // 1. Fresh main review defers visibly to GM before project tests run.
+  const stopped = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
+  assert.match(stopped.stdout, /RESULT: fail review: review deferred for GM: .*high CPU load/);
   assert.deepEqual(f.calls().map(call => call.args), [["deps", "check"]]);
+  assert.equal(f.ghCalls("merge").length, 0);
+
+  // 2. With a valid saved main review, checks run, but a fresh real second look on a busy machine defers to GM and NEVER skips to land.
   f.saveReview(cleanReview);
-  const saved = f.run([], exhausted);
-  assert.equal(saved.status, 0, saved.stdout + saved.stderr);
+  const secondDeferred = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(secondDeferred.status, 1, secondDeferred.stdout + secondDeferred.stderr);
+  assert.match(secondDeferred.stdout, /second look deferred for GM: .*high CPU load/);
+  assert.doesNotMatch(secondDeferred.stdout, /second look: skipped/);
+  assert.equal(f.ghCalls("merge").length, 0);
+
+  // 3. With both main review and second look saved for unchanged work, kit pr reuses valid evidence even while busy.
+  const secondFolder = join(f.main, ".scratch/reviews/ak-14/20261019T110000Z");
+  mkdirSync(secondFolder, { recursive: true });
+  writeFileSync(join(secondFolder, "refs.txt"), `${f.head}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
+  writeFileSync(join(secondFolder, "result.md"), cleanReview);
+  writeFileSync(join(secondFolder, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-6.1-sol", ok: true }));
+  const reused = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(reused.status, 0, reused.stdout + reused.stderr);
   assert.equal(f.calls().some(claudeReview), false);
   assert.ok(f.calls().some(call => call.tool === "npm" && call.args[0] === "test"));
+});
+
+if (mine()) test("resource deferral keeps host metrics and private notes off GitHub and preserves author edits on retry", t => {
+  const f = fixture(t), gib = 1024 ** 3, marker = "LOCAL_ONLY_672";
+  const busySnapshot = {
+    platform: "linux", hostname: "ubulex-private-host", cpus: 16, load1: 15.2, memAvailableBytes: 20 * gib,
+    pressureSomeAvg60: 0.01, pressureFullAvg60: 0, sliceAnonBytes: 1 * gib,
+    sliceHigh: { kind: "bytes", bytes: 10 * gib }, sliceMax: { kind: "bytes", bytes: 14 * gib }, requireSlice: true,
+    mounts: [
+      { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+      { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+    ],
+  };
+  const busyCalls = join(f.bin, "busy-private-calls.mjs");
+  writeFileSync(busyCalls, `import { checkMainReviewResources as realCheck, secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { review } from "./fake-calls.mjs";
+const snapshot = ${JSON.stringify(busySnapshot)};
+export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+`);
+  const report = cleanReview.replace("Spec: none.", `Spec: P3: ${marker}`);
+  savedFindings(f, f.saveReview(report), { findings: [{ id: "R1-1", severity: "P3", text: marker }] });
+  const deferred = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(deferred.status, 1, deferred.stdout + deferred.stderr);
+  assert.match(deferred.stdout, /second look deferred for GM: .*high CPU load/);
+  const deferredWrites = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
+  assert.ok(deferredWrites.length >= 2);
+  for (const body of deferredWrites) {
+    assert.doesNotMatch(body, /LOCAL_ONLY_672|high CPU load|ubulex-private-host|deferred for GM|\.scratch\//);
+  }
+  const deferredBody = f.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? "";
+  assert.match(deferredBody, /Verdict: not approved \(the review did not finish at the new head [0-9a-f]{7}; see the kit pr run for the error\)/);
+  assert.equal(f.ghCalls("merge").length, 0);
+
+  // Retry after the second look completes, with an author paragraph added to the deferred PR body.
+  const secondFolder = join(f.main, ".scratch/reviews/ak-14/20261019T110000Z");
+  mkdirSync(secondFolder, { recursive: true });
+  writeFileSync(join(secondFolder, "refs.txt"), `${f.head}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
+  writeFileSync(join(secondFolder, "result.md"), report);
+  writeFileSync(join(secondFolder, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-6.1-sol", ok: true }));
+  const edited = deferredBody.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nAuthor note after deferral.");
+  const start = f.calls().length;
+  const retry = f.run([], { KIT_PR_CALLS: busyCalls, FAKE_EXISTING: "1", FAKE_BODY: edited });
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  const retryWrites = f.calls().slice(start).filter(call => call.tool === "gh" && call.body).map(call => call.body!);
+  assert.ok(retryWrites.length >= 2);
+  for (const body of retryWrites) {
+    assert.doesNotMatch(body, /LOCAL_ONLY_672|high CPU load|ubulex-private-host|deferred for GM|\.scratch\//);
+  }
+  const finalBody = f.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? "";
+  assert.equal(finalBody.split("Author note after deferral.").length, 2, finalBody);
+  assert.match(finalBody, /Verdict: approved/);
+  assert.match(finalBody, /Second look by gpt-6\.1-sol \(GPT through Codex\)\./);
+  assert.equal(f.ghCalls("merge").length, 1);
 });
 
 if (mine()) test("before browser tests a blocking review stops locally and a clean one runs once", t => {
@@ -6504,20 +6434,36 @@ if (mine()) test("early review after a rebase reuses only when upstream left the
   }
 });
 
-if (mine()) test("an exhausted second-look allowance still runs checks and the main review", t => {
-  const f = fixture(t), config = join(f.dir, "looks.json"), stub = join(f.bin, "main-review.mjs");
-  // Use kit's real second-look selection. Both choices have zero allowance and cannot start a model.
-  writeFileSync(stub, 'export { review } from "./fake-calls.mjs";\n');
+if (mine()) test("real provider unavailability on the second look still runs checks, main review, and skips second look cleanly", t => {
+  const f = fixture(t), config = join(f.dir, "looks.json"), stub = join(f.bin, "main-review.mjs"), emptyCodex = join(f.dir, "no-codex");
+  mkdirSync(emptyCodex);
+  // Use kit's real second-look selection with an isolated healthy resource snapshot. GPT lacks Codex auth and Grok reports a real usage limit.
+  writeFileSync(stub, `import { secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { checkMainReviewResources, review } from "./fake-calls.mjs";
+const gib = 1024 ** 3;
+const snapshot = {
+  platform: "linux", hostname: "ubulex-test", cpus: 16, load1: 1.5, memAvailableBytes: 20 * gib,
+  pressureSomeAvg60: 0.01, pressureFullAvg60: 0, sliceAnonBytes: 1 * gib,
+  sliceHigh: { kind: "bytes", bytes: 10 * gib }, sliceMax: { kind: "bytes", bytes: 14 * gib }, requireSlice: true,
+  mounts: [
+    { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+    { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+    { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+    { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+  ],
+};
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+`);
   writeFileSync(config, JSON.stringify({ kinds: Object.fromEntries(Object.keys(table).map(kind =>
     [kind, { ...table[kind], order: table[kind].order.filter((model: string) => !model.startsWith("opencode/")) }])) }));
-  for (const cli of ["codex", "grok"]) writeFileSync(join(f.bin, cli), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
-  const result = f.run([], { KIT_PR_CALLS: stub, ASE_SECOND_LOOK: config, ASE_REVIEW_MODEL: "claude-opus-5-5",
-    ASE_REVIEW_BUDGET_GPT: "0", ASE_REVIEW_BUDGET_GROK: "0" });
+  writeFileSync(join(f.bin, "codex"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(f.bin, "grok"), "#!/bin/sh\necho \"You've hit your usage limit. Try again at 9:00 AM.\" >&2\nexit 1\n", { mode: 0o755 });
+  const result = f.run([], { KIT_PR_CALLS: stub, ASE_SECOND_LOOK: config, ASE_REVIEW_MODEL: "claude-opus-5-5", CODEX_HOME: emptyCodex });
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.ok(f.calls().some(call => call.tool === "npm" && call.args[0] === "test"));
   assert.equal(f.calls().filter(claudeReview).length, 1);
   assert.equal(specsCalls(f).length, 1);
-  for (const family of ["gpt", "grok"]) assert.match(result.stdout, new RegExp(`second look: skipped .*${family} review budget used up: 0/0`));
+  assert.match(result.stdout, /second look: skipped .*no Codex auth.*grok usage limit until 9:00 AM/);
   assert.equal(f.ghCalls("merge").length, 1);
 });
 

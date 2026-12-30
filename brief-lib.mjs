@@ -144,9 +144,8 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
     ...(reviewing ? [] : ["Report what stays on a branch and why, including the branch name and the next step. If no PR was opened, report `PR none, branch <branch>, head <SHA>, next <step>` instead of a PR URL and merge SHA."]),
     "For context only: the lead must start each feature with 3 to 5 plain lines for Lex: what Lex will see on the preview, where (link), and when (after which step). Helpers do not post these lines; this reminder adds no helper report or review requirement.",
     "Paid skills never go in a repo: name a skill, never copy its text (`skill-guard.mjs` runs in `kit pr`).",
-    `Second look: ${lookModels(order)}; ${reviewersRule}; GPT never for a docs-only change, and once per PR, except as the last resort after the free OpenCode model fails; \`second look: skipped (<reason>)\` when none can run.`,
-    // kit pr counts the fix rounds from the review records (TOOLS-287).
-    `\`kit pr\` counts your fix rounds from your reviews (each earlier review, Claude's or a second look, that left a finding above a nit): within the budget a blocker or should blocks; once it is used only blockers (P0, P1) block, for Claude's review and the second look alike, and the shoulds left go to the lead. P3 findings and test gaps never block. Fix with the smallest change, or decline with evidence in your private report (the next review does not see a decline yet); once you have used 3 fix rounds (5 for a risky change), hand what is left to the lead with both sides, who may land with \`ASE_OWNER=<lead> scripts/agents/kit pr … --waive "<id>: <reason>"\`; say so in ${task || card ? "your report" : "the ticket's Done"}.`,
+    `Second look: ${lookModels(order)}; ${reviewersRule}; GPT never for a docs-only change; \`second look: skipped (<reason>)\` when no provider can run (busy or unknown machine resources defer to GM instead of skipping).`,
+    `Every blocker (P0, P1) and should (P2) blocks on Claude's review and the second look alike, on every round (no fixed round, project or weekly count ceilings). P3 findings and test gaps never block. Fix with the smallest change, or decline with evidence in your private report (the next review does not see a decline yet); if a finding is disputed, hand it to the lead with both sides, who may land with \`ASE_OWNER=<lead> scripts/agents/kit pr … --waive "<id>: <reason>"\`; say so in ${task || card ? "your report" : "the ticket's Done"}.`,
     "Anything a person sees: No toasts or explainers; show state on the control itself. Reuse the theme tokens and components.",
     "House rules beat skill advice: where a skill suggests something a house rule forbids (a toast, say), the house rule wins.",
     "Commits use the repo's or the machine's set git identity; never borrow another person's name.",
@@ -155,7 +154,7 @@ export function composeBrief({ messages = kitMessagesToLexRule(), reviewLoop = k
   ]);
   // The rule is the shared rulebook's (docs/kitchen.md of the kit that runs), not the project's.
   out.push("", "## Messages to Lex", `This covers messages meant for Lex. The Report section's format still applies in full (RESULT lines, PR URL, SHAs, finding locations). This copy is v${messages.version}; a project's own or newer \"Messages to Lex\" section in AGENTS.md wins over it.`, messages.rule);
-  // The review loop's rules (budget by risk, stop on nits, ledger): one source, the rulebook's "Review loop" section.
+  // The review loop's rules (resource-gated, stop on nits, ledger): one source, the rulebook's "Review loop" section.
   out.push("", "## Review loop", reviewLoop.rule);
   if (!reviewing) section("Waiting", [
     "Finish the whole job in this turn. A short check runs in the foreground.",

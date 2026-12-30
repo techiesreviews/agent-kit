@@ -19,7 +19,9 @@ import { githubStub } from "./support/github-stub.ts";
 import { pathWithout } from "./support/no-bwrap.ts";
 
 const kit = resolve("kit");
-const review = resolve("kit.d/review");
+// Test-only wrapper injects a synthetic healthy snapshot in JS memory; production kit.d/review always reads live host metrics.
+const review = resolve("tests/support/review-test-cli.mjs");
+const realReview = resolve("kit.d/review");
 const agent = resolve("agent.sh");
 const briefScript = resolve("review-brief.mjs");
 const session = "c9aee50d-ad79-499c-82ae-29138c2be80e";
@@ -165,7 +167,14 @@ function fixture(t: { after: (fn: () => void) => void }, { project = "kit-review
   const invoke = (file: string, args: string[], overrides: NodeJS.ProcessEnv = {}, bash = false) => spawnSync(bash ? "bash" : file, bash ? [file, ...args] : args, {
     cwd: root, env: { ...env, ...overrides }, encoding: "utf8", timeout: 15_000,
   });
-  const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}, front = false) => invoke(front ? kit : review, front ? ["review", ...args] : args, overrides, front);
+  const testCommands = join(dir, "commands");
+  mkdirSync(testCommands);
+  symlinkSync(review, join(testCommands, "review"));
+  const run = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}, front = false) => {
+    const isHelp = args.includes("--help") || args.includes("-h");
+    if (front) return invoke(kit, ["review", ...args], isHelp ? overrides : { KIT_COMMANDS_DIR: testCommands, ...overrides }, true);
+    return invoke(isHelp ? realReview : review, args, overrides, false);
+  };
   const runAgent = (args: string[] = [], overrides: NodeJS.ProcessEnv = {}) => invoke(agent, ["review", root, brief, "--out", out, ...args], overrides, true);
   const calls = (): Call[] => existsSync(callsFile) ? readFileSync(callsFile, "utf8").trim().split("\n").map(line => JSON.parse(line)) : [];
   const evidence = (stdout: string) => {
@@ -279,7 +288,7 @@ test("kit review defaults to origin/dev and omits ticket sources when no ticket 
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /scope: --base origin\/dev/);
   assert.match(result.stdout, /^model: claude-opus-5-5$/m);
-  assert.doesNotMatch(result.stdout, /^budget:/m);
+  assert.doesNotMatch(result.stdout, /^usage:/m);
   assert.ok(!existsSync(f.ledger) || !f.counts()?.gpt);
   assert.equal(f.calls()[0].cli, "claude");
   assert.ok(f.calls()[0].input.includes(`Scope: git diff ${f.commits[0]}...HEAD`));
@@ -742,63 +751,50 @@ test("an explicit ASE_REVIEW_MODEL=gpt-6.1-sol still selects Sol", (t) => {
   assert.equal(f.calls()[0].cli, "codex");
   assert.equal(f.calls()[0].args[f.calls()[0].args.indexOf("-m") + 1], "gpt-6.1-sol");
   assert.match(result.stdout, /^model: gpt-6.1-sol$/m);
-  assert.match(result.stdout, /^budget: gpt 1\/1 in /m);
+  assert.match(result.stdout, /^usage: gpt 1 in /m);
 });
 
-test("kit review counts outside reviews per week, refuses at the budget and never counts Claude", (t) => {
+test("kit review records outside reviews per week with no weekly count cap and never counts Claude", (t) => {
   const f = fixture(t);
   const first = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "1" });
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2} \(kit-review 1 of its share of 1\)$/m);
-  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "1" });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /^problem: gpt review budget used up: 1\/1 in \d{4}-W\d{2}; raise ASE_REVIEW_BUDGET_GPT to override$/m);
-  assert.match(refused.stdout.trim().split("\n").at(-1)!, /^RESULT: fail gpt review budget used up: .* evidence none$/);
-  assert.equal(f.calls().length, 1);
+  assert.match(first.stdout, /^usage: gpt 1 in \d{4}-W\d{2} \(kit-review 1\)$/m);
+  const second = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "1" });
+  assert.equal(second.status, 0, second.stderr);
+  assert.match(second.stdout, /^usage: gpt 2 in \d{4}-W\d{2} \(kit-review 2\)$/m);
+  assert.equal(f.calls().length, 2);
   const claude = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "claude-haiku-5-5", ASE_REVIEW_BUDGET_GPT: "0" });
   assert.equal(claude.status, 0, claude.stderr);
-  assert.doesNotMatch(claude.stdout, /^budget:/m);
-  // An empty diff never reaches the model, so nothing is reserved for it.
+  assert.doesNotMatch(claude.stdout, /^usage:/m);
+  // An empty diff never reaches the model, so nothing is recorded for it.
   const empty = f.run(["--base", "HEAD"], { ASE_REVIEW_MODEL: "gpt-6.1-sol", ASE_REVIEW_BUDGET_GPT: "4" });
   assert.equal(empty.status, 3);
   assert.match(empty.stdout, /nothing to review/);
-  assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
-  assert.equal(f.calls().length, 2);
+  assert.deepEqual(f.counts(), { gpt: { "kit-review": 2 } });
+  assert.equal(f.calls().length, 3);
 });
 
-test("kit review refuses an unknown model or a paid OpenCode one before any call or count, and counts openai/… on OpenCode as GPT", (t) => {
+test("kit review refuses an unknown model or a paid OpenCode one before any call or count, and records openai/… on OpenCode as GPT without a count cap", (t) => {
   const f = fixture(t);
   withOpencode(f);
   const unknown = (model: string) => `problem: unknown review model ${model}; use claude-*, grok-*, gpt-* or opencode/<model>`;
   for (const [overrides, problem] of [
     [{ ASE_REVIEW_MODEL: "deepseek-v4.1" }, unknown("deepseek-v4.1")],
     [{ ASE_REVIEW_MODEL: "opencod/x" }, unknown("opencod/x")],
-    [{ ASE_REVIEW_MODEL: "opencode/big-pickle" }, "problem: OpenCode model opencode/big-pickle is paid and has no weekly count; use a -free model, openai/… (counted as gpt) or xai/… (counted as grok)"],
+    [{ ASE_REVIEW_MODEL: "opencode/big-pickle" }, "problem: OpenCode model opencode/big-pickle is paid and not allowed; use a -free model, openai/… (gpt) or xai/… (grok)"],
   ] as const) {
     const result = f.run(["--base", "HEAD~1"], overrides);
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.ok(result.stderr.split("\n").includes(problem), result.stderr);
-    assert.doesNotMatch(result.stdout, /^budget:/m);
+    assert.doesNotMatch(result.stdout, /^usage:/m);
     f.noEvidence(result.stdout);
   }
   assert.ok(!existsSync(f.ledger), "nothing counted");
+  // openai/… on OpenCode runs and is recorded as a GPT review even when ASE_REVIEW_BUDGET_GPT=0.
   const gpt = { ASE_AGENT_CLI: "opencode", ASE_REVIEW_MODEL: "openai/gpt-6.1" };
-  const refused = f.run(["--base", "HEAD~1"], { ...gpt, ASE_REVIEW_BUDGET_GPT: "0" });
-  assert.equal(refused.status, 1, refused.stdout + refused.stderr);
-  assert.match(refused.stderr, /^problem: gpt review budget used up: 0\/0 in \d{4}-W\d{2}; raise ASE_REVIEW_BUDGET_GPT to override$/m);
-  f.noEvidence(refused.stdout);
-  assert.equal(opencodeCalls(f).length, 0, "no CLI was called");
-  assert.deepEqual(JSON.parse(readFileSync(f.ledger, "utf8")), {});
-  // xai/… on OpenCode is a Grok review: refused at the Grok limit, before any call.
-  const grokRefused = f.run(["--base", "HEAD~1"], { ASE_AGENT_CLI: "opencode", ASE_REVIEW_MODEL: "xai/grok-4.7", ASE_REVIEW_BUDGET_GROK: "0" });
-  assert.equal(grokRefused.status, 1, grokRefused.stdout + grokRefused.stderr);
-  assert.match(grokRefused.stderr, /^problem: grok review budget used up: 0\/0 in \d{4}-W\d{2}; raise ASE_REVIEW_BUDGET_GROK to override$/m);
-  f.noEvidence(grokRefused.stdout);
-  assert.equal(opencodeCalls(f).length, 0, "no CLI was called");
-  // With room, openai/… on OpenCode runs and is counted as a GPT review.
-  const counted = f.run(["--base", "HEAD~1"], { ...gpt, ASE_REVIEW_BUDGET_GPT: "1" });
+  const counted = f.run(["--base", "HEAD~1"], { ...gpt, ASE_REVIEW_BUDGET_GPT: "0" });
   assert.equal(counted.status, 0, counted.stdout + counted.stderr);
-  assert.match(counted.stdout, /^budget: gpt 1\/1 in \d{4}-W\d{2} \(kit-review 1 of its share of 1\)$/m);
+  assert.match(counted.stdout, /^usage: gpt 1 in \d{4}-W\d{2} \(kit-review 1\)$/m);
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
   const call = opencodeCalls(f).at(-1)!;
   assert.equal(call.args[call.args.indexOf("-m") + 1], "openai/gpt-6.1");
@@ -883,7 +879,7 @@ test("kit review gives the budget back when Grok prints its refusal on stdout", 
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
 });
 
-test("two projects share one Grok count for the computer", (t) => {
+test("two projects share one Grok usage ledger for the computer with no weekly cap", (t) => {
   const state = mkdtempSync(join(tmpdir(), "ase-kit-state-"));
   t.after(() => rmSync(state, { recursive: true, force: true }));
   const a = fixture(t, { project: "project-a", state }), b = fixture(t, { project: "project-b", state });
@@ -891,19 +887,19 @@ test("two projects share one Grok count for the computer", (t) => {
   const env = { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "2" };
   const first = a.run(["--base", "HEAD~1"], env);
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /^budget: grok 1\/2 in /m);
+  assert.match(first.stdout, /^usage: grok 1 in /m);
   const second = b.run(["--base", "HEAD~1"], env);
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stdout, /^budget: grok 2\/2 in /m);
-  const refused = a.run(["--base", "HEAD~1"], env);
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /^problem: grok review budget used up: 2\/2 in \d{4}-W\d{2}; raise ASE_REVIEW_BUDGET_GROK to override$/m);
-  assert.deepEqual(b.counts(), { grok: { "project-a": 1, "project-b": 1 } });
-  // A usage-limit refusal in one project gives the slot back to the shared count.
-  const limit = b.run(["--base", "HEAD~1"], { ...env, ASE_REVIEW_BUDGET_GROK: "3", FAKE_MODE: "usage-limit" });
+  assert.match(second.stdout, /^usage: grok 2 in /m);
+  const third = a.run(["--base", "HEAD~1"], env);
+  assert.equal(third.status, 0, third.stderr);
+  assert.match(third.stdout, /^usage: grok 3 in /m);
+  assert.deepEqual(b.counts(), { grok: { "project-a": 2, "project-b": 1 } });
+  // A usage-limit refusal in one project gives the count back.
+  const limit = b.run(["--base", "HEAD~1"], { ...env, FAKE_MODE: "usage-limit" });
   assert.equal(limit.status, 1);
   assert.match(limit.stderr, /^problem: grok usage limit until 9:00 AM$/m);
-  assert.deepEqual(a.counts(), { grok: { "project-a": 1, "project-b": 1 } });
+  assert.deepEqual(a.counts(), { grok: { "project-a": 2, "project-b": 1 } });
   for (const f of [a, b]) assert.ok(!existsSync(join(f.main, ".scratch/review-budget.json")), "no per-project ledger");
 });
 
@@ -918,25 +914,24 @@ test("the first counted review moves the project's old count into the machine le
   assert.ok(existsSync(f.legacy));
   const first = f.run(["--base", "HEAD~1"], env);
   assert.equal(first.status, 0, first.stderr);
-  assert.match(first.stdout, /^budget: grok 3\/8 in /m);
+  assert.match(first.stdout, /^usage: grok 3 in /m);
   assert.ok(!existsSync(f.legacy), "the old ledger is moved, not copied");
   const second = f.run(["--base", "HEAD~1"], env);
   assert.equal(second.status, 0, second.stderr);
-  assert.match(second.stdout, /^budget: grok 4\/8 in /m);
+  assert.match(second.stdout, /^usage: grok 4 in /m);
   assert.deepEqual(JSON.parse(readFileSync(f.ledger, "utf8")), { [week]: { grok: { "kit-review": 4 }, gpt: { "kit-review": 1 } } });
 });
 
-test("a refusal right after the old count moves in keeps the moved count", (t) => {
+test("an old count past the former weekly cap still moves in and runs the review", (t) => {
   const f = fixture(t);
   writeFileSync(join(f.dir, "bin", "grok"), fake); chmodSync(join(f.dir, "bin", "grok"), 0o755);
   mkdirSync(join(f.main, ".scratch"), { recursive: true });
   writeFileSync(f.legacy, JSON.stringify({ [isoWeek()]: { grok: 8 } }));
-  const refused = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "8" });
-  assert.equal(refused.status, 1);
-  assert.match(refused.stderr, /^problem: grok review budget used up: 8\/8 in /m);
-  assert.equal(f.calls().length, 0);
-  assert.ok(!existsSync(f.legacy), "the old ledger is moved even when the review is refused");
-  assert.deepEqual(f.counts(), { grok: { "kit-review": 8 } });
+  const allowed = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "8" });
+  assert.equal(allowed.status, 0, allowed.stdout + allowed.stderr);
+  assert.equal(f.calls().length, 1);
+  assert.ok(!existsSync(f.legacy), "the old ledger is moved");
+  assert.deepEqual(f.counts(), { grok: { "kit-review": 9 } });
 });
 
 test("kit review keeps the spent review when Grok works on stderr before its stdout refusal", (t) => {
@@ -960,7 +955,7 @@ test("an empty Grok account after a turn skips the review with exit 3 and gives 
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
   const empty = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", ASE_REVIEW_BUDGET_GROK: "4", FAKE_MODE: "out-of-credit" }, true);
   assert.equal(empty.status, 3, empty.stdout + empty.stderr);
-  assert.match(empty.stdout, /^budget: grok 2\/4 in /m);
+  assert.match(empty.stdout, /^usage: grok 2 in /m);
   const problems = empty.stderr.trimEnd().split("\n").filter(line => line.startsWith("problem: "));
   assert.equal(problems.at(-1), "problem: grok out of credit: 402 Payment Required: Grok Build usage balance exhausted");
   assert.equal(empty.stdout.trim().split("\n").at(-1), "RESULT: skip review out of credit (grok-4.7)");
@@ -1041,7 +1036,7 @@ test("uppercase GROK-4.7 selects Grok, its budget and the build variant end to e
   writeFileSync(grok, fake); chmodSync(grok, 0o755);
   const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "GROK-4.7", FAKE_RESULT_MODEL: "grok-4.7-build", ASE_REVIEW_BUDGET_GROK: "2" });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /^budget: grok 1\/2 in /m);
+  assert.match(result.stdout, /^usage: grok 1 in /m);
   assert.equal(f.calls()[0].cli, "grok");
   const args = f.calls()[0].args;
   assert.equal(args[args.indexOf("-m") + 1], "grok-4.7");
@@ -1058,7 +1053,7 @@ test("kit review gives the slot back right after the old count moves in", (t) =>
   writeFileSync(f.legacy, JSON.stringify({ [isoWeek()]: { grok: 3 } }));
   const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", PATH: `${join(f.dir, "bin")}:${nodeBin}:/usr/bin:/bin` });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^budget: grok 4\/8 in /m);
+  assert.match(result.stdout, /^usage: grok 4 in /m);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 3 } });
   assert.ok(!existsSync(f.legacy));
 });
@@ -1072,7 +1067,7 @@ test("kit review gives the budget back when the Grok CLI is missing", (t) => {
   const path = `${join(f.dir, "bin")}:${nodeBin}:/usr/bin:/bin`;
   const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: "grok-4.7", PATH: path });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^budget: grok 1\/8 in /m);
+  assert.match(result.stdout, /^usage: grok 1 in /m);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 0 } });
   // No report at all: no result.md, so no findings record and no findings line.
   assert.doesNotMatch(result.stdout, /^findings /m);
@@ -1223,7 +1218,7 @@ test("kit review runs opencode/<model> read-only, saves findings with severities
   const result = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: opencodeModel, ASE_REVIEW_BUDGET_GROK: "1", FAKE_REPORT: report }, true);
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, new RegExp(`^model: ${opencodeModel}$`, "m"));
-  assert.doesNotMatch(result.stdout, /^budget:/m);
+  assert.doesNotMatch(result.stdout, /^usage:/m);
   assert.match(result.stdout, /^findings 2: ticket 1, style 1; P1 1, P3 1$/m);
   assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
   const call = opencodeCalls(f).at(-1)!;
@@ -1367,7 +1362,7 @@ test("a counted OpenCode review gives its count back when the first call is refu
     withOpencode(f);
     const result = f.run(["--base", "HEAD~1"], { ...gpt, ...overrides });
     assert.equal(result.status, 1, result.stdout + result.stderr);
-    assert.match(result.stdout, /^budget: gpt 1\/1 in /m);
+    assert.match(result.stdout, /^usage: gpt 1 in /m);
     assert.ok(result.stderr.split("\n").includes(problem), result.stderr);
     assert.deepEqual(f.counts(), { gpt: { "kit-review": 0 } });
     assert.equal(opencodeCalls(f).length, 1);
@@ -1409,7 +1404,7 @@ test("a counted OpenCode review that answered on its first call keeps its count 
   withOpencode(f);
   const free = f.run(["--base", "HEAD~1"], { ASE_REVIEW_MODEL: opencodeModel, FAKE_MODE: "retry-silent", ASE_OPENCODE_START_TIMEOUT_MS: "500" });
   assert.equal(free.status, 1, free.stdout + free.stderr);
-  assert.doesNotMatch(free.stdout, /^budget:/m);
+  assert.doesNotMatch(free.stdout, /^usage:/m);
   assert.equal(existsSync(f.ledger), false);
 });
 
@@ -1645,25 +1640,24 @@ test("kit review --second-look picks each kind's table model, and a mixed change
   }
 });
 
-test("a Grok count at its limit hands the second look to OpenCode; when OpenCode cannot run either, it is skipped with exit 3", (t) => {
+test("a Grok provider usage limit hands the second look to OpenCode; when OpenCode cannot run either, it is skipped with exit 3", (t) => {
   const f = fixture(t); withOpencode(f);
-  const table = lookTable(f), budget = { ASE_REVIEW_BUDGET_GROK: "1", ASE_SECOND_LOOK: table };
-  assert.equal(f.run(["--base", "HEAD~1"], { ...budget, ASE_REVIEW_MODEL: "grok-4.7" }).status, 0);
-  const handed = f.run(["--base", "HEAD~1", "--second-look"], budget);
+  const table = lookTable(f), env = { ASE_SECOND_LOOK: table };
+  const handed = f.run(["--base", "HEAD~1", "--second-look"], { ...env, FAKE_MODE: "usage-limit", FAKE_OPENCODE_MODE: "ok" });
   assert.equal(handed.status, 0, handed.stdout + handed.stderr);
   assert.match(handed.stdout, /^second look: code \(file\.txt\) grok-4\.7$/m);
-  assert.match(handed.stdout, /^second look: opencode\/deepseek-v4\.1-flash-free takes it \(grok-4\.7 grok review budget used up: 1\/1 in \S+; raise ASE_REVIEW_BUDGET_GROK to override\)$/m);
+  assert.match(handed.stdout, /^second look: opencode\/deepseek-v4\.1-flash-free takes it \(grok-4\.7 grok usage limit until 9:00 AM\)$/m);
   assert.deepEqual(JSON.parse(readFileSync(join(f.evidence(handed.stdout), "second-look.json"), "utf8")), { kind: "code", model: opencodeModel, ok: true, branch: "feature/review" });
-  assert.deepEqual(f.counts(), { grok: { "kit-review": 1 } });
-  const skipped = f.run(["--base", "HEAD~1", "--second-look"], { ...budget, FAKE_MODE: "out-of-credit" });
+  assert.deepEqual(f.counts(), { grok: { "kit-review": 0 } });
+  const skipped = f.run(["--base", "HEAD~1", "--second-look"], { ...env, FAKE_MODE: "out-of-credit" });
   assert.equal(skipped.status, 3, skipped.stdout + skipped.stderr);
-  const reason = "grok-4.7 grok review budget used up: 1/1 in \\S+; raise ASE_REVIEW_BUDGET_GROK to override; opencode/deepseek-v4\\.1-flash-free out of credit";
+  const reason = "grok-4\\.7 out of credit; opencode/deepseek-v4\\.1-flash-free out of credit";
   assert.match(skipped.stdout, new RegExp(`^second look: skipped \\(${reason}\\)$`, "m"));
   const lines = skipped.stdout.trim().split("\n");
   assert.equal(lines.filter(line => line.startsWith("RESULT: ")).length, 1);
   assert.match(lines.at(-1)!, new RegExp(`^RESULT: skip second look \\(${reason}\\)$`));
   // The failed OpenCode run's evidence is marked, so no lookup takes it for Claude's review or a second look that ran.
-  const evidence = /^evidence: (.+)$/m.exec(skipped.stdout)?.[1];
+  const evidence = [...skipped.stdout.matchAll(/^evidence: (.+)$/gm)].at(-1)?.[1];
   assert.ok(evidence, skipped.stdout);
   assert.deepEqual(JSON.parse(readFileSync(join(evidence, "second-look.json"), "utf8")), { kind: "code", model: opencodeModel, ok: false, branch: "feature/review" });
 });
@@ -1745,7 +1739,7 @@ test("the kit's own second-look table has every kind, GPT through Codex first at
 const gptOrder = { order: ["gpt-6.1-sol", "grok-4.7", opencodeModel] };
 const gptTable = (f: ReturnType<typeof fixture>) => lookTable(f, { code: gptOrder, ux: gptOrder, dx: gptOrder, agent: gptOrder }, { effort: { "gpt-6.1-sol": "high" } });
 
-test("a GPT row runs Codex read-only at the table's effort, once per PR: a later look on that PR or branch goes to the next model", (t) => {
+test("a GPT row runs Codex read-only at the table's effort with no once-per-PR cap: later looks on that PR still use GPT", (t) => {
   const f = fixture(t); withOpencode(f);
   const table = gptTable(f);
   const first = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table });
@@ -1760,98 +1754,16 @@ test("a GPT row runs Codex read-only at the table's effort, once per PR: a later
   assert.notEqual(call.home, f.home);
   const firstEvidence = f.evidence(first.stdout);
   assert.deepEqual(JSON.parse(readFileSync(join(firstEvidence, "second-look.json"), "utf8")), { kind: "code", model: "gpt-6.1-sol", ok: true, branch: "feature/review", pr: "12" });
-  // GPT is counted in the weekly GPT budget like any GPT review.
   assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
   commitFiles(f, ["src/y.ts"]);
   for (const args of [["--pr", "12"], []]) {
-    const again = f.run(["--base", "HEAD~1", "--second-look", ...args], { ASE_SECOND_LOOK: table });
+    const again = f.run(["--base", "HEAD~1", "--second-look", ...args], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "0" });
     assert.equal(again.status, 0, again.stdout + again.stderr);
-    assert.match(again.stdout, new RegExp(`^second look: gpt-6\\.1-sol not used \\(one GPT second look per PR, done in ${firstEvidence.replaceAll(/[.()]/g, "\\$&")}\\)$`, "m"));
-    assert.match(again.stdout, /^second look: code \(src\/y\.ts\) grok-4\.7$/m);
-    assert.equal(f.calls().at(-1)!.cli, "grok");
+    assert.doesNotMatch(again.stdout, /one GPT second look per PR/);
+    assert.match(again.stdout, /^second look: code \(src\/y\.ts\) gpt-6\.1-sol$/m);
+    assert.equal(f.calls().at(-1)!.cli, "codex");
   }
-  // Another branch and PR may have its own GPT look.
-  f.git("switch", "-q", "-c", "feature/other");
-  const other = f.run(["--base", "HEAD~1", "--second-look", "--pr", "13"], { ASE_SECOND_LOOK: table });
-  assert.equal(other.status, 0, other.stdout + other.stderr);
-  assert.match(other.stdout, /^second look: code \(src\/y\.ts\) gpt-6\.1-sol$/m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok", "grok", "codex"]);
-});
-
-test("the once-per-PR GPT check: another owner's look counts, a look that did not come back does not, a new PR on a reused branch name gets its own", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const table = gptTable(f);
-  const head = f.git("rev-parse", "HEAD").trim();
-  const mark = (owner: string, name: string, body: Record<string, unknown>, looked = head) => {
-    const folder = join(f.main, ".scratch/reviews", owner, name);
-    mkdirSync(folder, { recursive: true });
-    writeFileSync(join(folder, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-6.1-sol", branch: "feature/review", ...body }));
-    writeFileSync(join(folder, "refs.txt"), `${looked}\n${f.commits[0]}\n`);
-    return folder;
-  };
-  // A GPT look that did not come back leaves the PR's one GPT look unused.
-  mark("review-owner", "20261101T000000Z", { ok: false, pr: "12" });
-  const failed = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table });
-  assert.equal(failed.status, 0, failed.stdout + failed.stderr);
-  assert.match(failed.stdout, /^second look: code \(file\.txt\) gpt-6\.1-sol$/m);
-  // A look on the same branch for an earlier PR does not count for a new PR.
-  rmSync(join(f.main, ".scratch/reviews"), { recursive: true, force: true });
-  mark("builder", "20261101T000000Z", { ok: true, pr: "11" });
-  const renamed = f.run(["--base", "HEAD~1", "--second-look", "--pr", "13"], { ASE_SECOND_LOOK: table });
-  assert.equal(renamed.status, 0, renamed.stdout + renamed.stderr);
-  assert.match(renamed.stdout, /^second look: code \(file\.txt\) gpt-6\.1-sol$/m);
-  // A lead landing a builder's PR: the builder's GPT look (another owner's folder, no PR yet) counts.
-  rmSync(join(f.main, ".scratch/reviews"), { recursive: true, force: true });
-  const builder = mark("builder", "20261101T000000Z", { ok: true });
-  const lead = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_OWNER: "fleet-lead" });
-  assert.equal(lead.status, 0, lead.stdout + lead.stderr);
-  assert.ok(lead.stdout.includes(`second look: gpt-6.1-sol not used (one GPT second look per PR, done in ${builder})`), lead.stdout);
-  // A look on the same branch name whose HEAD is not part of this branch came from an earlier PR: GPT looks again.
-  rmSync(join(f.main, ".scratch/reviews"), { recursive: true, force: true });
-  const elsewhere = f.git("commit-tree", "HEAD^{tree}", "-m", "an earlier PR's branch").trim();
-  mark("builder", "20261101T000000Z", { ok: true, pr: "11" }, elsewhere);
-  mark("builder", "20261102T000000Z", { ok: true }, elsewhere);
-  for (const args of [[], ["--pr", "13"]]) {
-    rmSync(join(f.main, ".scratch/reviews/review-owner"), { recursive: true, force: true });
-    const reused = f.run(["--base", "HEAD~1", "--second-look", ...args], { ASE_SECOND_LOOK: table });
-    assert.equal(reused.status, 0, reused.stdout + reused.stderr);
-    assert.match(reused.stdout, /^second look: code \(file\.txt\) gpt-6\.1-sol$/m, args.join(" "));
-  }
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "codex", "grok", "codex", "codex"]);
-});
-
-test("an earlier PR's GPT look on a branch name that comes back does not count once its work is in the base", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const table = gptTable(f);
-  f.git("commit", "-qam", "settings");
-  const earlier = f.run(["--base", "origin/dev", "--second-look"], { ASE_SECOND_LOOK: table });
-  assert.equal(earlier.status, 0, earlier.stdout + earlier.stderr);
-  // The earlier PR landed: its work is in the base, and the same branch name goes on with new work.
-  f.git("update-ref", "refs/remotes/origin/dev", "HEAD");
-  commitFiles(f, ["src/next.ts"]);
-  const next = f.run(["--base", "origin/dev", "--second-look", "--pr", "13"], { ASE_SECOND_LOOK: table });
-  assert.equal(next.status, 0, next.stdout + next.stderr);
-  assert.doesNotMatch(next.stdout, /one GPT second look per PR/);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "codex"]);
-});
-
-test("the slice's GPT look still counts for its PR after kit pr rebases the branch onto a newer base", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const table = gptTable(f);
-  f.git("commit", "-qam", "settings");
-  const slice = f.run(["--base", "origin/dev", "--second-look"], { ASE_SECOND_LOOK: table });
-  assert.equal(slice.status, 0, slice.stdout + slice.stderr);
-  const looked = f.evidence(slice.stdout);
-  // The base moves on, and the branch is rebased onto it: every commit is new, with the same patches.
-  f.git("switch", "-q", "-c", "upstream", f.commits[0]);
-  writeFileSync(join(f.root, "upstream.txt"), "upstream\n");
-  f.git("add", "upstream.txt"); f.git("commit", "-q", "-m", "upstream");
-  f.git("update-ref", "refs/remotes/origin/dev", "HEAD");
-  f.git("switch", "-q", "feature/review"); f.git("rebase", "-q", "origin/dev");
-  const landing = f.run(["--base", "origin/dev", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table });
-  assert.equal(landing.status, 0, landing.stdout + landing.stderr);
-  assert.ok(landing.stdout.includes(`second look: gpt-6.1-sol not used (one GPT second look per PR, done in ${looked})`), landing.stdout);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok"]);
+  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "codex", "codex"]);
 });
 
 test("no Codex login: the second look hands GPT's turn to Grok, and --second gpt skips with no other model", (t) => {
@@ -1869,14 +1781,14 @@ test("no Codex login: the second look hands GPT's turn to Grok, and --second gpt
   assert.equal(existsSync(f.ledger) ? f.counts()?.gpt?.["kit-review"] ?? 0 : 0, 0);
 });
 
-test("GPT's weekly count used up hands the second look to Grok", (t) => {
+test("GPT at a real provider usage limit hands the second look to Grok, then OpenCode", (t) => {
   const f = fixture(t); withOpencode(f);
-  const table = gptTable(f), budget = { ASE_REVIEW_BUDGET_GPT: "1", ASE_SECOND_LOOK: table };
-  assert.equal(f.run(["--base", "HEAD~1"], { ...budget, ASE_REVIEW_MODEL: "gpt-6.1-sol" }).status, 0);
-  const handed = f.run(["--base", "HEAD~1", "--second-look"], budget);
+  const table = gptTable(f);
+  const handed = f.run(["--base", "HEAD~1", "--second-look"], { ASE_SECOND_LOOK: table, FAKE_MODE: "usage-limit", FAKE_OPENCODE_MODE: "ok" });
   assert.equal(handed.status, 0, handed.stdout + handed.stderr);
-  assert.match(handed.stdout, /^second look: grok-4\.7 takes it \(gpt-6\.1-sol gpt review budget used up: 1\/1 in \S+; raise ASE_REVIEW_BUDGET_GPT to override\)$/m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok"]);
+  assert.match(handed.stdout, /^second look: grok-4\.7 takes it \(gpt-6\.1-sol gpt usage limit until /m);
+  assert.match(handed.stdout, /^second look: opencode\/deepseek-v4\.1-flash-free takes it \(grok-4\.7 grok usage limit until /m);
+  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok", "opencode"]);
 });
 
 test("a model the account's plan refuses is not counted, and the second look hands over to Grok", (t) => {
@@ -1893,171 +1805,27 @@ test("a model the account's plan refuses is not counted, and the second look han
   assert.ok(!f.counts()?.gpt?.["kit-review"], "still nothing counted for GPT");
 });
 
-test("a project at its share of GPT hands the second look to Grok without calling Codex", (t) => {
+test("high prior weekly or project GPT usage does not stop GPT from taking the second look (TOOLS-682)", (t) => {
   const f = fixture(t); withOpencode(f);
   const week = isoWeek();
   mkdirSync(dirname(f.ledger), { recursive: true });
-  writeFileSync(f.ledger, JSON.stringify({ [week]: { gpt: { "kit-review": 2 } } }));
-  const handed = f.run(["--base", "HEAD~1", "--second-look"], { ASE_REVIEW_BUDGET_GPT: "4", ASE_SECOND_LOOK: gptTable(f) });
-  assert.equal(handed.status, 0, handed.stdout + handed.stderr);
-  assert.ok(handed.stdout.includes(`second look: grok-4.7 takes it (gpt-6.1-sol gpt review share used up: kit-review used 2 of its 2 in ${week} (4 a week split into 2 equal shares: 1 active project, never fewer than two shares);`), handed.stdout);
-  assert.deepEqual(f.calls().map(call => call.cli), ["grok"]);
-  assert.equal(f.counts()?.gpt?.["kit-review"], 2);
+  writeFileSync(f.ledger, JSON.stringify({ [week]: { gpt: { "kit-review": 50 } } }));
+  const ran = f.run(["--base", "HEAD~1", "--second-look"], { ASE_REVIEW_BUDGET_GPT: "1", ASE_SECOND_LOOK: gptTable(f) });
+  assert.equal(ran.status, 0, ran.stdout + ran.stderr);
+  assert.match(ran.stdout, /^second look: code \(file\.txt\) gpt-6\.1-sol$/m);
+  assert.deepEqual(f.calls().map(call => call.cli), ["codex"]);
+  assert.equal(f.counts()?.gpt?.["kit-review"], 51);
 });
 
-// GPT looked once on PR 12 already; its row is passed over, so the free OpenCode model is the last one in the order.
-const gptThenOpencode = { order: ["gpt-6.1-sol", opencodeModel] };
-function gptAlreadyLooked(f: ReturnType<typeof fixture>, extra: NodeJS.ProcessEnv = {}) {
-  const table = lookTable(f, { code: gptThenOpencode, ux: gptThenOpencode, dx: gptThenOpencode, agent: gptThenOpencode }, { effort: { "gpt-6.1-sol": "high" } });
-  const first = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ...extra });
-  assert.equal(first.status, 0, first.stdout + first.stderr);
-  assert.match(first.stdout, /^second look: code \(file\.txt\) gpt-6\.1-sol$/m);
-  return { table, firstEvidence: f.evidence(first.stdout) };
-}
-
-test("OpenCode at its usage limit hands the second look back to GPT, though GPT already looked once on the PR", (t) => {
+test("a docs-only change skips GPT, and with OpenCode also at its usage limit skips cleanly", (t) => {
   const f = fixture(t); withOpencode(f);
-  const { table, firstEvidence } = gptAlreadyLooked(f, { ASE_REVIEW_BUDGET_GPT: "999" });
-  const fallback = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999", FAKE_OPENCODE_MODE: "usage-limit" });
-  assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
-  assert.ok(fallback.stdout.includes(`second look: gpt-6.1-sol not used (one GPT second look per PR, done in ${firstEvidence})`), fallback.stdout);
-  assert.match(fallback.stdout, /^second look: code \(file\.txt\) opencode\/deepseek-v4\.1-flash-free$/m);
-  assert.match(fallback.stdout, /^second look: gpt-6\.1-sol takes it again \(opencode\/deepseek-v4\.1-flash-free opencode usage limit: Rate limit exceeded\. Please try again later\.; GPT looked once already on this PR or branch\)$/m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode", "codex"]);
-  // It is the PR's second look: the mark names GPT and the look is counted like any GPT review.
-  assert.deepEqual(JSON.parse(readFileSync(join(f.evidence(fallback.stdout), "second-look.json"), "utf8")), { kind: "code", model: "gpt-6.1-sol", ok: true, branch: "feature/review", pr: "12" });
-  assert.deepEqual(f.counts(), { gpt: { "kit-review": 2 } });
-  const call = f.calls().at(-1)!;
-  assert.ok(call.args.includes("model_reasoning_effort=high"), call.args.join(" "));
-  assert.ok(call.args.includes('default_permissions="kit-review"'), call.args.join(" "));
-});
-
-test("a Grok that is out of credit, then an OpenCode at its limit, ends on GPT; a working OpenCode never does", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const { firstEvidence } = gptAlreadyLooked(f, { ASE_REVIEW_BUDGET_GPT: "999" });
-  const table = gptTable(f), budget = { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999" };
-  const fallback = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ...budget, FAKE_MODE: "out-of-credit-event", FAKE_OPENCODE_MODE: "usage-limit" });
-  assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
-  assert.match(fallback.stdout, /^second look: opencode\/deepseek-v4\.1-flash-free takes it \(grok-4\.7 out of credit\)$/m);
-  assert.match(fallback.stdout, /^second look: gpt-6\.1-sol takes it again \(opencode\/deepseek-v4\.1-flash-free opencode usage limit: /m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok", "opencode", "codex"]);
-  assert.ok(firstEvidence);
-  // OpenCode works (Grok does not): the look stays with OpenCode, and GPT is not asked a second time.
-  const works = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ...budget, FAKE_MODE: "out-of-credit-event" });
-  assert.equal(works.status, 0, works.stdout + works.stderr);
-  assert.doesNotMatch(works.stdout, /takes it again/);
-  assert.deepEqual(f.calls().map(call => call.cli).slice(4), ["grok", "opencode"]);
-});
-
-test("OpenCode that hangs past the look's time limit hands the second look back to GPT, which gets its own time", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const { table } = gptAlreadyLooked(f, { ASE_REVIEW_BUDGET_GPT: "999" });
-  const started = Date.now();
-  const fallback = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999", FAKE_OPENCODE_MODE: "hang", ASE_AGENT_TIMEOUT: "20s", ASE_SECOND_LOOK_TIMEOUT: "2s" });
-  assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
-  assert.ok(Date.now() - started < 15_000, "OpenCode stopped at the look's limit, with its processes gone");
-  assert.match(fallback.stdout, /^second look: gpt-6\.1-sol takes it again \(opencode\/deepseek-v4\.1-flash-free timed out after 2s; GPT looked once already on this PR or branch\)$/m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode", "codex"]);
-  assert.equal(JSON.parse(readFileSync(join(f.evidence(fallback.stdout), "second-look.json"), "utf8")).model, "gpt-6.1-sol");
-});
-
-test("OpenCode that fails for a reason of its own (not an outage) also hands the second look back to GPT, found by branch when no PR is named", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const table = lookTable(f, { code: gptThenOpencode, ux: gptThenOpencode, dx: gptThenOpencode, agent: gptThenOpencode }, { effort: { "gpt-6.1-sol": "high" } });
-  const budget = { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999" };
-  assert.equal(f.run(["--base", "HEAD~1", "--second-look"], budget).status, 0);
-  // An answer that stays incomplete after its retry is a failed review, not an outage; with GPT able to look again it goes on to GPT.
-  const fallback = f.run(["--base", "HEAD~1", "--second-look"], { ...budget, FAKE_OPENCODE_MODE: "retry-fail" });
-  assert.equal(fallback.status, 0, fallback.stdout + fallback.stderr);
-  assert.match(fallback.stdout, /^second look: gpt-6\.1-sol takes it again \(opencode\/deepseek-v4\.1-flash-free .+; GPT looked once already on this PR or branch\)$/m);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode", "opencode", "codex"]);
-  assert.equal(JSON.parse(readFileSync(join(f.evidence(fallback.stdout), "second-look.json"), "utf8")).model, "gpt-6.1-sol");
-  // GPT's repeat that fails for a real reason is a failed review, never reported as a skip.
-  const broken = f.run(["--base", "HEAD~1", "--second-look"], { ...budget, FAKE_OPENCODE_MODE: "usage-limit", FAKE_MODE: "retry-fail" });
-  assert.equal(broken.status, 1, broken.stdout + broken.stderr);
-  assert.doesNotMatch(broken.stdout, /second look: skipped|^RESULT: skip /m);
-  assert.match(broken.stdout.trim().split("\n").at(-1)!, /^RESULT: fail /);
-  // With no earlier GPT look to repeat, OpenCode's own failure still fails the look and GPT is not asked.
-  const lone = fixture(t); withOpencode(lone);
-  const loneTable = lookTable(lone, { code: { order: [opencodeModel] }, ux: { order: [opencodeModel] }, dx: { order: [opencodeModel] }, agent: { order: [opencodeModel] } });
-  const failed = lone.run(["--base", "HEAD~1", "--second-look"], { ASE_SECOND_LOOK: loneTable, ASE_REVIEW_BUDGET_GPT: "999", FAKE_OPENCODE_MODE: "retry-fail" });
-  assert.equal(failed.status, 1, failed.stdout + failed.stderr);
-  assert.deepEqual(lone.calls().map(call => call.cli), ["opencode", "opencode"]);
-});
-
-test("OpenCode failing for its own reason with GPT's count used up is a skip; a failed PR comment stops the look instead of going to GPT", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const { table } = gptAlreadyLooked(f, { ASE_REVIEW_BUDGET_GPT: "1" });
-  const skipped = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "1", FAKE_OPENCODE_MODE: "retry-fail" });
-  assert.equal(skipped.status, 3, skipped.stdout + skipped.stderr);
-  assert.match(skipped.stdout.trim().split("\n").at(-1)!, /^RESULT: skip second look \(opencode\/deepseek-v4\.1-flash-free .+; gpt-6\.1-sol gpt review budget used up: 1\/1 in \S+; raise ASE_REVIEW_BUDGET_GPT to override\)$/);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode", "opencode"]);
-  // OpenCode's review came back but posting it to the PR failed: that is kit's own failure, which GPT would meet too.
-  const g = fixture(t); withOpencode(g);
-  const { table: again } = gptAlreadyLooked(g, { ASE_REVIEW_BUDGET_GPT: "999" });
-  const stopped = g.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: again, ASE_REVIEW_BUDGET_GPT: "999", FAKE_GH_EXIT: "1" });
-  assert.equal(stopped.status, 1, stopped.stdout + stopped.stderr);
-  assert.match(stopped.stdout.trim().split("\n").at(-1)!, /^RESULT: fail gh pr comment failed/);
-  assert.doesNotMatch(stopped.stdout, /takes it again/);
-});
-
-test("GPT looks again only after every other model in the order was tried: with OpenCode before Grok, a working Grok takes it", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const order = { order: ["gpt-6.1-sol", opencodeModel, "grok-4.7"] };
-  const table = lookTable(f, { code: order, ux: order, dx: order, agent: order }, { effort: { "gpt-6.1-sol": "high" } });
-  const budget = { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "1" };
-  assert.equal(f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], budget).status, 0);
-  const handed = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ...budget, FAKE_OPENCODE_MODE: "usage-limit" });
-  assert.equal(handed.status, 0, handed.stdout + handed.stderr);
-  assert.match(handed.stdout, /^second look: grok-4\.7 takes it \(opencode\/deepseek-v4\.1-flash-free opencode usage limit: /m);
-  assert.doesNotMatch(handed.stdout, /takes it again/);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode", "grok"]);
-  assert.equal(JSON.parse(readFileSync(join(f.evidence(handed.stdout), "second-look.json"), "utf8")).model, "grok-4.7");
-});
-
-test("GPT is not asked again when OpenCode never started for lack of time", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const table = gptTable(f), budget = { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999" };
-  const first = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], budget);
-  assert.equal(first.status, 0, first.stdout + first.stderr);
-  // A 30s look leaves under a minute for any fallback, so OpenCode is not started and nothing says it failed.
-  const short = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ...budget, FAKE_MODE: "out-of-credit-event", ASE_SECOND_LOOK_TIMEOUT: "30s" });
-  assert.equal(short.status, 3, short.stdout + short.stderr);
-  assert.doesNotMatch(short.stdout, /takes it again/);
-  assert.match(short.stdout.trim().split("\n").at(-1)!, /^RESULT: skip second look \(gpt-6\.1-sol not used: one GPT second look per PR, done in .+; grok-4\.7 out of credit; opencode\/deepseek-v4\.1-flash-free not started: under a minute left of 30s\)$/);
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "grok"]);
-});
-
-test("when GPT's weekly count is used up too, the OpenCode failure ends the second look as skipped, with the reason in plain words", (t) => {
-  const f = fixture(t); withOpencode(f);
-  const { table } = gptAlreadyLooked(f, { ASE_REVIEW_BUDGET_GPT: "1" });
-  const skipped = f.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "1", FAKE_OPENCODE_MODE: "usage-limit" });
-  assert.equal(skipped.status, 3, skipped.stdout + skipped.stderr);
-  const last = skipped.stdout.trim().split("\n").at(-1)!;
-  assert.match(last, /^RESULT: skip second look \(opencode\/deepseek-v4\.1-flash-free opencode usage limit: Rate limit exceeded\. Please try again later\.; gpt-6\.1-sol gpt review budget used up: 1\/1 in \S+; raise ASE_REVIEW_BUDGET_GPT to override\)$/);
-  assert.doesNotMatch(last, /not used/, "GPT was asked, so it is not named as left unused");
-  assert.match(skipped.stdout, /^second look: skipped \(opencode\/deepseek-v4\.1-flash-free opencode usage limit/m);
-  // Only the first look reached Codex: the refused second ask made no call.
-  assert.deepEqual(f.calls().map(call => call.cli), ["codex", "opencode"]);
-  assert.deepEqual(f.counts(), { gpt: { "kit-review": 1 } });
-});
-
-test("GPT is not asked again for a docs-only change, nor when GPT's first look never came back", (t) => {
-  const f = fixture(t); withOpencode(f);
+  const gptThenOpencode = { order: ["gpt-6.1-sol", opencodeModel] };
   const table = lookTable(f, { code: gptThenOpencode, ux: gptThenOpencode, dx: gptThenOpencode, agent: gptThenOpencode });
   commitFiles(f, ["docs/guide.md"]);
-  const docs = f.run(["--commit", "HEAD", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, ASE_REVIEW_BUDGET_GPT: "999", FAKE_OPENCODE_MODE: "usage-limit" });
+  const docs = f.run(["--commit", "HEAD", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: table, FAKE_OPENCODE_MODE: "usage-limit" });
   assert.equal(docs.status, 3, docs.stdout + docs.stderr);
-  assert.doesNotMatch(docs.stdout, /takes it again/);
   assert.match(docs.stdout.trim().split("\n").at(-1)!, /^RESULT: skip second look \(gpt-6\.1-sol not used: docs-only change; opencode\/deepseek-v4\.1-flash-free opencode usage limit: /);
   assert.deepEqual(f.calls().map(call => call.cli), ["opencode"]);
-  // No earlier GPT look on this PR: GPT went first, so it is not repeated after OpenCode.
-  const fresh = fixture(t); withOpencode(fresh);
-  const freshTable = lookTable(fresh, { code: gptThenOpencode, ux: gptThenOpencode, dx: gptThenOpencode, agent: gptThenOpencode });
-  const gone = fresh.run(["--base", "HEAD~1", "--second-look", "--pr", "12"], { ASE_SECOND_LOOK: freshTable, ASE_REVIEW_BUDGET_GPT: "999", FAKE_MODE: "usage-limit" });
-  assert.equal(gone.status, 3, gone.stdout + gone.stderr);
-  assert.doesNotMatch(gone.stdout, /takes it again/);
-  assert.deepEqual(fresh.calls().map(call => call.cli), ["codex", "opencode"]);
 });
 
 test("a docs-only change never gets a GPT second look; with GPT alone in the order it is skipped", (t) => {
@@ -2390,7 +2158,7 @@ test("review loop: round 1 is a full review with ids; a later review of changed 
   assert.equal(second.status, 0, second.stderr);
   assert.match(second.stdout, /^review loop: round 2, answering \S+ \(1 open findings\)$/m);
   const brief = f.calls().at(-1)!.input;
-  assert.match(brief, /^## Review loop: review round 2, after 1 fix round \(at most 3 fix rounds\)$/m);
+  assert.match(brief, /^## Review loop: review round 2, after 1 fix round$/m);
   assert.ok(brief.includes(`Review only the code changed since ${reviewedHead}`), "only the code changed since the last reviewed head");
   assert.ok(f.calls().at(-1)!.input.includes("Changes since the last review (git diff " + reviewedHead), "the runner prepared the changes since the last review as a file");
   assert.match(brief, /- R1-1 \(P1 fault\): file\.txt:1 — P1 fault: the save drops the second write\./);

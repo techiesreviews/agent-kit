@@ -7,13 +7,13 @@ import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, mkdtempSyn
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { completedFixRounds, openFindings, publicReview, reviewCoversHead } from "../review-findings.mjs";
-import { branchRisk, fixRoundsDone, isAncestorOf, isNit, roundLimit } from "../review-loop.mjs";
+import { openFindings, publicReview, reviewCoversHead } from "../review-findings.mjs";
+import { isNit } from "../review-loop.mjs";
 import { reviewGate } from "../review-gate.mjs";
-import { coveringReview, earlierSecondLooks, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
+import { coveringReview, findingsSeenAt, readReviewReport, reviewChain, reviewedCommit, reviewReportPath, reviewsFolder, secondLookMark } from "../review-records.mjs";
 import { projectCommand, spoken } from "../review-brief.mjs";
 import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
-import { checkMainReviewBudget, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
+import { checkMainReviewResources as checkMainReviewResourcesRun, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { claudeCredit, fitBody, humanSections } from "../pr-body.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
@@ -27,11 +27,12 @@ const { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, don
 const { coverageHash, readUxResult, uxGuard, visibleFiles } = await import(pathToFileURL(resolve(import.meta.dirname, "../ux-gate.mjs")).href);
 const { checkLock, keyGuardOn, openLocalPushTarget, runPath, runProgram, startCommand } = await import(pathToFileURL(resolve(import.meta.dirname, "../key-guard.mjs")).href);
 const { folderRemote, gitCommonDir, gitNetworkCall, gitSafety, gitTop, loopbackRemote } = await import(pathToFileURL(resolve(import.meta.dirname, "../git-safety.mjs")).href);
-const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3; once the fix rounds are used up, P0 and P1) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason kept in the local log (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nWith unit.local \"affected\" in scripts/agents/kit.json and a CI workflow for PRs, the full tier runs only the unit files the change reaches. All of them run when a changed file reaches none, or when other code imports it. CI runs the whole suite before the merge; --full runs it here too.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no model can take it, the PR says "Second look: skipped." The local log gives the reason.\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its UX notes on the card and review notes local, and says to close it once the PR lands.\nWithout gh (Windows), kit pr talks to GitHub\'s API itself with GH_TOKEN or the token git keeps for the host; with neither, it pushes the branch,\nprints the PR\'s title and body and fails with the link that opens the PR (a release or a sync stops before pushing).\n';
+const usage = 'Usage: kit pr [--base <land>] [--title T] [--ticket FILE] [--no-merge] [--dry-run] [--release | --sync-main] [--full] [--waive "<reason>"] [--not-visible "<reason>"]\nBranches come from scripts/agents/kit.json: --base defaults to branches.land; --release needs --base branches.release and first runs kit release-check --land (nothing unsaved, HEAD exactly origin/<land>).\nA release joins origin/<release> into the cut by one merge (keeping <land>\'s files when every commit origin/<release> holds outside <land>\'s history is an exact copy of one of <land>\'s or already in its files, and its files are <land>\'s at a commit made since <land> and <release> were last joined) and lands, once CI passes, as a merge commit: never a rebase or squash (--no-merge only opens it).\n--sync-main, from a branch cut at origin/<land>, merges origin/<release> into it and lands that merge into <land> as a merge commit, never rebased; it refuses when its own merge would change any file on <land>.\nWhere kit cannot prove what such a merge keeps and drops (a squashed copy of work <land> has changed since, a rollback beside copies, a merge there that changes files itself, a conflict), a release or a sync stops, with nothing merged, and names the steps to make the merge by hand.\n--sync-main on a branch whose tip is a merge of origin/<land> and <release> made by hand lands that merge as it was made, through review, the second look and CI, once it drops no change of <release>\'s that <land> does not already hold; otherwise it names the changes it leaves out.\n--waive requires a *-lead owner and may be given more than once (ids count in any reason, counts add up; once any reason names an id, the counts are not read); records the reason for merging with open findings or without a feature-list update;\na waiver for the findings that stop the landing (above P3) must name each one by id in its text (--waive \"R1-2, SL-1: <reason>\") or start with the number of them (--waive \"2 findings: <reason>\", which must match both looks together);\na finding it leaves out stops kit pr with a plain reason that lists it, and so does one that is new at a head a rebase brought, at the start of the run too (the lead sees it and runs kit pr again); P3 findings, test gaps and docs wording need no names;\nwith --release it also passes the release check, which names the reason (kit pr still needs a clean tree).\nA visible change (paths.visible) lands only with a fresh kit ux result: one that passed, with the review, for the visible files and the listed features that cover the change as they are now (kit ux saves it for the branch; a later change to a visible file or to one of those features, a rebase\'s too, needs kit ux again; a list edit about other features does not).\n--not-visible "<reason>" lands a change that matches those paths but shows a person nothing new, with the reason kept in the local log (refused when kit ux tried this very change and it did not pass, and with --release; a run whose reviewer did not finish is no such verdict); --waive does not cover the UX check.\nWhen no feature in the list covers the changed files, kit ux has nothing to try and the PR says "UX check: nothing to try".\nA project with no feature list for kit ux (docs/agents/features.md) says "UX check: skipped"; a release carries what each PR already passed.\nWith unit.local \"affected\" in scripts/agents/kit.json and a CI workflow for PRs, the full tier runs only the unit files the change reaches. All of them run when a changed file reaches none, or when other code imports it. CI runs the whole suite before the merge; --full runs it here too.\nAfter the Claude review (none in the docs tier), every change gets a second look (kit review --second-look), whose findings block the same way;\nwhen no provider can take it, the PR says "Second look: skipped." The local log gives the reason; when machine resources are busy or unknown, kit pr defers visibly to GM and stops without skipping or landing.\nOn Orbit ("tickets": "orbit"), --ticket takes a card KEY or a saved brief of it (.scratch/kit-tickets/KEY.md); when the PR\nlands the card goes to Done with a dated comment naming the PR and its merge SHA (ORBIT_ROLE=lead); a card that cannot be closed is named on the RESULT line.\nA PR a merge queue takes leaves the card open, its UX notes on the card and review notes local, and says to close it once the PR lands.\nWithout gh (Windows), kit pr talks to GitHub\'s API itself with GH_TOKEN or the token git keeps for the host; with neither, it pushes the branch,\nprints the PR\'s title and body and fails with the link that opens the PR (a release or a sync stops before pushing).\n';
 const kit = process.env.KIT_PR_KIT || resolve(import.meta.dirname, "../kit");
-// The kit's own steps kit pr calls in this process (the release check, the review and the second look); tests replace any
-// of them with KIT_PR_CALLS, a module exporting releaseCheck, review or secondLook, as KIT_PR_KIT replaces the kit program.
-const calls = { releaseCheck: releaseCheckRun, review: reviewRun, secondLook: secondLookRun,
+// The kit's own steps kit pr calls in this process (the release check, resource preflight, the review and the second look);
+// tests replace any of them with KIT_PR_CALLS, a module exporting releaseCheck, checkMainReviewResources, review or secondLook,
+// as KIT_PR_KIT replaces the kit program.
+const calls = { releaseCheck: releaseCheckRun, checkMainReviewResources: checkMainReviewResourcesRun, review: reviewRun, secondLook: secondLookRun,
   ...(process.env.KIT_PR_CALLS ? await import(pathToFileURL(resolve(process.env.KIT_PR_CALLS)).href) : {}) };
 // main's private folder of program links (name: target), removed when the process ends.
 let programs;
@@ -1197,9 +1198,6 @@ async function main(args) {
     const features = flags.release ? { ok: true }
       : featureListGuard(changes, { ticketText: flags.ticket ? readFileSync(resolve(root, flags.ticket), "utf8") : "", waive: flags.waive, settings });
     if (features.line) console.log(features.line);
-    // The review loop's budget follows the change's risk (security, permissions, auth, data loss, state, concurrency): 3 fix rounds, or 5.
-    const loopRisk = branchRisk({ root, base: `origin/${flags.base}`, ticket: flags.ticket, settings });
-    if (loopRisk.risky) console.log(`review loop: risky change (${loopRisk.reasons.join("; ")}): up to ${roundLimit(true)} fix rounds`);
     if (!features.ok) {
       console.error(`problem: ${featureListProblem(settings)}`);
       throw new Error(featureListProblem(settings));
@@ -1257,20 +1255,20 @@ async function main(args) {
       const line = "kit-clean: skipped (no paths.kit in scripts/agents/kit.json)";
       console.log(line); tests.push(`- ${line}`); evidence.push("- kit-clean: skipped");
     }
-    // A saved review costs nothing. Only search the records here when the allowance would stop us.
+    // A saved review for unchanged work needs no new review. Only search the records here when resources would defer us.
     let number, early, publishStage, unreadable;
     const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
     const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
     if (needsReview && changes.length) {
-      try { checkMainReviewBudget(root, env); }
+      try { calls.checkMainReviewResources(root, env); }
       catch (error) {
         const base = await reviewBase();
-        if (!await savedReview(base, false)) throw error;
+        if (!await savedReview(base, false)) { step = "review"; throw error; }
       }
     }
     // The docs tier has no model review; CI still gates the merge.
     // The gate weighs both looks' findings and the waiver (review-gate.mjs); the looks and the GitHub side stay here.
-    const gate = !flags.dryRun && reviewGate({ waives: flags.waives, waive: flags.waive, risky: loopRisk.risky,
+    const gate = !flags.dryRun && reviewGate({ waives: flags.waives, waive: flags.waive,
       seen: findingsSeenAt(reviewsFolder(kitMainRoot()), kitOwner(), startHead), reviewedHeads: startRebased ? 1 : 0 });
     const range = `origin/${flags.base}..HEAD`;
     // A release's own merge of origin/<release> into the cut is no change worth a title or a summary line.
@@ -1489,11 +1487,11 @@ async function main(args) {
     step = "review";
     console.log(`PR #${number}; ${early ? "posting review" : review ? "review running" : `review: skipped (${plan.tier} tier)`}`);
     // Keep the full notes next to this run. A tracked ticket or a queued card could publish them.
-    async function recordFollowups(findings, name, budgetUsed, nitsOnly) {
+    async function recordFollowups(findings, name, nitsOnly) {
       if (!findings.length) return;
       const reviewedHead = head, second = name !== "review";
-      const why = budgetUsed ? `after ${roundLimit(loopRisk.risky)} fix rounds` : nitsOnly ? "nits only" : "no reason given";
-      console.log(`${name}: ${findings.length} follow-ups ${budgetUsed ? why : `(${why})`} (non-blocking)`);
+      const why = nitsOnly ? "nits only" : "no reason given";
+      console.log(`${name}: ${findings.length} follow-ups (${why}) (non-blocking)`);
       const label = item => `- ${item.group} (${item.severity || "gap"}${second ? ", second look" : ""}): `;
       const fullLines = findings.map(item => label(item) + item.text);
       appendFileSync(join(directory, "local-follow-ups.md"), `${name} at ${head}\n${fullLines.join("\n")}\n`);
@@ -1647,19 +1645,7 @@ async function main(args) {
       if (!readable) unreadable = true;
       // The review's own record: the ids it gave its findings (a second look's are SL-<n>), and what the builder declined along the chain.
       const chain = reviewChain(folder);
-      // The fix rounds used (TOOLS-287), from the review records: the earlier heads at which Claude's rounds or the branch's second
-      // looks left a finding above a nit. Both looks share the budget, so the second look takes the count Claude's review of this
-      // head worked out (the docs tier, with no Claude review, counts its second looks alone). The second looks are found from the
-      // head Claude's review saw, which a review reused after a same-patch rebase keeps. A review at a head already in the base
-      // (an earlier branch of the same name that landed) counts none. Rounds the cut kit fix saved for the branch (.scratch/kit-fix) still count.
-      const rounds = () => {
-        const legacyRounds = completedFixRounds(join(kitMainRoot(), ".scratch/kit-fix", encodeURIComponent(branch)),
-          join(root, ".scratch/kit-fix", encodeURIComponent(branch)));
-        const claude = second ? [] : chain;
-        return Math.max(legacyRounds, fixRoundsDone(claude,
-          earlierSecondLooks(reviewsFolder(kitMainRoot()), { branch, head: claude.at(-1)?.head ?? head, root, base }), commit => isAncestorOf(root, commit, base)));
-      };
-      const { lines, refusal, rest, relaxed } = gate.weigh({ second, findings, chain, rounds, saved: Boolean(saved) });
+      const { lines, refusal, rest } = gate.weigh({ second, findings, chain, saved: Boolean(saved) });
       for (const line of lines) console.log(line);
       if (refusal) {
         kitResult("fail", `${number ? `pr #${number} ` : ""}${name} ${refusal.why} (${resultPath})`);
@@ -1667,7 +1653,7 @@ async function main(args) {
       }
       const followups = async () => {
         publishStage = "follow-ups";
-        await recordFollowups(rest, name, relaxed, rest.every(isNit));
+        await recordFollowups(rest, name, rest.every(isNit));
         publishStage = undefined;
       };
       if (early) {

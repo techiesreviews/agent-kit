@@ -16,14 +16,15 @@ import { parseAgentArgs } from "./agent-run.mjs";
 import { ghRestNoToken } from "./gh-rest.mjs";
 import { fullClaudeName, coAuthorModels, inferCli, lookFamily, opencodeModelRuns, reviewerFor } from "./model-names.mjs";
 import { checkReviewBudget, releaseReviewBudget, reserveReviewBudget } from "./review-budget.mjs";
+import { assertReviewResources, checkReviewResources, deferralMessage } from "./review-resources.mjs";
 import { reviewBrief, reviewScope, ticketReviewBrief } from "./review-brief.mjs";
 import { countsLine, findingsRecord, publicReview } from "./review-findings.mjs";
-import { createReviewFolder, gptLookDone, markSecondLook, previousReview, reviewsFolder, saveReview } from "./review-records.mjs";
-import { branchRisk, loopBriefSection, loopReviewerNote, parseMarks, roundLimit, unmarkedIds } from "./review-loop.mjs";
+import { createReviewFolder, markSecondLook, previousReview, reviewsFolder, saveReview } from "./review-records.mjs";
+import { loopBriefSection, loopReviewerNote, parseMarks, unmarkedIds } from "./review-loop.mjs";
 import { docsOnly as docsOnlyChange, parseChanges, reviewKinds, secondLookEffort, secondLookPick, secondLookTable } from "./pr-tier.mjs";
 import { durationMilliseconds } from "./sol-run.mjs";
 
-const { cardNamed, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
+const { cardNamed, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitResult, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
 );
 
@@ -63,20 +64,21 @@ function prText(pr, program, root, env) {
 
 const reviewLedger = (root, env) => ({ path: join(kitStateDir(env), "review-budget.json"), project: kitSettings(root).project, legacy: join(kitMainRoot(), ".scratch/review-budget.json") });
 
-// Only the main review is required. The second look can fall back to another model.
-// Automatic reviewer selection only swaps between Claude models, neither of which uses a weekly count.
-export function checkMainReviewBudget(root, env) {
+// Before starting tests or a fresh review, verify machine resources (CPU, memory, pressure, shared Kit memory, storage and inodes)
+// and that the usage ledger is readable. Never enforces weekly or per-project review counts (TOOLS-682).
+export function checkMainReviewResources(root, env, resourceOptions = {}) {
   const model = env.ASE_REVIEW_MODEL || "";
   checkReviewBudget(reviewLedger(root, env), { cli: env.ASE_AGENT_CLI || inferCli(model), model }, env);
+  assertReviewResources({ root, reviewsDir: reviewsFolder(kitMainRoot()), env, ...resourceOptions }, "review");
 }
 
 // One review run, writing all but its RESULT line. A second look (`look`: { kind, model, effort }) sets the
 // model, its CLI and any effort, so no ASE_AGENT_CLI can redirect it, and marks its evidence folder with the
-// branch and PR it looked at (one GPT second look per PR is told from these marks).
-async function reviewOnce(flags, look, io) {
+// branch and PR it looked at.
+async function reviewOnce(flags, look, io, resourceOptions = {}) {
   const say = line => io.out(`${line}\n`), problem = line => io.err(`problem: ${line}\n`);
   let evidence = "none", temporary, status = 1, reason = "review failed", label, budget, env, model, effort, reviewedHead, branchName = "";
-  let previous = null, round = 1, loopMeta = {}, sinceHead = null, ledger, outOfCredit = false, kept = false, spawned = false, unavailable = false, stderr = "", timedOut = false;
+  let previous = null, round = 1, loopMeta = {}, sinceHead = null, ledger, outOfCredit = false, kept = false, spawned = false, unavailable = false, deferred = false, stderr = "", timedOut = false;
   const ticket = flags.ticket;
   // What may name the card this review is filed under: kit pr hands it over (flags.about), a review of a PR reads the PR.
   let about = flags.about;
@@ -104,15 +106,25 @@ async function reviewOnce(flags, look, io) {
       if (wrote.includes(reviewer)) say(`note: ${reviewer} also wrote commits in this change, so this review is not fully independent`);
     }
     const artifacts = join(root, ".scratch/agent");
+    // Validate model, CLI and effort before checking resources or creating temporary files.
+    const probeArgs = ["review", root, join(artifacts, "brief.md"), ...(scope.commit ? ["--commit", scope.commit] : ["--base", scope.base]), "--out", artifacts, ...(look ? ["--effort", look.effort ?? "medium"] : [])];
+    let cli;
+    ({ model, effort, cli } = parseAgentArgs(probeArgs, env));
+    // Check live machine resources before starting a new review, consuming a ledger entry, or creating temp files (TOOLS-682).
+    const resources = checkReviewResources({ root, reviewsDir: reviewsFolder(kitMainRoot()), env, ...resourceOptions });
+    if (!resources.ok) {
+      deferred = true;
+      reason = deferralMessage(look ? "second look" : "review", resources.summary);
+      say(reason);
+      problem(reason);
+      return { status: 1, outOfCredit: false, unavailable: false, deferred: true, timedOut: false, kept: false, budget: undefined, model, evidence: "none", label, reason };
+    }
     mkdirSync(artifacts, { recursive: true });
     temporary = mkdtempSync(join(artifacts, "kit-review-"));
     const briefPath = join(temporary, "brief.md");
     const resolved = scope.commit ? { commit: scope.commit } : { base: scope.base };
     // A second look runs at the table's effort for its model, else medium; only the main review takes the high default.
     const agentArgs = ["review", root, briefPath, ...(scope.commit ? ["--commit", scope.commit] : ["--base", scope.base]), "--out", temporary, ...(look ? ["--effort", look.effort ?? "medium"] : [])];
-    // The runner prepares "the changes since the last review" for a later round (set once that round is known, below).
-    let cli;
-    ({ model, effort, cli } = parseAgentArgs(agentArgs, env));
     // The brief names skills for the model that reviews (a second look's own).
     // Without a ticket, the skills map picks from the reviewed diff's file names.
     const changed = () => {
@@ -130,20 +142,18 @@ async function reviewOnce(flags, look, io) {
     // Every round, the first included, carries the reviewer's loop rules; a later round with open ids adds its section.
     if (!look) brief += `\n${loopReviewerNote}\n`;
     if (previous && !previous.clean) {
-      const { risky } = branchRisk({ root, base: scope.base, ticket: flags.ticket, settings: kitSettings(root) });
       sinceHead = previous.head !== scope.head ? previous.head : null;
       // The builder's saved declined findings are listed in the loop section itself.
-      brief += `\n${loopBriefSection({ round, limit: roundLimit(risky), previousHead: previous.head, currentHead: scope.head, open: previous.findings, declined: previous.declined })}\n`;
+      brief += `\n${loopBriefSection({ round, previousHead: previous.head, currentHead: scope.head, open: previous.findings, declined: previous.declined })}\n`;
       say(`review loop: round ${round}, answering ${previous.name} (${previous.findings.length} open findings)`);
     }
     if (sinceHead && previous && !previous.clean) agentArgs.push("--since", sinceHead);
     writeFileSync(briefPath, brief);
     say(`model: ${model}`);
-    // One count for the computer; this project's old per-project count moves in on first use.
+    // Record observed outside-family usage for the weekly sweep (no weekly or per-project count ceiling).
     ledger = reviewLedger(root, env);
-    try { budget = reserveReviewBudget(ledger, { cli, model }, env); }
-    catch (error) { unavailable = /^\S+ review (?:budget|share) used up: /.test(error.message); throw error; }
-    if (budget) say(`budget: ${budget.family} ${budget.used}/${budget.limit} in ${budget.week} (${budget.project} ${budget.mine} of its share of ${budget.share})`);
+    budget = reserveReviewBudget(ledger, { cli, model }, env);
+    if (budget) say(`usage: ${budget.family} ${budget.used} in ${budget.week} (${budget.project} ${budget.mine})`);
     spawned = true;
     status = await new Promise((accept, reject) => {
       const child = spawn(env.KIT_NODE, [resolve(import.meta.dirname, "agent-run.mjs"), ...agentArgs], { cwd: root, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -261,40 +271,40 @@ async function reviewOnce(flags, look, io) {
     }
   }
   // A run stopped at the limit whose evidence then failed to save fails like any failed save.
-  return { status, outOfCredit, unavailable: status !== 0 && unavailable, timedOut: timedOut && /^timed out after /.test(reason), kept, budget, model, evidence, label, reason };
+  return { status, outOfCredit, unavailable: status !== 0 && unavailable, deferred, timedOut: timedOut && /^timed out after /.test(reason), kept, budget, model, evidence, label, reason };
 }
 
 /** The outcome of one review run. */
-function report({ status, outOfCredit, kept, budget, model, evidence, label, reason }, io) {
+function report({ status, outOfCredit, deferred, kept, budget, model, evidence, label, reason }, io) {
   if (outOfCredit) {
     io.out(`evidence: ${evidence}\n`);
     return { exit: 3, status: "skip", text: `review out of credit (${model})${kept && budget ? "; count not given back" : ""}` };
   }
   return status === 0
     ? { exit: 0, status: "ok", text: `review ${label} evidence ${evidence}`, evidence }
-    : { exit: status, status: "fail", text: `${reason} evidence ${evidence}` };
+    : { exit: status, status: "fail", ...(deferred ? { deferred: true } : {}), text: `${reason} evidence ${evidence}` };
 }
 
 /**
  * Claude's review (or ASE_REVIEW_MODEL's) of `flags` ({ base | commit, ticket, pr }, as kit review's options give them).
  * A scope with no change is a skip that names it, so a no-code merge can go through kit pr.
  */
-export async function review(flags, io = processIo) {
+export async function review(flags, io = processIo, resourceOptions = {}) {
   const empty = emptyScope(flags);
   if (empty) {
     io.out(`nothing to review: ${empty} is empty\n`);
     return { exit: 3, status: "skip", text: `review nothing to review (${empty} is empty)`, nothing: `${empty} is empty` };
   }
-  return report(await reviewOnce(flags, undefined, io), io);
+  return report(await reviewOnce(flags, undefined, io, resourceOptions), io);
 }
 
 // The second look after Claude's review: the change's kind picks its models in the table, first choice first; the next
-// takes over when one cannot run (a used-up count, no credit, a usage limit, a CLI that is missing or down), and when
-// none can, it is skipped. Any other failure, such as an incomplete answer or a failed save or PR comment, fails; the one exception
-// is the free OpenCode model, whose own failure goes to GPT when GPT may look again (see below), so it can then end as a skip.
-// A GPT model is passed over for a docs-only change or when the PR already had its GPT look; `flags.second === "gpt"` asks
+// takes over when a provider cannot run (no credit, a usage limit, a plan refusal, a CLI that is missing or down), and when
+// none can, it is skipped. Busy or unknown machine resources defer visibly to GM instead of falling back or skipping (TOOLS-682).
+// Any other failure, such as an incomplete answer or a failed save or PR comment, fails.
+// A GPT model is passed over only for a docs-only change (never by a per-PR count cap); `flags.second === "gpt"` asks
 // the kind's GPT model alone, on purpose.
-export async function secondLook(flags, io = processIo) {
+export async function secondLook(flags, io = processIo, resourceOptions = {}) {
   const notes = [];
   const say = line => { notes.push(line); io.out(`${line}\n`); };
   const skip = why => {
@@ -302,8 +312,6 @@ export async function secondLook(flags, io = processIo) {
     return { exit: 3, status: "skip", text: `second look (${why})`, skipped: `second look: skipped (${why})`, notes };
   };
   let pick, deadline;
-  // `again`: the GPT model passed over only because GPT already looked once on this PR; it is the last resort after OpenCode fails.
-  let again = null;
   const models = [], unused = [], asked = flags.second === "gpt";
   // One limit for the whole look, fallback included (ASE_SECOND_LOOK_TIMEOUT, default 25m): a reviewer that opened
   // a session but never finishes is stopped, and the look is skipped as timed out so the slice or PR goes on.
@@ -336,16 +344,13 @@ export async function secondLook(flags, io = processIo) {
       if (docsOnly) unused.push({ model: gpt, why: "docs-only change" });
       else models.push(gpt);
     } else {
-      const branch = spawnSync("git", ["-C", root, "branch", "--show-current"], { encoding: "utf8" }).stdout?.trim() ?? "";
       for (const model of pick.order) {
-        const done = lookFamily(model) === "gpt" && !docsOnly && gptLookDone(reviewsFolder(kitMainRoot()), { pr: flags.pr, branch, root, head: scope.head, base: `origin/${kitBranch()}` });
-        const why = lookFamily(model) !== "gpt" ? null : docsOnly ? "docs-only change" : done ? `one GPT second look per PR, done in ${done}` : null;
+        const why = lookFamily(model) === "gpt" && docsOnly ? "docs-only change" : null;
         if (why) unused.push({ model, why });
         else models.push(model);
-        if (done) again = model;
       }
     }
-    pick.effort = Object.fromEntries([...models, ...(again ? [again] : [])].map(model => [model, secondLookEffort(model, table)]));
+    pick.effort = Object.fromEntries(models.map(model => [model, secondLookEffort(model, table)]));
   } catch (error) {
     io.err(`problem: ${error.message}\n`);
     return { exit: 1, status: "fail", text: `${error.message} evidence none`, notes };
@@ -354,35 +359,74 @@ export async function secondLook(flags, io = processIo) {
   const notUsed = unused.map(({ model, why }) => ({ model, text: `${model} not used: ${why}` })), tried = [];
   if (models.length) say(`second look: ${pick.kind} (${pick.path}) ${models[0]}${asked ? " (asked with --second gpt)" : ""}`);
   const label = /^\d+$/.test(limit) ? `${limit}s` : limit;
-  let opencodeFailed = null, repeated = false;
-  const attempt = (model, look) => reviewOnce(flags, { kind: pick.kind, model, effort: pick.effort[model], ...look }, io);
-  // Whether the look is over for this model: it came back, or failed in a way that is a real failure, not an outage.
-  // A failure of kit's own work after the review ran (saving its evidence, the PR comment, which reviewOnce reports as the reason), which another model would meet too.
-  const ownFailure = /^(saving evidence failed|gh pr comment failed)/;
-  const ended = result => (result.status === 0 && !result.outOfCredit) || (!result.unavailable && !result.timedOut);
+  const attempt = (model, look) => reviewOnce(flags, { kind: pick.kind, model, effort: pick.effort[model], ...look }, io, resourceOptions);
+  // Whether the look is over for this model: it came back, deferred on machine resources, or failed in a way that is not a provider outage.
+  const ended = result => result.deferred || (result.status === 0 && !result.outOfCredit) || (!result.unavailable && !result.timedOut);
   for (const model of models) {
-    // A fallback needs a minute left to start: with less it would reserve a count for a review the limit stops.
+    // A fallback needs a minute left to start: with less it would start a review the timeout immediately stops.
     if (tried.length && deadline - Date.now() < 60_000) { tried.push(`${model} not started: under a minute left of ${label}`); break; }
     if (tried.length) say(`second look: ${model} takes it (${tried.at(-1)})`);
     const result = await attempt(model, { deadline, limit: label });
-    // OpenCode that fails for any reason of its own (not a failed save of its evidence or PR comment) goes on to the next model, and GPT looks again only when none of them took it.
-    const gaveUp = again && lookFamily(model) === "opencode" && result.status !== 0 && !ownFailure.test(result.reason);
-    if (ended(result) && !gaveUp) return { ...report(result, io), notes };
-    if (result.evidence !== "none") io.out(`evidence: ${result.evidence}\n`);
-    tried.push(`${model} ${result.outOfCredit ? "out of credit" : result.reason}`.replace(/\s+/g, " "));
-    if (lookFamily(model) === "opencode") opencodeFailed = tried.at(-1);
-    if (result.timedOut) break;
-  }
-  // Lex (2026-11-12): when the free OpenCode model fails (for a reason of its own), times out or hits its limit, GPT looks again, even though it looked
-  // once on this PR already (within the weekly GPT count). It gets a whole time limit of its own: OpenCode may have used the first.
-  if (again && opencodeFailed) {
-    repeated = true;
-    say(`second look: ${again} takes it again (${opencodeFailed}; GPT looked once already on this PR or branch)`);
-    const result = await attempt(again, { deadline: Date.now() + durationMilliseconds(limit), limit: label });
     if (ended(result)) return { ...report(result, io), notes };
     if (result.evidence !== "none") io.out(`evidence: ${result.evidence}\n`);
-    tried.push(`${again} ${result.outOfCredit ? "out of credit" : result.reason}`.replace(/\s+/g, " "));
+    tried.push(`${model} ${result.outOfCredit ? "out of credit" : result.reason}`.replace(/\s+/g, " "));
+    if (result.timedOut) break;
   }
-  // GPT that was asked again is named by what happened, not as left unused.
-  return skip([...notUsed.filter(entry => !(repeated && entry.model === again)).map(entry => entry.text), ...tried].join("; "));
+  return skip([...notUsed.map(entry => entry.text), ...tried].join("; "));
+}
+
+export const reviewCliUsage = "Usage: kit review [--base REF | --commit SHA] [--ticket FILE] [--pr N] [--second-look | --second gpt]\nDefault scope: --base origin/<land> (branches.land in scripts/agents/kit.json). Model: ASE_REVIEW_MODEL or claude-opus-5-5 (claude-sonnet-5-5 when the commits name Opus 5.5 as a co-author): claude-*, grok-*, gpt-* (also o<digit>…, codex…) or opencode/<model>;\n" +
+  "any other name is refused before any call (ASE_AGENT_CLI=codex|opencode picks the CLI for it).\n" +
+  "Effort: high (ASE_REVIEW_EFFORT overrides it); a second look takes the table's effort for its model, else medium; an OpenCode model, main review or second look, takes none.\n" +
+  "A scope with no change (a no-code merge, an empty diff) has nothing to review: no call, no count, no evidence, and a skip \"nothing to review (…)\" with exit 3\n" +
+  "(a second look says \"second look: skipped (nothing to review: …)\"), which kit pr takes as a pass. A reviewer whose CLI crashes (a signal, or an exit above 128) on its first call\n" +
+  "counts as unavailable, not as a failed review: a second look hands over to the next model or is skipped; the main review, with no stand-in, still fails.\n" +
+  "--second-look: the review kind from the changed paths (agent, ux, dx, code) picks its models, first choice first, in the kit's second-look.json\n" +
+  "(ASE_SECOND_LOOK overrides); the next one takes it when a provider cannot run; when none can, it skips with exit 3 and says \"second look: skipped (<reason>)\".\n" +
+  "GPT (through Codex, at the table's effort) may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built. A GPT model in the order is never\n" +
+  "used for a docs-only change.\n" +
+  "Docs-only for GPT: every changed file is in paths.docs, or is a .md, .markdown, .rst or .adoc file that paths.tests and paths.css leave out.\n" +
+  "--second gpt: a GPT second look asked on purpose, for a big or risky change: the kind's GPT model (never for a docs-only\n" +
+  "change), and no other model in its place (it skips with exit 3 when GPT cannot run, a missing Codex login included). Either way the look is the PR's second look, which kit pr reuses on the same HEAD.\n" +
+  "The whole look, fallback included, stops at ASE_SECOND_LOOK_TIMEOUT (25m): then it skips as \"<model> timed out after 25m\";\n" +
+  "a fallback with under a minute left is not started (\"<model> not started: under a minute left of 25m\").\n" +
+  "Resource gating (no weekly, project or per-PR review count ceilings): before starting a new review on Linux/ubulex, Kit checks CPU load, available memory, memory pressure,\n" +
+  "shared Kit memory (app-kitjobs.slice), free storage and inodes. If the machine is busy or any metric cannot be read, kit review defers visibly for GM with exit 1 without\n" +
+  "starting a model, consuming a review, spinning, skipping a check, or granting a waiver. Other platforms keep working and check free storage.\n" +
+  "A model the account's plan refuses (\"model refused\"), a real provider usage limit or out-of-credit stops that provider and hands over on a second look.\n" +
+  "On OpenCode, -free models, openai/… (gpt) and xai/… (grok) run; any other paid OpenCode model is refused.\n";
+
+function parseReviewCliOptions(args) {
+  const values = {};
+  for (let i = 0; i < args.length; i += 2) {
+    const flag = args[i], value = args[i + 1];
+    if (flag === "--second-look" && !values.secondLook) { values.secondLook = true; i--; continue; }
+    if (flag === "--second" && value !== "gpt") throw new Error(value === undefined || value.startsWith("--") ? "--second needs a value: gpt" : `--second takes gpt, not ${value}`);
+    if (!["--base", "--commit", "--ticket", "--pr", "--second"].includes(flag) || !value || (value.startsWith("--") && !["--base", "--commit"].includes(flag)) || Object.hasOwn(values, flag.slice(2))) {
+      throw new Error(`Invalid option: ${flag}`);
+    }
+    values[flag.slice(2)] = value;
+  }
+  if (values.base !== undefined && values.commit !== undefined) throw new Error("--base and --commit are mutually exclusive");
+  if (values.second !== undefined && values.secondLook) throw new Error("--second and --second-look are mutually exclusive");
+  if (values.pr !== undefined && (!/^[1-9][0-9]*$/.test(values.pr) || !Number.isSafeInteger(Number(values.pr)))) throw new Error("--pr must be a positive integer");
+  return values;
+}
+
+export async function reviewCli(args, resourceOptions = {}) {
+  if (args.includes("--help") || args.includes("-h")) {
+    process.stdout.write(reviewCliUsage);
+    return 0;
+  }
+  let flags;
+  try { flags = parseReviewCliOptions(args); }
+  catch (error) {
+    console.error(`problem: ${error.message}`);
+    process.stderr.write(reviewCliUsage);
+    kitResult("fail", `${error.message} evidence none`);
+    return 2;
+  }
+  const outcome = flags.secondLook || flags.second ? await secondLook(flags, processIo, resourceOptions) : await review(flags, processIo, resourceOptions);
+  console.log(resultLine(outcome));
+  return outcome.exit;
 }

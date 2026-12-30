@@ -81,9 +81,9 @@ test("brief: the build brief holds the owner, setup, pins, commands, every house
     /what Lex will see on the preview, where \(link\), and when \(after which step\)/,
     /Second look: `gpt-6\.1-sol` \(GPT through Codex\), else `grok-4\.7`, else the free `opencode\/deepseek-v4\.1-flash-free`/,
     /GPT may review since 2026-11-09; Claude Opus is the main reviewer, and Claude Sonnet reviews what Opus built/,
-    // kit pr counts a helper's fix rounds from its reviews (TOOLS-287): the budget, then only blockers block.
-    /`kit pr` counts your fix rounds from your reviews \(each earlier review, Claude's or a second look, that left a finding above a nit\): within the budget a blocker or should blocks; once it is used only blockers \(P0, P1\) block, for Claude's review and the second look alike/,
-    /once you have used 3 fix rounds \(5 for a risky change\), hand what is left to the lead with both sides/,
+    // TOOLS-682: no round, project or weekly count ceilings; blockers and shoulds block on every round.
+    /Every blocker \(P0, P1\) and should \(P2\) blocks on Claude's review and the second look alike, on every round \(no fixed round, project or weekly count ceilings\)/,
+    /if a finding is disputed, hand it to the lead with both sides/,
     /--waive "<id>: <reason>"/,
     /No toasts or explainers/,
     /theme tokens/,
@@ -763,7 +763,7 @@ test("brief: every stage carries the Review loop rule from the rulebook, the one
       assert.equal(output.status, 0, output.stderr + output.stdout);
       assert.ok(body(output.stdout).includes(`## Review loop\n${rule}\n`), `${stage}: no Review loop rule`);
     }
-    assert.match(rule, /Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss/);
+    assert.match(rule, /Resources, not counts: reviews have no fixed round, project or weekly count ceiling/);
     assert.match(rule, /Reviewed with review-loop: N rounds with <model>\. Verdict: approved/);
   });
 });

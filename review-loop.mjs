@@ -1,4 +1,4 @@
-// The review loop (Lex, 2026-11-06; after Theo's sol-loop): the budget as a function of risk, the early stop on nits,
+// The review loop (Lex, 2026-11-06; updated in TOOLS-682 to remove count-based budgets): early stop on nits,
 // finding ids and the ledger, and the PR line. The rule text is the "Review loop" section of docs/kitchen.md.
 // The pure parts live here so kit review and kit pr never read the rules differently; the saved review records
 // (.scratch/reviews) are read and written in review-records.mjs.
@@ -6,12 +6,8 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { doneHeading } from "./pr-tier.mjs";
-import { blockingFindings, parseMarks } from "./review-findings.mjs";
+import { parseMarks } from "./review-findings.mjs";
 export { parseMarks };
-
-/** Rounds of fixing a normal change gets, and the most a risky change gets while a blocker or should stays open. */
-export const NORMAL_ROUNDS = 3;
-export const RISKY_ROUNDS = 5;
 
 // Security, permissions, auth, data loss, state and concurrency: by path, or by the words of a ticket or title.
 const named = names => new RegExp(`(?:^|/)(?:${names})(?:\\.[^/]+)?(?:/|$)`, "i");
@@ -20,7 +16,7 @@ const riskyPaths = [named("auth|authn|authz|security|permissions?|acl|rbac|crypt
 const riskyWords = /\b(?:security|permissions?|authenticat\w*|authoriz\w*|auth|credentials?|secrets?|data loss|lose data|delete data|deletion|destructive|concurren\w+|race conditions?|deadlocks?|transactions?|shared state|global state|stale state|persisted state|state machine|state sync\w*)\b/i;
 
 /**
- * Whether a change is risky enough for the longer budget: any changed path, or the text (a ticket's title and goal), names
+ * Whether a change touches sensitive areas: any changed path, or the text (a ticket's title and goal), names
  * security, permissions, auth, data loss, state or concurrency. `paths.risky` in the settings adds project patterns.
  * Returns { risky, reasons } with plain reasons.
  */
@@ -69,9 +65,6 @@ export function branchRisk({ root, base, ticket, settings }) {
   const named = [...files.matchAll(/`([^`\s]*[./][^`\s]*)`/g)].map(match => match[1]);
   return riskyChange({ paths: [...paths, ...named], text, settings });
 }
-
-/** The fix-round limit for a change: 3, or 5 for a risky one (rounds past 3 still need an open blocker or should). */
-export const roundLimit = risky => (risky ? RISKY_ROUNDS : NORMAL_ROUNDS);
 
 /**
  * The fix rounds a branch has used (TOOLS-287): every earlier head at which a review left a finding above a nit, answered by
@@ -137,30 +130,20 @@ export function severityWord(item) {
 /** A finding a "still open" mark carried into a round (its text starts `R1-2 still open`; review-findings.mjs writes that start and reads it back in originalText). */
 export const isCarried = item => /^R\d+-\d+ still open/.test(String(item.text ?? ""));
 export const isNit = item => severityWord(item) === "nit";
-// A mark that gave no reason is no evidence, whether or not the finding's original text follows it.
-const hasEvidence = item => String(item.text ?? "").trim() !== "" && !/still open: no reason given(?: \(original finding: .*\))?$/s.test(String(item.text));
-
 /**
- * The open findings that still call for a fix round, or that stop a landing, after `rounds` fix rounds:
- * nothing but nits never does (nits); within the limit every blocker and should does; once the limit is used
- * only blockers do, and the rest go to the lead (running out of budget is never approval).
- * The 4th and 5th round of a risky change run only while a blocker or should is open with its evidence written.
+ * The open findings that call for a fix round or stop a landing:
+ * nits (P3 and validation gaps) never block; every blocker (P0, P1, unread) and should (P2) always blocks,
+ * regardless of how many rounds or how much time has passed (TOOLS-682).
  */
-export function stoppingFindings(open, rounds, risky) {
-  const real = open.filter(item => !isNit(item));
-  if (!real.length) return [];
-  if (rounds >= roundLimit(risky)) return blockingFindings(open);
-  // Rounds past the third need a finding that is open with its evidence: a mark that gave no reason is none.
-  // A blocker always counts; a should with no reason given is no evidence.
-  if (rounds >= NORMAL_ROUNDS && !real.some(item => severityWord(item) === "blocker" || hasEvidence(item))) return [];
-  return real;
+export function stoppingFindings(open) {
+  return open.filter(item => !isNit(item));
 }
 
-/** What ended the loop: "clean", "nits" (only nits left), "budget" (limit used, findings left) or null (a round is due). */
-export function loopStop(open, rounds, risky) {
+/** What ended the loop: "clean", "nits" (only nits left) or null (a fix round is due). */
+export function loopStop(open) {
   if (!open.length) return "clean";
   if (open.every(isNit)) return "nits";
-  return rounds >= roundLimit(risky) ? "budget" : stoppingFindings(open, rounds, risky).length ? null : "nits";
+  return null;
 }
 
 /** Ids for one review's findings: R<round>-<n>, in the order the reviewer wrote them. */
@@ -173,7 +156,7 @@ export const unmarkedIds = (ids, marks) => ids.filter(id => !marks.has(id));
  * The brief section for round 2 and later (later rounds): review only what changed since the last reviewed head and the open ids,
  * and mark each old id. `open` is [{ id, severity, kind, text }].
  */
-export function loopBriefSection({ round, limit, previousHead, currentHead, open, declined = [] }) {
+export function loopBriefSection({ round, previousHead, currentHead, open, declined = [] }) {
   const label = item => item.group === "Validation gaps" ? "validation gap" : `${item.severity ?? "no severity"}${item.kind && item.kind !== "unsorted" ? ` ${item.kind}` : ""}`;
   // A carried finding keeps its original text after the reviewer's reason, so it gets more room.
   const list = open.map(item => `- ${item.id} (${label(item)}): ${String(item.text).slice(0, isCarried(item) ? 600 : 200)}`).join("\n");
@@ -183,7 +166,7 @@ export function loopBriefSection({ round, limit, previousHead, currentHead, open
     ? `No commit came after the last review (${listed ? "the builder answered or declined: its declined findings and their reasons are listed below" : "no declined finding was recorded, so the builder fixed nothing or its answer was not saved"}): check each finding below against ${listed ? "that answer" : "the code"}; there is no new code to read.`
     : `Review only the code changed since ${previousHead} (the \`Changes since the last review\` file named in the scope note) and the findings still open below. Do not review unchanged code again.`;
   return [
-    `## Review loop: review round ${round}, after ${round - 1} fix round${round === 2 ? "" : "s"} (at most ${limit} fix rounds)`,
+    `## Review loop: review round ${round}, after ${round - 1} fix round${round === 2 ? "" : "s"}`,
     scope,
     "Open findings from the last round:", list,
     ...(listed && previousHead === currentHead ? [`Declined by the builder (with reasons):\n${declined.map(({ text, reason }) => `- ${text} — reason: ${reason || "none given"}`).join("\n")}\nReport a declined finding again only if the reason is wrong, and say why.`] : []),
