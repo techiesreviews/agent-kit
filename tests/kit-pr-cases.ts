@@ -3429,9 +3429,15 @@ if (mine()) test("a behind retry rebases the subjects commit without adding anot
 
 if (mine()) test("push rejection and an unparseable create URL fail at their steps", t => {
   const f = fixture(t), hook = join(f.origin, "hooks/pre-receive");
+  const refs = f.gitAt(f.origin, "show-ref");
   writeFileSync(hook, "#!/bin/sh\necho 'push refused' >&2\nexit 1\n"); chmodSync(hook, 0o755);
   const rejected = f.run(); assert.equal(rejected.status, 1); assert.match(rejected.stdout, /RESULT: fail push:/);
-  assert.equal(f.calls().some(call => call.tool === "gh"), false);
+  assert.match(readFileSync(join(f.logDir(), "push.log"), "utf8"), /push refused/);
+  assert.equal(f.gitAt(f.origin, "show-ref"), refs);
+  // The lease check passes. Kit reads the description to protect author edits before the hook rejects the real push.
+  assert.deepEqual(f.calls().filter(call => call.tool === "gh").map(({ repo, args }) => ({ repo, args })), [{
+    repo: "test/repo", args: ["pr", "list", "--head", "feature/kit-pr", "--base", "dev", "--state", "open", "--json", "number,title,body"],
+  }]);
   rmSync(hook);
   const badUrl = f.run([], { FAKE_BAD_URL: "1" }); assert.equal(badUrl.status, 1); assert.match(badUrl.stdout, /RESULT: fail open: could not determine PR number/);
 });
