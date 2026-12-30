@@ -385,8 +385,9 @@ test("ordinary production kit review and kit pr ignore inherited KIT_REVIEW_RESO
   const broken = join(dir, "nonexistent-fixture.json");
   writeFileSync(fakeBusy, JSON.stringify(healthySnapshot({ load1: 999, memAvailableBytes: 0 })));
 
-  // Only assert pass when the real host itself has room right now; either way, the stray fixture MUST NEVER appear.
-  const hostNow = checkReviewResources({ root: repo, reviewsDir: join(repo, ".scratch/reviews") });
+  // Deterministic check with synthetic Linux readers: inherited KIT_REVIEW_RESOURCES is completely ignored
+  // by both checkReviewResources (kit review) and checkMainReviewResources (kit pr preflight).
+  const readers = linuxReaders(defaultLinuxFiles());
   const baseEnv = {
     ...kitEnv(),
     PATH: `${bin}:${kitEnv().PATH}`,
@@ -397,8 +398,20 @@ test("ordinary production kit review and kit pr ignore inherited KIT_REVIEW_RESO
     ASE_OWNER: "gm-resource",
     ASE_KEY_GUARD: "off",
   };
+  for (const stray of [fakeBusy, broken]) {
+    const strayEnv = { ...baseEnv, KIT_REVIEW_RESOURCES: stray };
+    const checked = checkReviewResources({
+      root: repo,
+      reviewsDir: join(repo, ".scratch/reviews"),
+      env: strayEnv,
+      readers,
+    });
+    assert.equal(checked.ok, true, `expected stray KIT_REVIEW_RESOURCES=${stray} to be ignored: ${checked.summary}`);
+    assert.doesNotThrow(() => checkMainReviewResources(repo, strayEnv, { readers }));
+  }
 
-  // Production kit.d/review with stray fake-busy and broken KIT_REVIEW_RESOURCES.
+  // Production kit.d/review with stray fake-busy and broken KIT_REVIEW_RESOURCES:
+  // never reads either fixture, and ends either ok or with a real live-host deferral (no TOCTOU host pre-check).
   for (const stray of [fakeBusy, broken]) {
     const res = spawnSync(reviewBin, ["--base", "HEAD~1"], {
       cwd: repo,
@@ -406,13 +419,16 @@ test("ordinary production kit review and kit pr ignore inherited KIT_REVIEW_RESO
       encoding: "utf8",
     });
     assert.doesNotMatch(res.stdout + res.stderr, /nonexistent-fixture|999\.00|could not read resource snapshot/);
-    if (hostNow.ok) {
-      assert.equal(res.status, 0, res.stdout + res.stderr);
-      assert.match(res.stdout, /^RESULT: ok review /m);
+    if (res.status === 0) {
+      assert.match(res.stdout, /^RESULT: ok review /m, res.stdout + res.stderr);
+    } else {
+      assert.equal(res.status, 1, res.stdout + res.stderr);
+      assert.match(res.stdout, /review deferred for GM:/, res.stdout + res.stderr);
+      assert.match(res.stdout, /^RESULT: fail review deferred for GM:/m, res.stdout + res.stderr);
     }
   }
 
-  // Production kit.d/pr (NO KIT_PR_CALLS!) with stray fake-busy KIT_REVIEW_RESOURCES: must not defer on fake-busy.
+  // Production kit.d/pr (NO KIT_PR_CALLS!) with stray fake-busy KIT_REVIEW_RESOURCES: must not read fake-busy.
   const prRes = spawnSync(prBin, ["--dry-run"], {
     cwd: repo,
     env: { ...baseEnv, KIT_REVIEW_RESOURCES: fakeBusy },
