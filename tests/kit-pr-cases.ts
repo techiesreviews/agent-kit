@@ -6281,12 +6281,15 @@ export function secondLook(flags, io) { return realSecondLook(flags, io, { snaps
   assert.deepEqual(f.calls().map(call => call.args), [["deps", "check"]]);
   assert.equal(f.ghCalls("merge").length, 0);
 
-  // 2. With a valid saved main review, checks run, but a fresh real second look on a busy machine defers to GM and NEVER skips to land.
+  // 2. With a valid saved main review, a missing second look on a busy machine ALSO defers to GM before any project tests, specs or PR writes run.
   f.saveReview(cleanReview);
+  const start2 = f.calls().length;
   const secondDeferred = f.run([], { KIT_PR_CALLS: busyCalls });
   assert.equal(secondDeferred.status, 1, secondDeferred.stdout + secondDeferred.stderr);
-  assert.match(secondDeferred.stdout, /second look deferred for GM: .*high CPU load/);
+  assert.match(secondDeferred.stdout, /RESULT: fail second-look: second look deferred for GM: .*high CPU load/);
   assert.doesNotMatch(secondDeferred.stdout, /second look: skipped/);
+  assert.deepEqual(f.calls().slice(start2).map(call => call.args), [["deps", "check"]]);
+  assert.equal(f.ghCalls("create").length, 0);
   assert.equal(f.ghCalls("merge").length, 0);
 
   // 3. With both main review and second look saved for unchanged work, kit pr reuses valid evidence even while busy.
@@ -6299,6 +6302,77 @@ export function secondLook(flags, io) { return realSecondLook(flags, io, { snaps
   assert.equal(reused.status, 0, reused.stdout + reused.stderr);
   assert.equal(f.calls().some(claudeReview), false);
   assert.ok(f.calls().some(call => call.tool === "npm" && call.args[0] === "test"));
+});
+
+if (mine()) test("docs-only changes defer before tests on busy resources only when an eligible second-look model exists", t => {
+  const f = fixture(t, { "docs/guide.md": "Updated guide.\n" }), gib = 1024 ** 3;
+  const busySnapshot = {
+    platform: "linux", hostname: "ubulex-test", cpus: 16, load1: 14.5, memAvailableBytes: 20 * gib,
+    pressureSomeAvg60: 0.01, pressureFullAvg60: 0, sliceAnonBytes: 1 * gib,
+    sliceHigh: { kind: "bytes", bytes: 10 * gib }, sliceMax: { kind: "bytes", bytes: 14 * gib }, requireSlice: true,
+    mounts: [
+      { label: "project", path: "/project", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "review output", path: "/project/.scratch/reviews", availBytes: 500 * gib, totalInodes: 1_000_000, freeInodes: 500_000, memoryBacked: false },
+      { label: "/tmp", path: "/tmp", availBytes: 12 * gib, totalInodes: 1_000_000, freeInodes: 900_000, memoryBacked: true },
+      { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
+    ],
+  };
+  const busyCalls = join(f.bin, "busy-docs-calls.mjs");
+  writeFileSync(busyCalls, `import { checkMainReviewResources as realCheck, secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { review } from "./fake-calls.mjs";
+const snapshot = ${JSON.stringify(busySnapshot)};
+export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+`);
+
+  // 1. Default table has eligible non-GPT reviewers for docs-only: busy or unknown host defers before checks or PR creation.
+  const deferred = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(deferred.status, 1, deferred.stdout + deferred.stderr);
+  assert.match(deferred.stdout, /RESULT: fail second-look: second look deferred for GM: .*high CPU load/);
+  assert.deepEqual(f.calls().map(call => call.args), [["deps", "check"]]);
+  assert.equal(f.ghCalls("create").length, 0);
+  assert.equal(f.ghCalls("merge").length, 0);
+
+  const unknownCalls = join(f.bin, "unknown-docs-calls.mjs");
+  writeFileSync(unknownCalls, `import { checkMainReviewResources as realCheck, secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { review } from "./fake-calls.mjs";
+const snapshot = ${JSON.stringify({ ...busySnapshot, load1: null })};
+export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+`);
+  const startUnknown = f.calls().length;
+  const unknownDeferred = f.run([], { KIT_PR_CALLS: unknownCalls });
+  assert.equal(unknownDeferred.status, 1, unknownDeferred.stdout + unknownDeferred.stderr);
+  assert.match(unknownDeferred.stdout, /RESULT: fail second-look: second look deferred for GM: .*CPU load could not be read/);
+  assert.deepEqual(f.calls().slice(startUnknown).map(call => call.args), [["deps", "check"]]);
+  assert.equal(f.ghCalls("create").length, 0);
+
+  // 2. GPT-only table has no eligible reviewer for docs-only: never forces a review or defers on busy resources.
+  const gptOnlyTable = join(f.bin, "gpt-only-second-look.json");
+  writeFileSync(gptOnlyTable, JSON.stringify({
+    effort: { "gpt-6.1-sol": "high" },
+    kinds: {
+      code: { order: ["gpt-6.1-sol"], checked: "2026-11-10" },
+      ux: { order: ["gpt-6.1-sol"], checked: "2026-11-10" },
+      dx: { order: ["gpt-6.1-sol"], checked: "2026-11-10" },
+      agent: { order: ["gpt-6.1-sol"], checked: "2026-11-10" },
+    },
+  }));
+  const skipped = f.run(["--no-merge"], { KIT_PR_CALLS: busyCalls, ASE_SECOND_LOOK: gptOnlyTable });
+  assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
+  assert.match(skipped.stdout, /second look: skipped \(gpt-6\.1-sol not used: docs-only change\)/);
+  assert.equal(f.ghCalls("create").length, 1);
+
+  // 3. With a valid saved second look on docs-only, default table reuses it even while busy.
+  const secondFolder = join(f.main, ".scratch/reviews/ak-14/20261019T110500Z");
+  mkdirSync(secondFolder, { recursive: true });
+  writeFileSync(join(secondFolder, "refs.txt"), `${f.head}\n${f.git("merge-base", "origin/dev", "HEAD")}\n`);
+  writeFileSync(join(secondFolder, "result.md"), cleanReview);
+  writeFileSync(join(secondFolder, "second-look.json"), JSON.stringify({ kind: "code", model: "grok-4.7", ok: true }));
+  const reused = f.run([], { KIT_PR_CALLS: busyCalls });
+  assert.equal(reused.status, 0, reused.stdout + reused.stderr);
+  assert.match(reused.stdout, /second look: reused /);
+  assert.equal(f.ghCalls("merge").length, 1);
 });
 
 if (mine()) test("resource deferral keeps host metrics and private notes off GitHub and preserves author edits on retry", t => {
@@ -6314,16 +6388,16 @@ if (mine()) test("resource deferral keeps host metrics and private notes off Git
       { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
     ],
   };
-  const busyCalls = join(f.bin, "busy-private-calls.mjs");
-  writeFileSync(busyCalls, `import { checkMainReviewResources as realCheck, secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
-export { review } from "./fake-calls.mjs";
+  // Simulate host becoming busy AFTER pre-test checks and PR creation (mid-run second-look deferral).
+  const midRunBusyCalls = join(f.bin, "busy-private-calls.mjs");
+  writeFileSync(midRunBusyCalls, `import { secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
+export { checkMainReviewResources, review } from "./fake-calls.mjs";
 const snapshot = ${JSON.stringify(busySnapshot)};
-export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
 export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
 `);
   const report = cleanReview.replace("Spec: none.", `Spec: P3: ${marker}`);
   savedFindings(f, f.saveReview(report), { findings: [{ id: "R1-1", severity: "P3", text: marker }] });
-  const deferred = f.run([], { KIT_PR_CALLS: busyCalls });
+  const deferred = f.run([], { KIT_PR_CALLS: midRunBusyCalls });
   assert.equal(deferred.status, 1, deferred.stdout + deferred.stderr);
   assert.match(deferred.stdout, /second look deferred for GM: .*high CPU load/);
   const deferredWrites = f.calls().filter(call => call.tool === "gh" && call.body).map(call => call.body!);
@@ -6343,7 +6417,7 @@ export function secondLook(flags, io) { return realSecondLook(flags, io, { snaps
   writeFileSync(join(secondFolder, "second-look.json"), JSON.stringify({ kind: "code", model: "gpt-6.1-sol", ok: true }));
   const edited = deferredBody.replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nAuthor note after deferral.");
   const start = f.calls().length;
-  const retry = f.run([], { KIT_PR_CALLS: busyCalls, FAKE_EXISTING: "1", FAKE_BODY: edited });
+  const retry = f.run([], { KIT_PR_CALLS: midRunBusyCalls, FAKE_EXISTING: "1", FAKE_BODY: edited });
   assert.equal(retry.status, 0, retry.stdout + retry.stderr);
   const retryWrites = f.calls().slice(start).filter(call => call.tool === "gh" && call.body).map(call => call.body!);
   assert.ok(retryWrites.length >= 2);

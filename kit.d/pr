@@ -1256,14 +1256,37 @@ async function main(args) {
       console.log(line); tests.push(`- ${line}`); evidence.push("- kit-clean: skipped");
     }
     // A saved review for unchanged work needs no new review. Only search the records here when resources would defer us.
+    // Check before any project tests, browser specs or external writes whenever either the main review or an eligible
+    // second look still needs to run (TOOLS-682).
     let number, early, publishStage, unreadable;
     const reviewBase = () => git("review", ["merge-base", `origin/${flags.base}`, head]);
-    const needsReview = review && !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
-    if (needsReview && changes.length) {
+    const canOpenPr = !flags.dryRun && (!ghProgram.rest || Object.keys(ghTokenEnv()).length > 0);
+    const secondLookNeeded = () => {
+      try {
+        const table = env.ASE_SECOND_LOOK || resolve(import.meta.dirname, "../second-look.json");
+        const pick = secondLookPick(changes, settings, { ticket: flags.ticket && relative(root, resolve(root, flags.ticket)), table });
+        const order = docsOnly(changes, settings) ? pick.order.filter(model => lookFamily(model) !== "gpt") : pick.order;
+        return order.length > 0;
+      } catch {
+        // Malformed or unreadable second-look table: let secondLook report the config error instead of deferring.
+        return false;
+      }
+    };
+    const needsReview = canOpenPr && review;
+    const needsSecond = canOpenPr && secondLookNeeded();
+    if ((needsReview || needsSecond) && changes.length) {
       try { calls.checkMainReviewResources(root, env); }
       catch (error) {
         const base = await reviewBase();
-        if (!await savedReview(base, false)) { step = "review"; throw error; }
+        const mainCovered = !needsReview || Boolean(await savedReview(base, false));
+        const secondCovered = !needsSecond || Boolean(await savedReview(base, true));
+        if (!mainCovered || !secondCovered) {
+          step = mainCovered ? "second-look" : "review";
+          if (mainCovered && typeof error?.message === "string" && error.message.startsWith("review deferred for GM:")) {
+            throw new Error(`second look${error.message.slice("review".length)}`, { cause: error });
+          }
+          throw error;
+        }
       }
     }
     // The docs tier has no model review; CI still gates the merge.
