@@ -11,7 +11,15 @@ const review = (body: string) => `REVIEW_STATUS: complete\n\n${body}\n`;
 test("review comments name current and historical reviewers only by fixed canonical labels", () => {
   const report = review("Defects: none.\nValidation gaps: none.");
   const looks: Record<string, { order: string[] }> = JSON.parse(readFileSync("second-look.json", "utf8")).kinds;
-  const labels = new Set([...defaultReviewers, ...Object.values(looks).flatMap(look => look.order), "claude-opus-5-4", "claude-haiku-5-5", "claude-fable-5-2"]);
+  const labels = new Set([
+    ...defaultReviewers,
+    ...Object.values(looks).flatMap(look => look.order),
+    "claude-opus-5-4",
+    "claude-opus-5-6",
+    "claude-sonnet-5-6",
+    "claude-haiku-5-5",
+    "claude-fable-5-2",
+  ]);
   for (const model of labels) {
     assert.equal(publicModel(model), model);
     assert.ok(publicReview(report, model, false).includes(`\nModel: ${model}\n`));
@@ -28,8 +36,12 @@ test("review comments name current and historical reviewers only by fixed canoni
     ["CLAUDE-OPUS-5-5", "claude-opus-5-5"],
     ["claude-opus-5-5[1m]", "claude-opus-5-5"],
     ["claude-opus-5-4[1M]", "claude-opus-5-4"],
+    ["CLAUDE-OPUS-5-6", "claude-opus-5-6"],
+    ["claude-opus-5-6[1m]", "claude-opus-5-6"],
     ["sonnet", "claude-sonnet-5-5"],
     ["Sonnet[1m]", "claude-sonnet-5-5"],
+    ["CLAUDE-SONNET-5-6", "claude-sonnet-5-6"],
+    ["Claude-Sonnet-5-6[1M]", "claude-sonnet-5-6"],
     ["haiku", "claude-haiku-5-5"],
     ["Haiku[1M]", "claude-haiku-5-5"],
     ["fable", "claude-fable-5-2"],
@@ -44,6 +56,10 @@ test("review comments name current and historical reviewers only by fixed canoni
   for (const unsafe of [
     "gpt-6.1-sol[1m]",
     "OPENCODE/deepseek-v4.1-flash-free",
+    "claude-opus-5-6-private",
+    "claude-sonnet-5-6-private",
+    "claude-opus-99-99",
+    "claude-sonnet-9-0",
     "claude-secret-9",
     "gpt-99-internal",
     "grok-private",
@@ -56,7 +72,7 @@ test("review comments name current and historical reviewers only by fixed canoni
     assert.equal(publicModel(unsafe), "unknown", String(unsafe));
     const body = publicReview(report, unsafe, false);
     assert.match(body, /\nModel: unknown\n/);
-    assert.doesNotMatch(body, /secret|internal|private|paid-model/i);
+    assert.doesNotMatch(body, /secret|internal|private|paid-model|99-99|9-0/i);
   }
 });
 
