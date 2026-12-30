@@ -1525,15 +1525,31 @@ async function main(args) {
       if (refusal) throw new Error(refusal);
     }
     // Proven summary from the previous remote branch tip (before our push).
-    // `exact` is true only when origin/<base> did not move and is still an ancestor of that tip.
+    // `exact` is true when the pre-fetch base is still an ancestor of that tip and both
+    // `<previousBase>..<commit>` and `origin/<base>..<commit>` resolve to the same commits
+    // in the same order, proving `origin/<base>` took none of the PR's commits (even when
+    // unrelated commits landed on `origin/<base>`).
     const previousSummaryFor = async commit => {
       if (flags.syncMain || !commit || !/^[a-f0-9]{40,64}$/i.test(commit)) return undefined;
-      const currentBase = (await execute("body", "git", ["rev-parse", "--verify", "-q", `refs/remotes/origin/${flags.base}`])).text.trim();
-      const logged = await execute("body", "git", ["log", "--reverse", "--format=%s", `origin/${flags.base}..${commit}`]);
-      if (logged.status !== 0) return undefined;
-      const prior = logged.text.split(/\r?\n/).filter(subject => subject && !(flags.release && subject === joined));
+      const readCommits = async baseRef => {
+        const logged = await execute("body", "git", ["log", "--reverse", "--format=%H %s", `${baseRef}..${commit}`]);
+        if (logged.status !== 0) return undefined;
+        return logged.text.split(/\r?\n/).filter(Boolean).map(line => {
+          const split = line.indexOf(" ");
+          return split === -1 ? { sha: line, subject: "" } : { sha: line.slice(0, split), subject: line.slice(split + 1) };
+        });
+      };
+      const currentCommits = await readCommits(`origin/${flags.base}`);
+      if (!currentCommits) return undefined;
+      const prior = currentCommits.map(entry => entry.subject).filter(subject => subject && !(flags.release && subject === joined));
       if (!prior.length) return undefined;
-      const exact = Boolean(previousBase) && previousBase === currentBase && await isAncestor("body", currentBase, commit);
+      let exact = false;
+      if (previousBase && /^[a-f0-9]{40,64}$/i.test(previousBase) && await isAncestor("body", previousBase, commit)) {
+        const previousCommits = await readCommits(previousBase);
+        exact = Boolean(previousCommits) &&
+          previousCommits.length === currentCommits.length &&
+          previousCommits.every((entry, i) => entry.sha === currentCommits[i].sha && entry.subject === currentCommits[i].subject);
+      }
       return { summary: prior.map(subject => `- ${subject}`).join("\n"), exact };
     };
     // Verify the push lease before touching GitHub, so a foreign push fails at `push` with zero gh calls.
