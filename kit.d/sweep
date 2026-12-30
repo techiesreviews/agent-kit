@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { checkOldReviewLedger, checkReviewLedger, familyUse, isoWeek, projectCounts, readReviewLedger, reviewBudgetLimit, withReviewLock } from "../review-budget.mjs";
+import { checkOldReviewLedger, checkReviewLedger, familyUse, isoWeek, projectCounts, readReviewLedger, withReviewLock } from "../review-budget.mjs";
 import { parseFeedbackLine } from "../tickets.mjs";
 import { FLAKY_DAYS, flakyFiles } from "../browser-runs.mjs";
 import { composeBundle, cssCounts } from "./ux";
@@ -377,7 +377,7 @@ export function grokSection(env = process.env, now = Date.now(), main = null, pr
       return [...new Set([...Object.keys(listed), ...project ? [project] : [], ...Object.keys(counts)])].sort().map(item => [item, counts[item] ?? 0]);
     };
     const lastWeek = byProject(last).filter(([, count]) => count).map(([item, count]) => `${item} ${count}`).join(", ");
-    return { title, priority: 8, lines: [`- ${familyUse(ledger, week, "grok")} of ${reviewBudgetLimit("grok", env)} in ${week}, whole computer`,
+    return { title, priority: 8, lines: [`- ${familyUse(ledger, week, "grok")} in ${week}, whole computer`,
       ...byProject(week).map(([item, count]) => `- ${item}: ${count}`),
       `- last week, ${last}: ${familyUse(ledger, last, "grok")}${lastWeek ? ` (${lastWeek})` : ""}`, ...problems] };
   } catch (error) {

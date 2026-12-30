@@ -6,7 +6,7 @@ import { join } from "node:path";
 import test from "node:test";
 import { kitEnv } from "./support/kit-env.ts";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
-import { NORMAL_ROUNDS, fixRoundsDone, modelsLine, RISKY_ROUNDS, branchRisk, budgetReport, isNit, ledgerRows, loopBriefSection, loopStop, parseMarks, prLine, renderLedger, riskyChange, roundLimit, secondLookRows, severityWord, stoppingFindings, unmarkedIds, waiverCheck, waiverRefusal, withIds } from "../review-loop.mjs";
+import { fixRoundsDone, modelsLine, branchRisk, budgetReport, isNit, ledgerRows, loopBriefSection, loopStop, parseMarks, prLine, renderLedger, riskyChange, secondLookRows, severityWord, stoppingFindings, unmarkedIds, waiverCheck, waiverRefusal, withIds } from "../review-loop.mjs";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
 import { earlierSecondLooks, findPreviousReview, reviewChain } from "../review-records.mjs";
 // @ts-expect-error The kit's helpers are plain JavaScript without declarations.
@@ -16,9 +16,7 @@ import { findingsRecord, openFindings } from "../review-findings.mjs";
 const finding = (severity: string | null, extra: Record<string, unknown> = {}) => ({ group: "Spec", severity, kind: "fault", text: `${severity ?? "unread"} finding with its evidence`, ...extra });
 const gap = { group: "Validation gaps", severity: null, kind: null, text: "add a test" };
 
-test("budget: the limit is 3 rounds, 5 only for a risky change", () => {
-  assert.equal(NORMAL_ROUNDS, 3); assert.equal(RISKY_ROUNDS, 5);
-  assert.equal(roundLimit(false), 3); assert.equal(roundLimit(true), 5);
+test("risk classifier: identifies security, permissions, auth, data loss, state and concurrency", () => {
   // Security, permissions, auth, data loss, state and concurrency: by path or by the words of the ticket.
   for (const path of ["src/auth/login.ts", "server/permissions.js", "lib/crypto.py", "db/migrations/001.sql", "config/.env.production", "src/session.ts", "src/lock.ts"])
     assert.equal(riskyChange({ paths: [path] }).risky, true, path);
@@ -51,21 +49,18 @@ test("nits: a round that returns only nits needs no fix round, and neither do de
   assert.equal(loopStop(open, 1, false), null);
 });
 
-test("budget and out-of-budget: normal changes stop at 3 rounds, risky ones at 5 while a blocker or should stays open; out of budget is reported, never approved", () => {
+test("no round budget relaxation: blockers and shoulds keep blocking on every round; only nits end the loop", () => {
   const should = [finding("P2")], blocker = [finding("P1"), finding("P2")];
-  // Normal: after 3 rounds only blockers hold the landing; a should goes to the lead.
-  assert.deepEqual(stoppingFindings(should, 3, false), []);
-  assert.equal(stoppingFindings(blocker, 3, false).length, 1);
-  assert.equal(loopStop(should, 3, false), "budget");
-  // Risky: rounds 4 and 5 still run for a should or a blocker; after 5 only blockers hold.
-  assert.equal(stoppingFindings(should, 3, true).length, 1);
-  assert.equal(stoppingFindings(should, 4, true).length, 1);
-  assert.deepEqual(stoppingFindings(should, 5, true), []);
-  assert.equal(stoppingFindings(blocker, 5, true).length, 1);
-  assert.equal(loopStop(blocker, 5, true), "budget");
-  assert.equal(loopStop(should, 4, true), null);
-  // Nits alone never extend a risky change either.
+  // Blockers and shoulds always block regardless of round count or risk.
+  for (const rounds of [0, 1, 3, 5, 10]) {
+    assert.equal(stoppingFindings(should, rounds, false).length, 1);
+    assert.equal(stoppingFindings(blocker, rounds, false).length, 2);
+    assert.equal(loopStop(should, rounds, false), null);
+    assert.equal(loopStop(blocker, rounds, true), null);
+  }
+  // Nits alone still stop the loop early.
   assert.deepEqual(stoppingFindings([finding("P3")], 3, true), []);
+  assert.equal(loopStop([finding("P3")], 3, true), "nits");
   const report = budgetReport({ rounds: 5, limit: 5, open: withIds(blocker, 5) });
   assert.match(report, /^Review budget used: 5 of 5 fix rounds, 2 open findings\. Running out of budget is not approval; Lex decides\.$/m);
   assert.match(report, /- R5-1 \(blocker\): /);
@@ -78,10 +73,11 @@ test("later rounds: ids, marks and the brief section of a later round", () => {
   const marks = parseMarks("REVIEW_STATUS: complete\nPrevious findings:\n- R1-1: resolved\nR1-2: still open (P2): the retry still loses the second write\n`R1-3`: still open\n\nDefects: none\n");
   assert.deepEqual([...marks.entries()], [["R1-1", { status: "resolved", severity: null, reason: "" }], ["R1-2", { status: "open", severity: "P2", reason: "the retry still loses the second write" }], ["R1-3", { status: "open", severity: null, reason: "" }]]);
   assert.deepEqual(unmarkedIds(["R1-1", "R1-2", "R1-4"], marks), ["R1-4"]);
-  const section = loopBriefSection({ round: 2, limit: 3, previousHead: "abc1234", currentHead: "def5678", open: withIds([finding("P1")], 1) });
-  assert.match(section, /^## Review loop: review round 2, after 1 fix round \(at most 3 fix rounds\)$/m);
-  assert.match(loopBriefSection({ round: 4, limit: 3, previousHead: "a", currentHead: "b", open: [] }), /review round 4, after 3 fix rounds \(at most 3 fix rounds\)/);
-  assert.match(loopBriefSection({ round: 2, limit: 3, previousHead: "same", currentHead: "same", open: withIds([finding("P1")], 1) }), /No commit came after the last review/);
+  const section = loopBriefSection({ round: 2, previousHead: "abc1234", currentHead: "def5678", open: withIds([finding("P1")], 1) });
+  assert.match(section, /^## Review loop: review round 2, after 1 fix round$/m);
+  assert.doesNotMatch(section, /at most \d+ fix rounds/);
+  assert.match(loopBriefSection({ round: 4, previousHead: "a", currentHead: "b", open: [] }), /review round 4, after 3 fix rounds$/m);
+  assert.match(loopBriefSection({ round: 2, previousHead: "same", currentHead: "same", open: withIds([finding("P1")], 1) }), /No commit came after the last review/);
   assert.match(section, /Review only the code changed since abc1234 \(the `Changes since the last review` file named in the scope note\)/);
   assert.match(loopBriefSection({ round: 2, limit: 3, previousHead: "a", currentHead: "b", open: [{ id: "R1-2", group: "Validation gaps", severity: null, kind: null, text: "add a test" }] }), /- R1-2 \(validation gap\): add a test/);
   assert.match(section, /- R1-1 \(P1 fault\): P1 finding with its evidence/);
@@ -168,14 +164,14 @@ test("old saved reviews without ids get the ids a new one would have", t => {
   assert.deepEqual(ledgerRows(reviewChain(join(dir, "r1"))), [{ id: "R1-1", severity: "should", outcome: "open at the end" }]);
 });
 
-test("a validation gap marked still open stays a gap (a nit); a mark with no reason is no evidence for rounds 4 and 5", () => {
+test("a validation gap marked still open stays a gap (a nit); a should stays blocking regardless of round count", () => {
   const gapMark = openFindings("REVIEW_STATUS: complete\nPrevious findings:\nR1-2: still open (gap): add a test\nDefects: none\nValidation gaps: none.\n").findings;
   assert.deepEqual(gapMark.map((item: { group: string; severity: string | null }) => [item.group, item.severity]), [["Validation gaps", null]]);
   assert.equal(severityWord(gapMark[0]), "nit");
   assert.deepEqual(stoppingFindings(gapMark, 0, false), []);
   const noReason = openFindings("REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open (P2)\nDefects: none\nValidation gaps: none.\n").findings;
-  assert.equal(stoppingFindings(noReason, 2, true).length, 1, "within the 3 rounds it still counts");
-  assert.deepEqual(stoppingFindings(noReason, 3, true), [], "round 4 needs evidence");
+  assert.equal(stoppingFindings(noReason, 2, true).length, 1);
+  assert.equal(stoppingFindings(noReason, 3, true).length, 1, "should stays blocking on later rounds");
   assert.equal(stoppingFindings(openFindings("REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open (P2): the retry drops a write\nDefects: none\nValidation gaps: none.\n").findings, 3, true).length, 1);
 });
 
@@ -195,11 +191,11 @@ test("risk by path needs the name itself: auth/, auth.ts, session.ts, but not au
   for (const path of ["src/auth-card.tsx", "src/tokens.css", "src/state-label.tsx", "src/store-card.tsx", "src/session-card.tsx", "src/author.ts"]) assert.equal(riskyChange({ paths: [path] }).risky, false, path);
 });
 
-test("a blocker with no reason still holds rounds 4 and 5; a should with no reason does not", () => {
+test("blockers and shoulds both keep blocking on every round", () => {
   const mark = (severity: string) => openFindings(`REVIEW_STATUS: complete\nPrevious findings:\nR1-1: still open${severity}\nDefects: none\nValidation gaps: none.\n`).findings;
   assert.equal(stoppingFindings(mark(" (P1)"), 3, true).length, 1);
   assert.equal(stoppingFindings(mark(""), 4, true).length, 1, "an unread severity is a blocker");
-  assert.deepEqual(stoppingFindings(mark(" (P2)"), 3, true), []);
+  assert.equal(stoppingFindings(mark(" (P2)"), 3, true).length, 1);
 });
 
 test("a carried validation gap is one ledger row, not two", () => {
@@ -257,10 +253,10 @@ test("a \"still open\" mark keeps the original finding text, beside the reviewer
   assert.match(carried.text, /^R\d+-\d+ still open/);
   assert.equal(openFindings(marksReport("R1-2: still open (P2): rare path")).findings[0].text, "R1-2 still open: rare path");
   assert.equal(openFindings(marksReport("R1-2: still open (P2): rare path"), [{ id: "R1-9", text: "other" }]).findings[0].text, "R1-2 still open: rare path");
-  // A mark with no reason is still no evidence for rounds 4 and 5, with the original text beside it or not.
+  // A still-open P2 stays blocking on later rounds regardless of round count.
   const noReason = openFindings(marksReport("R1-2: still open (P2)"), earlier).findings;
   assert.ok(noReason[0].text.includes("the retry loses the second write"));
-  assert.equal(stoppingFindings(noReason, 3, true).length, 0);
+  assert.equal(stoppingFindings(noReason, 3, true).length, 1);
   assert.equal(stoppingFindings(openFindings(marksReport("R1-2: still open (P2): drops it"), earlier).findings, 3, true).length, 1);
 });
 

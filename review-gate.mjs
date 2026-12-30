@@ -3,7 +3,7 @@
 // on what the looks found, so the gate is tested without a PR, a model or a project.
 import { publicModel } from "./review-findings.mjs";
 import { lookFamilyWords } from "./pr-tier.mjs";
-import { budgetReport, isNit, ledgerRows, modelsLine, prLine, renderLedger, roundLimit, secondLookRows, stoppingFindings, waiverCheck, waiverRefusal } from "./review-loop.mjs";
+import { isNit, ledgerRows, modelsLine, prLine, renderLedger, secondLookRows, stoppingFindings, waiverCheck, waiverRefusal } from "./review-loop.mjs";
 
 // Short form for the local console. Full text stays in the review records.
 // The cut counts graphemes, so it never splits an emoji, flag or accented letter.
@@ -15,23 +15,24 @@ export const shortText = text => {
 };
 
 /**
- * The review gate of one landing. `waives` is each --waive reason (`waive` all of them as one text), `risky` whether the
- * change gets the longer fix-round budget, `seen` the findings ("<id>\n<text>") the lead already saw, which grows as the
- * gate lets findings through, and `reviewedHeads` the heads reviewed before this run's first (1 after a rebase at the start).
+ * The review gate of one landing. `waives` is each --waive reason (`waive` all of them as one text), `seen` the findings
+ * ("<id>\n<text>") the lead already saw, which grows as the gate lets findings through, and `reviewedHeads` the heads
+ * reviewed before this run's first (1 after a rebase at the start).
  *
+ * Every blocker (P0, P1, unread) and should (P2) blocks on every round; nothing relaxes by round count (TOOLS-682).
  * newHead() starts each head over (Claude's review, then the second look); weigh() takes one look's findings and says
  * what to print and whether the landing stops; finalWaiver() checks the waiver once both looks have run; verdict() is the
  * PR's review line and block. `waived` is how many findings the waiver let through at the current head.
  */
-export function reviewGate({ waives = [], waive = waives.length ? waives.join("; ") : undefined, risky = false, seen = new Set(), reviewedHeads = 0 }) {
-  let waived = 0, waivedFindings = [], rounds = null, summary = null, left = 0, budgetUsed = false, secondSkipped = null, secondModel = null,
-    secondRows = [], declined = [], nothing = false;
+export function reviewGate({ waives = [], waive = waives.length ? waives.join("; ") : undefined, seen = new Set(), reviewedHeads = 0 }) {
+  let waived = 0, waivedFindings = [], summary = null, left = 0, secondSkipped = null, secondModel = null,
+    secondRows = [], nothing = false;
   return {
     get waived() { return waived; },
     newHead() {
       reviewedHeads++;
-      waived = 0; waivedFindings = []; rounds = null; summary = null; left = 0; budgetUsed = false; secondSkipped = null; secondModel = null;
-      secondRows = []; declined = []; nothing = false;
+      waived = 0; waivedFindings = []; summary = null; left = 0; secondSkipped = null; secondModel = null;
+      secondRows = []; nothing = false;
     },
     // A diff with no change has nothing to review; the PR says so in place of a verdict.
     nothingToReview() { nothing = true; },
@@ -39,31 +40,22 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
     secondLookSkipped() { secondSkipped = true; },
     secondLookModel(model) { secondModel = publicModel(model); },
     /**
-     * One look's open findings. `chain` is the look's review records (Claude's ids and what the builder declined; empty for a
-     * second look), `rounds()` works out the fix rounds used (asked once per head: both looks share the budget), `saved` says the
-     * look was reused from before the run (what the lead saw). Returns the lines to print, the refusal ({ why }) that stops the
-     * landing or null, the findings left for follow-ups, and whether the budget is used up.
+     * One look's open findings. `chain` is the look's review records (Claude's ids; empty for a second look),
+     * `saved` says the look was reused from before the run (what the lead saw). Returns the lines to print, the refusal
+     * ({ why }) that stops the landing or null, the non-blocking findings left for follow-ups, and `relaxed: false`.
      */
-    weigh({ second, findings, chain, rounds: roundsUsed, saved = false }) {
+    weigh({ second, findings, chain, saved = false }) {
       const lines = [];
-      rounds ??= roundsUsed();
-      const limit = roundLimit(risky);
-      // Nits alone never block or call for a round; blockers and shoulds do while the budget lasts, then only blockers (nits stop the loop; out of budget is never approval).
-      const relaxed = rounds >= limit;
-      const blocking = stoppingFindings(findings, rounds, risky);
+      // Nits alone never block; every blocker and should blocks on every round (no count-based relaxation).
+      const relaxed = false;
+      const blocking = stoppingFindings(findings);
       const ids = new Map(findings.map((item, index) => [item, second ? `SL-${index + 1}` : chain.at(-1)?.findings[index]?.id]));
-      // What is left that is not a nit, across both looks: out of budget it is reported for Lex and the PR is never called approved.
       const open = findings.filter(item => !isNit(item));
       const refuse = (text, why) => { if (text) lines.push(text); return { lines, refusal: { why }, rest: [], relaxed }; };
       if (findings.length) {
         const ordered = [...blocking, ...findings.filter(item => !blocking.includes(item))];
         for (const finding of ordered.slice(0, 15)) lines.push(`${finding.group}: ${shortText(finding.text)}`);
         if (findings.length > 15) lines.push(`… and ${findings.length - 15} more`);
-        // Out of budget with findings left is reported for Lex to decide, never taken as approval: every open item, blockers first, and the builder's side.
-        if (relaxed && open.length) {
-          const report = [...blocking, ...open.filter(item => !blocking.includes(item))].map(item => ({ ...item, id: ids.get(item) }));
-          lines.push(budgetReport({ rounds, limit, open: report, declined: [...declined, ...chain.flatMap(record => record.declined)] }));
-        }
         if (blocking.length && !waive) return refuse(null, `has ${findingsWord(blocking.length)}`);
         // A waiver lets through only the findings it names (or counts), as the lead saw them: a rebase (at the start or later) brings a
         // new head and a fresh review, and a waiver given for the old findings never covers a finding that is new there, by id or by
@@ -71,8 +63,11 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
         // A finding carried into this round ("R1-1 still open") is also named by the id the ledger keeps, back to its first round.
         const earlier = chain.flatMap(record => record.findings);
         const carriedFrom = item => {
-          const out = [];
-          for (let text = String(item.text ?? ""), found; out.length < 10 && (found = /^(R\d+-\d+) still open/.exec(text)); text = String(earlier.find(entry => entry.id === found[1])?.text ?? "")) out.push(found[1]);
+          const out = [], visited = new Set();
+          for (let text = String(item.text ?? ""), found; (found = /^(R\d+-\d+) still open/.exec(text)) && !visited.has(found[1]); text = String(earlier.find(entry => entry.id === found[1])?.text ?? "")) {
+            visited.add(found[1]);
+            out.push(found[1]);
+          }
           return out;
         };
         const waivable = blocking.map(item => ({ id: ids.get(item) ?? (second ? `SL-${findings.indexOf(item) + 1}` : `review-${findings.indexOf(item) + 1}`),
@@ -92,9 +87,6 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
         waived += blocking.length;
       }
       left += open.length;
-      if (open.length && relaxed) budgetUsed = true;
-      // A second look has no rounds to mark its findings, so its rows only say what the landing did with them; the builder's side stays the first look's.
-      if (!second) declined = chain.flatMap(record => record.declined);
       if (second) secondRows = secondLookRows(findings, { ids, waived: blocking, details: false });
       // The PR line and the ledger come from the first review's own evidence and are written once both looks have passed.
       else if (chain.length) {
@@ -126,7 +118,7 @@ export function reviewGate({ waives = [], waive = waives.length ? waives.join(";
       const skippedTier = !review && !summary && !nothing && Boolean(secondModel || secondSkipped);
       if (!summary && !nothing && !skippedTier) return null;
       const open = `${left} open finding${left === 1 ? "" : "s"}`;
-      const verdict = !left ? "approved" : budgetUsed ? `not approved (budget used, ${open} left for Lex${waived ? ", waived by the lead" : ""})`
+      const verdict = !left ? "approved"
         : waived ? `not approved (${open} waived by the lead)` : `not approved (${open} left for Lex: no reason was given for it)`;
       // A PR whose diff is empty was never reviewed: it says so in place of a verdict and a ledger.
       // A tier with no Claude review still shows what its second look found: the verdict and the ledger rows.

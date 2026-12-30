@@ -101,23 +101,25 @@ Keep the same `KIT_HOME` for every command, including `kit go` and retries. Chec
 subjects, tracked changes and human sections separately. Kit publishes these as project content.
 A dry run shows the proposed opening text only. Neither `--no-merge` nor `review --pr` is a preview.
 
-When a change needs a fresh review, `kit pr` checks the weekly allowance before running project tests.
-It reserves a review only when the reviewer starts, so another run can still use the last slot during tests.
-A saved review that covers the change needs no slot. The second look keeps its usual fallback models.
+When a change needs a fresh review, `kit pr` checks machine resources before running project tests (CPU load,
+available memory, memory pressure, shared Kit memory, free storage and inodes on Linux/ubulex; storage on other
+platforms). Busy or unknown resources defer visibly to GM without starting a review, consuming a count, spinning,
+skipping a check to land, or granting a waiver. A saved review that covers unchanged work needs no new review.
+The second look keeps its fallback models only for real provider unavailability.
 
-The review budget follows the risk (after Theo's sol-loop): 3 fix rounds, 5 only for security, permissions, auth, data loss, state or
-concurrency (by changed paths and the ticket's words; `paths.risky` in the settings adds project patterns), and a review that returns
-only nits ends the loop. Round 2 and later review only the code changed since the last review and the open finding ids (`R1-1`, …),
-each marked resolved or still open; `kit pr` puts the line "Reviewed with review-loop: N rounds with <model>. Verdict: approved" and a
-findings ledger in the PR, and an out-of-budget run is reported, never approved. The rule's one source is the "Review loop" section of
-`docs/kitchen.md`; briefs carry it and `kit init` points projects at it. Its last step is a retro: a finding that came back
-becomes a check the kit runs every time, listed in `docs/repeat-findings.md`.
+Reviews have no fixed round, project, weekly or per-PR count ceilings (TOOLS-682). Every blocker (P0, P1) and
+should (P2) blocks on every round on both Claude's review and the second look, and a review that returns only
+nits ends the loop. Round 2 and later review only the code changed since the last review and the open finding ids
+(`R1-1`, …), each marked resolved or still open; `kit pr` puts the line "Reviewed with review-loop: N rounds with
+<model>. Verdict: approved" and a findings ledger in the PR. The rule's one source is the "Review loop" section of
+`docs/kitchen.md`; briefs carry it and `kit init` points projects at it. Its last step is a retro: a finding that
+came back becomes a check the kit runs every time, listed in `docs/repeat-findings.md`.
 
-The PR's review block says "Verdict: pending" while a new head (after a "behind" rebase) is reviewed and "not approved" when that review stops the landing or does not finish; a review with only nits is reused after a rebase with the same patch; the ledger lists the second look's findings as SL-<n> rows; the private report for an exhausted budget counts every open item and shows the builder's declined findings with their reasons. A second look that no model could take appears as "Second look: skipped." with the reason in the local log; one that ran is named there in plain words, such as "Second look by gpt-6.1-sol (GPT through Codex).". An out-of-budget should lands as a follow-up. A look that read another commit than the pushed one (a commit made in the worktree while kit pr ran) stops the landing; the next run pushes and reviews that commit (TOOLS-662).
+The PR's review block says "Verdict: pending" while a new head (after a "behind" rebase) is reviewed and "not approved" when that review stops the landing or does not finish; a review with only nits is reused after a rebase with the same patch; the ledger lists the second look's findings as SL-<n> rows. A second look that no provider could take appears as "Second look: skipped." with the reason in the local log; one that ran is named there in plain words, such as "Second look by gpt-6.1-sol (GPT through Codex).". A look that read another commit than the pushed one (a commit made in the worktree while kit pr ran) stops the landing; the next run pushes and reviews that commit (TOOLS-662).
 
-After a merge from the base, the "changes since the last review" file lists only the branch's own commits (merges left out, so a conflict fixed inside a merge commit is not in it). A lead who lands a builder's branch answers the builder's rounds, so the PR line counts them and names every model the rounds used. A ticket's risk comes from its title and its whole text (an Orbit card's description and Done when line too) and the files it names, excluding earlier follow-up notes.
+After a merge from the base, the "changes since the last review" file lists only the branch's own commits (merges left out, so a conflict fixed inside a merge commit is not in it). A lead who lands a builder's branch answers the builder's rounds, so the PR line counts them and names every model the rounds used.
 
-`kit pr` counts the fix rounds from the review records (TOOLS-287): each earlier head of the branch at which a review left a finding above a nit, Claude's rounds (the chain of `findings.json` records) and the branch's earlier second looks alike. Reviews at the same head (both looks, or a round after a decline) are one round, and a clean or nits-only review calls for no fix and counts none. Once 3 are used (5 for a risky change), only blockers (P0, P1) block, for both looks, and the shoulds left land as follow-ups for Lex, never as approval. The count survives a rebase that keeps the patch only while the head stays (Claude's review is reused, and the second looks are found from the head it saw); the next commit after it starts the count again, as Claude's review starts again at round 1 once the old head is gone from the history. A rebase that changes the patch starts it again at once, and so does any rebase in the docs tier, which has no Claude review to anchor it. Rounds the cut `kit fix` saved (`.scratch/kit-fix`) still count. A lead may give `--waive` more than once: ids count in any of the reasons, and counts add up (once any reason names an id, the counts are not read). Nor does anything hand a helper's declined findings to the next review any more (`kit fix` set `ASE_REVIEW_DECLINED` and saved them; `kit review` no longer reads it, TOOLS-293): a decline goes, with its reason, in the helper's private report, and the lead waives it by id.
+A lead may give `--waive` more than once: ids count in any of the reasons, and counts add up (once any reason names an id, the counts are not read). Nor does anything hand a helper's declined findings to the next review any more (`kit fix` set `ASE_REVIEW_DECLINED` and saved them; `kit review` no longer reads it, TOOLS-293): a decline goes, with its reason, in the helper's private report, and the lead waives it by id.
 
 Kit also saves full follow-ups in a local `--ticket` brief outside the repository or ignored by Git.
 It makes no commit for that brief.
@@ -718,7 +720,7 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   Only a `*-lead` owner may pass it with
   `--waive "<reason>"`, which its `RESULT:` line names with what was let through; `kit pr --release --waive` hands
   its reason on, so one waiver covers both the review findings and the check.
-  The findings that stop a landing (above P3; after the fix rounds only P0 and P1) are waived only by id or by count: `kit pr --waive "R1-2, SL-1: <reason>"` or `--waive "2 findings: <reason>"`;
+  The findings that stop a landing (above P3) are waived only by id or by count: `kit pr --waive "R1-2, SL-1: <reason>"` or `--waive "2 findings: <reason>"`;
   a finding the waiver does not name, or one that is new at a head a rebase brought (at the start of the run too), stops `kit pr` with a plain reason that lists it (P3 findings, test gaps and docs wording need no names).
 - Re-cutting a release (TOOLS-310): reset the release branch to `origin/<land>` and run `kit pr --release` again. The
   merge of `origin/<release>` into the cut is dated by its newer parent, not by the clock, so the same dev and the same
@@ -727,7 +729,7 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
   lead's waiver for their findings is taken. There is no need to force `GIT_AUTHOR_DATE` or `GIT_COMMITTER_DATE` any
   more (a merge signed by `commit.gpgSign` never repeats either: a signature differs each time). After dev changed, the new cut answers the
   earlier cut's review as a later round: the reviewer reads the plain diff from the earlier cut (what dev changed since
-  then and the merge itself), and the fix rounds of every cut of the release count against one budget.
+  then and the merge itself).
 
 ## Releases
 

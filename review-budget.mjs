@@ -1,12 +1,11 @@
-// The weekly review budget (TOOLS-290: its own module, out of agent-run.mjs): one machine ledger counts the reviews each
-// outside family (GPT, Grok) ran this ISO week, per project, under a lock folder, and refuses a review at the limit,
-// or once its project has used its fair share of the week (TOOLS-572).
+// Weekly review usage ledger (TOOLS-290, updated in TOOLS-682): one machine ledger records the reviews each
+// outside family (GPT, Grok) ran this ISO week, per project, under a lock folder. Weekly and per-project
+// review count ceilings were removed in TOOLS-682 (reviews are gated by live machine resources instead);
+// the ledger keeps observed usage for weekly sweeps and never refuses a review on count.
 import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname } from "node:path";
 import { writeAtomic } from "./atomic-write.mjs";
 import { reviewFamily } from "./model-names.mjs";
-
-export const reviewBudgetDefaults = { gpt: 12, grok: 8 };
 
 export function isoWeek(date = new Date()) {
   const day = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
@@ -14,13 +13,6 @@ export function isoWeek(date = new Date()) {
   const year = day.getUTCFullYear();
   const week = Math.ceil(((day - Date.UTC(year, 0, 1)) / 86_400_000 + 1) / 7);
   return `${year}-W${String(week).padStart(2, "0")}`;
-}
-
-export function reviewBudgetLimit(family, env = process.env) {
-  const name = `ASE_REVIEW_BUDGET_${family.toUpperCase()}`, value = env[name];
-  if (value === undefined || value === "") return reviewBudgetDefaults[family];
-  if (!/^\d+$/.test(value)) throw new Error(`${name} must be a whole number of reviews per week`);
-  return Number(value);
 }
 
 // One writer at a time: a lock folder beside the file, waited for up to ASE_REVIEW_BUDGET_LOCK_MS
@@ -163,7 +155,7 @@ function restoreLegacyLedger(legacy, old, env) {
   }, env);
 }
 
-// Before tests, try the same reservation in memory under the same locks. Neither file changes.
+// Validates the machine and legacy ledgers in memory under the same locks without writing or enforcing count caps.
 export function checkReviewBudget(ledger, run, env = process.env, date = new Date()) {
   reviewBudget(ledger, run, env, date, false);
 }
@@ -172,18 +164,18 @@ export function reserveReviewBudget(ledger, run, env = process.env, date = new D
   return reviewBudget(ledger, run, env, date, true);
 }
 
-// Counts one review for an outside family in this ISO week, refusing at the limit or past the project's share. The ledger
-// ({ path, project, legacy }) is the machine's; legacy names the project's old ledger to move in.
-// The run is { cli, model }; returns null for Claude and OpenCode's free models, which are never counted.
+// Records one review for an outside family in this ISO week (no weekly or per-project count ceiling).
+// The ledger ({ path, project, legacy }) is the machine's; legacy names the project's old ledger to move in.
+// The run is { cli, model }; returns null for Claude and OpenCode's free models, which are never recorded.
 function reviewBudget({ path, project, legacy }, { cli, model = "" }, env, date, save) {
   const family = reviewFamily(cli, model);
   if (!family) return null;
   if (typeof project !== "string" || !project) throw new Error("review budget needs the project name");
-  const limit = reviewBudgetLimit(family, env), week = isoWeek(date);
+  const week = isoWeek(date);
   // Last week stays for the Tuesday sweep; older weeks go so the ledger stays small.
   const lastWeek = isoWeek(new Date(date.getTime() - 7 * 86_400_000));
   let moved = null;
-  const result = withLedger(path, ledger => {
+  return withLedger(path, ledger => {
     // withLedger has checked every count, so a broken one stops before the old file moves in.
     moved = includeLegacyLedger(ledger, legacy, project, env, save);
     // Weeks in date order: a moved-in old week may have landed after this one.
@@ -193,34 +185,15 @@ function reviewBudget({ path, project, legacy }, { cli, model = "" }, env, date,
       if (old >= lastWeek) ledger[old] = counts;
     }
     const used = familyUse(ledger, week, family);
-    // A refusal still saves the ledger, so counts just moved in are kept.
-    if (used >= limit) return { refused: `${family} review budget used up: ${used}/${limit} in ${week}; raise ASE_REVIEW_BUDGET_${family.toUpperCase()} to override` };
-    // Fair share (TOOLS-572): the week is split between the projects with a review this week or last, in any family,
-    // and never into fewer than two, so one busy project leaves room for the next one to start.
-    const active = new Set([project]);
-    for (const families of Object.values(ledger)) {
-      for (const perProject of Object.values(families)) {
-        for (const [name, count] of Object.entries(perProject)) if (count > 0) active.add(name);
-      }
-    }
-    const shares = Math.max(2, active.size), share = Math.max(1, Math.ceil(limit / shares));
     const counts = projectCounts(ledger, week, family), mine = counts[project] ?? 0;
-    if (mine >= share) {
-      const nextWeek = isoWeek(new Date(date.getTime() + 7 * 86_400_000));
-      return { refused: `${family} review share used up: ${project} used ${mine} of its ${share} in ${week} ` +
-        `(${limit} a week split into ${shares} equal shares: ${active.size} active project${active.size === 1 ? "" : "s"}, never fewer than two shares); ` +
-        `it resets in ${nextWeek}; raise ASE_REVIEW_BUDGET_${family.toUpperCase()} to override` };
-    }
     counts[project] = mine + 1;
-    return { family, week, used: used + 1, limit, project, mine: mine + 1, share };
+    return { family, week, used: used + 1, project, mine: mine + 1 };
   }, env, { save, unsaved(error) {
     // The ledger was not saved: the moved counts go back before another review can take the lock.
     if (!moved) return;
     try { restoreLegacyLedger(legacy, moved, env); }
     catch (restore) { error.message += `; the moved counts could not be put back in ${legacy}: ${restore.message}`; }
   } });
-  if (result.refused) throw new Error(result.refused);
-  return result;
 }
 
 // Returns a reservation whose review never reached the model.

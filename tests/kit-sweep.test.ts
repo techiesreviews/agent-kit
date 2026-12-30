@@ -237,7 +237,7 @@ test("the bundle shows the computer's Grok reviews this week and last, by projec
   assert.equal(empty.status, 0, empty.stdout + empty.stderr);
   assert.match(empty.stdout, /^## Grok reviews this week \(\d+ bytes\)$/m);
   const emptyLines = section(bundleOf(empty.stdout).text, "Grok reviews this week");
-  assert.ok([before, after].some(time => JSON.stringify(emptyLines) === JSON.stringify([`- 0 of 8 in ${isoWeek(new Date(time))}, whole computer`, "- kit-sweep: 0",
+  assert.ok([before, after].some(time => JSON.stringify(emptyLines) === JSON.stringify([`- 0 in ${isoWeek(new Date(time))}, whole computer`, "- kit-sweep: 0",
     `- last week, ${isoWeek(new Date(time - 7 * day))}: 0`])), emptyLines.join("\n"));
   // A fresh state home stays empty: the sweep changes nothing.
   assert.ok(!existsSync(join(dir, "state")), "no state folder or lock created");
@@ -252,14 +252,14 @@ test("the bundle shows the computer's Grok reviews this week and last, by projec
   // This project's old ledger, not moved in yet by a counted review, still counts once (here a listed name shares its folder); so does a listed project's.
   write(join(repo, ".scratch/review-budget.json"), JSON.stringify({ [week]: { grok: 2, gpt: 3 } }));
   write(join(dir, "chat/.scratch/review-budget.json"), JSON.stringify({ [last]: { grok: 1 } }));
-  assert.deepEqual(grok({ ASE_REVIEW_BUDGET_GROK: "10" }), [`- 5 of 10 in ${week}, whole computer`,
+  assert.deepEqual(grok({ ASE_REVIEW_BUDGET_GROK: "10" }), [`- 5 in ${week}, whole computer`,
     "- chat: 0", "- kit-sweep: 2", "- native-site-editor: 2", "- techies-playground: 1", `- last week, ${last}: 7 (chat 1, native-site-editor 6)`]);
   assert.ok(existsSync(join(repo, ".scratch/review-budget.json")), "the sweep changes nothing");
   // A listed root that reaches this repository through a symlink is the same folder: its old file counts once.
   symlinkSync(repo, join(dir, "alias"));
   write(join(state, "projects.json"), JSON.stringify({ alias: { root: join(dir, "alias") } }));
   write(join(state, "review-budget.json"), "{}");
-  assert.deepEqual(grok().slice(0, 3), [`- 2 of 8 in ${week}, whole computer`, "- alias: 0", "- kit-sweep: 2"]);
+  assert.deepEqual(grok().slice(0, 3), [`- 2 in ${week}, whole computer`, "- alias: 0", "- kit-sweep: 2"]);
   // A broken old file is named on its own line; the ledger's counts and the other files still count.
   const chatOld = join(dir, "chat/.scratch/review-budget.json");
   write(join(state, "projects.json"), JSON.stringify({ chat: { root: join(dir, "chat") } }));
@@ -267,7 +267,7 @@ test("the bundle shows the computer's Grok reviews this week and last, by projec
   // So is one kit review would refuse for a count that is not a whole number, or a week that is not an object; none of its counts add.
   for (const text of ["{ broken", JSON.stringify({ [last]: { grok: 1 }, [week]: { grok: "3" } }), JSON.stringify({ [week]: { grok: -1 } }), JSON.stringify({ [week]: 4 })]) {
     write(chatOld, text);
-    assert.deepEqual(grok(), [`- 3 of 8 in ${week}, whole computer`, "- chat: 0", "- kit-sweep: 2",
+    assert.deepEqual(grok(), [`- 3 in ${week}, whole computer`, "- chat: 0", "- kit-sweep: 2",
       "- techies-playground: 1", `- last week, ${last}: 0`, `- chat: old ledger unreadable (${chatOld})`], text);
   }
   assert.ok(!existsSync(join(state, "review-budget.json.lock")));
@@ -325,7 +325,7 @@ test("a review that moves the old file in while the sweep reads it without a loc
   fs.readFileSync = read;
   syncBuiltinESMExports();
   assert.ok(!existsSync(old), "the review moved the old file in during the first read");
-  assert.deepEqual(lines, [`- 3 of 8 in ${week}, whole computer`, "- kit-sweep: 3", "- last week, 2026-W43: 0"]);
+  assert.deepEqual(lines, [`- 3 in ${week}, whole computer`, "- kit-sweep: 3", "- last week, 2026-W43: 0"]);
   assert.ok(!existsSync(join(state, "review-budget.json.lock")));
 });
 

@@ -198,8 +198,9 @@ export function findPreviousReview(parent, { head, base, root, branch, otherOwne
  * (`round`, `previous` = the earlier folder's name, `findings` with ids) and each result.md's marks.
  */
 export function reviewChain(folder) {
-  const chain = [];
-  for (let current = resolve(folder), guard = 0; current && guard < 20; guard++) {
+  const chain = [], visited = new Set();
+  for (let current = resolve(folder); current && !visited.has(current);) {
+    visited.add(current);
     const recordPath = join(current, "findings.json");
     if (!existsSync(recordPath)) break;
     let record;

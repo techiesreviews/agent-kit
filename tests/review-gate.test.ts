@@ -113,16 +113,19 @@ test("at a head a rebase brought, a finding the lead never saw is refused even w
   assert.equal(gate({ waives: ["R1-1: known"], reviewedHeads: 1 }).weigh({ second: false, findings, chain, rounds: () => 1, saved: true }).refusal, null);
 });
 
-test("out of budget, a should is a follow-up for Lex: reported, never approved", () => {
+test("after many rounds, a should still blocks with full standards on both looks; nothing relaxes by count", () => {
   const g = gate();
   const findings = [should("no test")];
   const chain = [record(1, findings, { declined: [{ text: "rename it", reason: "out of scope" }] })];
-  const weighed = g.weigh({ second: false, findings, chain, rounds: () => 3 });
-  assert.equal(weighed.refusal, null);
-  assert.equal(weighed.relaxed, true);
-  assert.match(weighed.lines[1], /^Review budget used: 3 of 3 fix rounds, 1 open finding\./);
-  assert.match(weighed.lines[1], /Builder's side \(declined, with reasons\):\n- rename it — reason: out of scope/);
-  assert.match(g.verdict({ review: true, tier: "full", base: "dev" }).line, /Verdict: not approved \(budget used, 1 open finding left for Lex\)$/);
+  for (const count of [3, 5, 12]) {
+    const weighed = gate().weigh({ second: false, findings, chain, rounds: () => count });
+    assert.deepEqual(weighed.refusal, { why: "has 1 open finding" }, `round ${count} must still block`);
+    assert.equal(weighed.relaxed, false);
+    assert.doesNotMatch(weighed.lines.join("\n"), /Review budget used/);
+  }
+  const second = g.weigh({ second: true, findings, chain: [], rounds: () => 12 });
+  assert.deepEqual(second.refusal, { why: "has 1 open finding" });
+  assert.equal(second.relaxed, false);
 });
 
 test("the verdict says what the review did when there was none to make", () => {

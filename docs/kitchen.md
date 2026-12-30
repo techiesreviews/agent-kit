@@ -97,8 +97,9 @@ says where its job went.
   and keeps the rollback in the ticket or PR (never in the message to Lex): `kit rollback <first commit> [<last commit>]`
   (the commits `kit pr` printed as "landed:", else found by subject in `git log origin/main`). It cuts a branch at origin/main,
   runs `git revert --no-edit <first>^..<last>` there and lands it with `kit pr` like any change (it waits for its gates).
-- **Review loop** (Lex, 2026-11-06, after Theo's sol-loop): a review's budget depends on the risk, it stops when only
-  nits are left, and the PR carries a findings ledger; the rule is under [Review loop](#review-loop) below.
+- **Review loop** (Lex, 2026-11-06; updated 2026-12-30): reviews run while machine resources allow (no fixed round,
+  project or weekly count ceilings), keep full standards on every round, stop when only nits are left, and the PR carries
+  a findings ledger; the rule is under [Review loop](#review-loop) below.
 - **Lex answers in desk threads, any day** (Lex, 2026-11-14; the Tuesday-only review day and its pack
   were dropped): each question or thing to try goes to him in its own desk thread, and the work keeps
   moving meanwhile ([What waits for Lex](#what-waits-for-lex)). Budget: his $200/month Claude
@@ -153,23 +154,23 @@ undoes a newer rule.
 ## Review loop
 
 <!-- review-loop:start v6 -->
-- Budget: 3 fix rounds; 5 only for security, permissions, auth, data loss, or state and concurrency, and only while a blocker or a should stays open with its evidence. The kit decides it from the changed paths and the ticket's words (`paths.risky` in the settings adds project patterns), never from a fixed number.
+- Resources, not counts: reviews have no fixed round, project or weekly count ceiling. Before a new review on ubulex, Kit checks CPU load, available memory, memory pressure, shared Kit memory, free storage and inodes; a busy or unknown machine defers visibly to GM without starting a review, skipping a check to land, spinning or granting a waiver. Every blocker (P0, P1) and should (P2) blocks on every round; nothing becomes easier to approve just because rounds or time passed.
 - Stop early: a round that returns only nits (a rare path, a small cost, a comment, doc or format-only point, or a missing test) ends the loop. Declined nits need no new round.
 - Round 1 reviews everything. Later rounds review only the code changed since the last review and the open finding ids; the reviewer marks every old id `resolved` or `still open (<severity>): <reason>`, and a review that leaves one out is rejected as incomplete (`kit review` exits 1 and nothing reuses it): run `kit review` again. A "still open" id counts as an open finding.
-- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. For the second look, `kit pr` follows [`second-look.json`](../second-look.json) (GPT through Codex first, then Grok, then free OpenCode). GPT never reviews docs-only changes. It runs at most once per PR unless free OpenCode fails and GPT is the last resort. The PR names the model or says `Second look: skipped.` There is never a silent swap. The reason stays in the local log. For a big or risky change, `kit review --second gpt` asks GPT.
+- One reviewer at a time: Claude Opus, or Claude Sonnet when Opus built the change, through `kit review` (read-only, never the builder), and it starts no subagents. GPT may review since 2026-11-09. For the second look, `kit pr` follows [`second-look.json`](../second-look.json) (GPT through Codex first, then Grok, then free OpenCode). GPT never reviews docs-only changes. The PR names the model or says `Second look: skipped.` There is never a silent swap. The reason stays in the local log. For a big or risky change, `kit review --second gpt` asks GPT.
 - The builder checks each finding and its severity itself (blocker, should or nit), downgrades the rare-path ones, fixes with the smallest change, and declines with evidence.
 - The ledger (id, severity, outcome) comes from what the reviews wrote and is shown in the PR, never guessed.
-- Stuck (disputed after two replies) or out of budget: give both sides in 2-3 lines for Lex to decide; running out of budget is never approval.
+- Stuck (disputed after two replies): give both sides in 2-3 lines for Lex to decide; a busy or stalled loop is never approval.
 - The PR says: "Reviewed with review-loop: N rounds with <model>. Verdict: approved".
 - Retro per card: "how do we never have to say this again?" A repeat becomes a check: kit `docs/repeat-findings.md`.
 <!-- review-loop:end -->
 
-Both looks share the fix budget. `kit pr` counts each earlier head with a finding above a nit once.
-Once the budget runs out, only blockers stop the PR (TOOLS-287). Since 2026-11-15, Kit no longer forwards
-declined findings to the next reviewer. Explain declines privately. The lead can waive them by ID.
+Every blocker (P0, P1) and should (P2) blocks on both Claude's review and the second look on every round.
+Since 2026-11-15, Kit no longer forwards declined findings to the next reviewer. Explain declines privately.
+The lead can waive them by ID.
 
 An empty diff skips review. A reviewer whose CLI crashes counts as unavailable (`kit review --help`).
-See the README's Review loop section for rebases and how leads answer builders' rounds.
+See the README's Review loop section for rebases, resource deferrals and how leads answer builders' rounds.
 
 Known limits of the review loop today (waived follow-ups): "disputed after two replies" is not detected, so the lead
 tells Lex both sides by hand.
@@ -188,12 +189,12 @@ for all of Lex's projects.
 | Lead | the selected model | runs the road; never builds and reviews the same change |
 | Builder, every build | `claude-opus-5-5`, high; medium for small docs/CSS (TOOLS-514) | a T3 helper thread with the `kit brief` output (Lex, 2026-11-13: Opus builds everything) |
 | Review, every change | `claude-opus-5-5`, high | `claude-sonnet-5-5` when Opus co-authored the commits (Lex, 2026-12-12); `kit review` (`ASE_REVIEW_EFFORT` overrides the effort), fresh read-only session |
-| Second opinion: a big or risky change, on purpose | `gpt-6.1-sol`, high, through Codex (GPT may review since 2026-11-09, Lex) | `kit review --second gpt [--pr N]`: the kind's GPT model from [`second-look.json`](../second-look.json), even when the PR already had its GPT look (never for a docs-only change), and no other model in its place; it is the PR's second look, which `kit pr` reuses on the same HEAD |
-| Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block and get fix rounds like Claude's, and the PR says which model looked. Cost guard: GPT never for a docs-only change (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`, even when the project sets `paths.docs`) and once per PR, except as the last resort after the free OpenCode model fails (Lex, 2026-11-12); a model that cannot run hands over to the next; none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`): the local log gives the reason and the PR says `Second look: skipped.` The whole order and its limits: `kit review --help`. The lead updates the table when new models appear |
+| Second opinion: a big or risky change, on purpose | `gpt-6.1-sol`, high, through Codex (GPT may review since 2026-11-09, Lex) | `kit review --second gpt [--pr N]`: the kind's GPT model from [`second-look.json`](../second-look.json) (never for a docs-only change), and no other model in its place; it is the PR's second look, which `kit pr` reuses on the same HEAD |
+| Second look, every change, after Claude's review | per review kind (code, UX, DX, agent), first choice first, from [`second-look.json`](../second-look.json): `gpt-6.1-sol` through Codex at high effort, else `grok-4.7`, else the free `opencode/deepseek-v4.1-flash-free` | `kit pr` runs it (`kit review --second-look`); its findings block on every round like Claude's, and the PR says which model looked. GPT never reviews docs-only changes (every file in `paths.docs`, or a .md, .markdown, .rst or .adoc file outside `paths.tests` and `paths.css`). When a provider cannot run it hands over to the next; when none can, or 25 minutes pass (`ASE_SECOND_LOOK_TIMEOUT`), the local log gives the reason and the PR says `Second look: skipped.` Busy or unknown resources defer to GM instead of skipping. Full order and limits: `kit review --help`. The lead updates the table when new models appear |
 | UX and design review | `claude-opus-5-5`, medium | `kit ux` (step 4) |
 
-Sol never builds. `kit review` counts GPT and Grok reviews per week for the whole computer and refuses at the limit; on
-a usage-limit `problem:` line, tell Lex the reset time and carry on with Claude.
+Sol never builds. `kit review` checks machine resources before each new review instead of enforcing weekly or project
+review count limits; on a real provider usage-limit `problem:` line, tell Lex the reset time and carry on with Claude.
 
 The OpenCode second look reads only; how the kit keeps the branch's and the machine's OpenCode settings out of it:
 the README's Review loop section.
@@ -296,12 +297,11 @@ The twelve old stations folded into these steps (2026-11-15); an old station's l
   (refused when `kit ux` tried that very change and it did not pass); `--waive` does not cover the UX check. No feature
   list gives `UX check: skipped`, a change no listed feature covers `UX check: nothing to try`, never "ok"
   (`kit ux --help`).
-- **Waivers** (lead only): `--waive "<reason>"` for the findings that stop the landing (above P3; once the fix rounds
-  are used up, only P0 and P1) names each by id (`--waive "R1-2, SL-1: <reason>"`) or starts with their number
-  (`--waive "2 findings: <reason>"`); a finding it leaves out, or one new at a head a rebase brought, stops `kit pr`
-  with a plain reason. P3 findings, test gaps and docs wording need no names; the waiver reason stays local. A project
-  with a feature list (`featureList` in the settings) stops a visible change unless it updated the list or its Done
-  says `Feature list: no change (<reason>)`.
+- **Waivers** (lead only): `--waive "<reason>"` for the findings that stop the landing (above P3) names each by id
+  (`--waive "R1-2, SL-1: <reason>"`) or starts with their number (`--waive "2 findings: <reason>"`); a finding it leaves
+  out, or one new at a head a rebase brought, stops `kit pr` with a plain reason. P3 findings, test gaps and docs wording
+  need no names; the waiver reason stays local. A project with a feature list (`featureList` in the settings) stops a
+  visible change unless it updated the list or its Done says `Feature list: no change (<reason>)`.
 - **Browser runs on a busy machine:** `kit pr`'s browser step runs one at a time per machine; a failed spec file the
   change did not touch is rerun once alone. If it passes, the local result names the file and the PR counts the retry (the weekly
   `kit sweep` names a file flaky 3 or more times in 7 days: give it a fix card). The locks, timing files and what

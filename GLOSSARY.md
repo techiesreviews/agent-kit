@@ -73,11 +73,11 @@ _Avoid_: lock, assign
 ### Review
 
 **Review loop**:
-The rounds of review and fixing a change goes through before it lands, with a fixed budget of fix rounds.
+The rounds of review and fixing a change goes through before it lands, scheduled by available machine resources with full standards on every round.
 _Avoid_: review cycle
 
 **Fix round**:
-One round of fixing what a review found that was worse than a nit; a change gets three, or five when it is risky and a serious finding stays open.
+One round of fixing what a review found that was worse than a nit; rounds continue while resources allow until only nits remain or a lead waives named findings.
 _Avoid_: iteration, pass
 
 **Finding**:
