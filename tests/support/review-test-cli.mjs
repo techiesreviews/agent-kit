@@ -24,4 +24,4 @@ const snapshot = {
   ],
 };
 
-process.exit(await reviewCli(process.argv.slice(2), { snapshot }));
+process.exitCode = await reviewCli(process.argv.slice(2), { snapshot });

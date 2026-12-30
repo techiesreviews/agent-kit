@@ -4,4 +4,4 @@
 // Production entry always uses live host resource readings (no env fixture overrides).
 import { reviewCli } from "../review-run.mjs";
 
-process.exit(await reviewCli(process.argv.slice(2)));
+process.exitCode = await reviewCli(process.argv.slice(2));
