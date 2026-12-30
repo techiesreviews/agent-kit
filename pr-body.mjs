@@ -61,14 +61,21 @@ function stripSummary(intro, generatedSummary, current) {
   if (current && typeof generatedSummary === "string") {
     const section = [...intro.matchAll(/^## Summary\n+([\s\S]*?)(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
     if (!section) return intro;
+    const expectedRaw = generatedSummary.split("\n").filter(Boolean);
     const expected = new Set([
-      ...generatedSummary.split("\n"),
-      ...generatedSummary.replaceAll("<!--", "&lt;!--").split("\n"),
-    ].filter(Boolean));
+      ...expectedRaw,
+      ...expectedRaw.map(line => line.replaceAll("<!--", "&lt;!--")),
+    ]);
     const sync = generatedSummary.startsWith("This joins origin/");
     const isGenerated = line => expected.has(line) || morePattern.test(line) || (sync && /^This joins origin\/[^\n]*$/.test(line));
     const lines = section[1].replace(/\n+$/, "").split("\n");
-    if (!lines.some(line => line && isGenerated(line))) return intro;
+    const nonEmpty = lines.filter(Boolean);
+    const unmatched = nonEmpty.filter(line => !isGenerated(line));
+    const missingExpected = sync ? [] : expectedRaw.filter(line => !nonEmpty.includes(line) && !nonEmpty.includes(line.replaceAll("<!--", "&lt;!--")));
+    // Any unmatched bullet when the summary is missing current commits or has no matching generated line is ambiguous
+    // (e.g., an amended or squashed commit subject vs an author bullet): fail closed before any GitHub write.
+    if (unmatched.some(line => line.startsWith("- ")) && (missingExpected.length > 0 || !nonEmpty.some(isGenerated))) ambiguous();
+    if (!nonEmpty.some(isGenerated)) return intro;
     const remaining = lines.filter(line => !isGenerated(line)).join("\n").replace(/^\n+|\n+$/g, "");
     const before = intro.slice(0, section.index).replace(/\n+$/, "");
     const after = intro.slice(section.index + section[0].length).replace(/^\n+/, "");

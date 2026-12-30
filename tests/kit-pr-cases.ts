@@ -6570,6 +6570,12 @@ if (mine()) test("retries keep author paragraphs between generated lines and rej
     "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n\n" +
     "Second look by opencode/deepseek-v4.1-flash-free (OpenCode, free).\n\nFindings ledger: none.\n<!-- /review-loop -->",
     undefined, "- First\n- Second"), "Author note.");
+  assert.equal(humanSections("## Summary\n\n- First\n- Second\n- Author bullet\n\n" + current, undefined, "- First\n- Second"), "- Author bullet");
+  assert.equal(humanSections("## Summary\n\n- First\n- Second\n\n" + current, undefined, "- First\n- Second\n- Third"), "");
+  assert.equal(humanSections("## Summary\n\nAuthor's own summary.\n\n" + current, undefined, "- First\n- Second"), "## Summary\n\nAuthor's own summary.");
+  assert.throws(() => humanSections("## Summary\n\n- Old commit\n\n" + current, undefined, "- Amended commit"), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- First\n- Old second\n\n" + current, undefined, "- First\n- Amended second"), /cannot separate/);
+  assert.throws(() => humanSections("## Summary\n\n- First\nAuthor note.\n- Old second\n\n" + current, undefined, "- First\n- Amended second"), /cannot separate/);
   assert.throws(() => humanSections(current + "<!-- review-loop -->\nVerdict: pending\nAn author edited this.\n<!-- /review-loop -->"), /cannot separate/);
   assert.throws(() => humanSections(tests + "Personal note.\n- kit specs --affected: RESULT: ok LOCAL_ONLY_672"), /cannot separate/);
   assert.throws(() => humanSections(tests + "- staging: ok"), /cannot separate/);
@@ -6644,6 +6650,50 @@ if (mine()) test("unrecognized old review notes stop a retry before any GitHub w
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /cannot separate/);
   assert.ok(!f.calls().some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+});
+
+if (mine()) test("retries stop before GitHub writes when amended commits make the old summary ambiguous", t => {
+  // 1. Partly reworded summary after amending the latest commit of a multi-commit branch.
+  const partial = fixture(t);
+  const firstPartial = partial.run(["--no-merge"]);
+  assert.equal(firstPartial.status, 0, firstPartial.stdout + firstPartial.stderr);
+  const partialBody = (partial.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? partial.ghCalls("create")[0].body!)
+    .replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep this human paragraph.");
+  partial.git("commit", "--amend", "-m", "Reworded second change");
+  const startPartial = partial.calls().length;
+  const retryPartial = partial.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: partialBody });
+  assert.equal(retryPartial.status, 1, retryPartial.stdout + retryPartial.stderr);
+  assert.match(retryPartial.stdout, /cannot separate/);
+  assert.ok(!partial.calls().slice(startPartial).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+
+  // 2. Wholly reworded summary after amending the sole commit on a branch.
+  const whole = fixture(t, { "feature.txt": "v1\n" });
+  const firstWhole = whole.run(["--no-merge"]);
+  assert.equal(firstWhole.status, 0, firstWhole.stdout + firstWhole.stderr);
+  const wholeBody = (whole.apiCalls().findLast(call => call.body?.includes("<!-- review-loop -->"))?.body ?? whole.ghCalls("create")[0].body!)
+    .replace("<!-- /kit-tests -->", "<!-- /kit-tests -->\n\nKeep this whole-amend note.");
+  whole.git("commit", "--amend", "-m", "Completely reworded commit");
+  const startWhole = whole.calls().length;
+  const retryWhole = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: wholeBody });
+  assert.equal(retryWhole.status, 1, retryWhole.stdout + retryWhole.stderr);
+  assert.match(retryWhole.stdout, /cannot separate/);
+  assert.ok(!whole.calls().slice(startWhole).some(call => call.tool === "gh" && (call.body || call.args[1] === "merge")));
+
+  // 3. Once the ambiguous bullet is replaced by the author's prose summary, retry keeps all human text without stale bullets.
+  const clarified = wholeBody.replace("- Scoped change", "Author's own prose summary.");
+  const startClarified = whole.calls().length;
+  const retryClarified = whole.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: clarified });
+  assert.equal(retryClarified.status, 0, retryClarified.stdout + retryClarified.stderr);
+  const clarifiedBodies = whole.calls().slice(startClarified)
+    .filter(call => call.tool === "gh" && call.body && (call.args.includes("PATCH") || call.args[1] === "create"))
+    .map(call => call.body!);
+  assert.ok(clarifiedBodies.length >= 1);
+  assert.doesNotMatch(clarifiedBodies[0], /<!-- review-loop -->|waived by the lead|Follow-ups \(/);
+  const finalBody = clarifiedBodies.at(-1)!;
+  assert.match(finalBody, /- Completely reworded commit/);
+  assert.doesNotMatch(finalBody, /- Scoped change/);
+  assert.equal(finalBody.split("Author's own prose summary.").length, 2, finalBody);
+  assert.equal(finalBody.split("Keep this whole-amend note.").length, 2, finalBody);
 });
 
 if (mine()) test("a retry preserves human sections and rejects ambiguous review boundaries", () => {
