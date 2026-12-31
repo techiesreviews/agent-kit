@@ -1339,7 +1339,8 @@ async function main(args) {
         if (beforeSpecs && needsReview) {
           early = { head, base: await reviewBase() };
           gate.newHead();
-          if (!await lookAt(early.base, false)) return 1;
+          const refusal = await lookAt(early.base, false);
+          if (refusal) { kitResult("fail", refusal); return 1; }
         }
         const specs = await browserSpecs(changes, settings);
         tests.push(...specs.lines);
@@ -1625,6 +1626,13 @@ async function main(args) {
       // A PR that already says "approved" for an earlier head (a "behind" rebase brought a new one) never keeps saying it
       // while the new head is reviewed, or when that review stops the landing.
       const stopped = async (why, see) => { await replaceBlock(`Verdict: not approved (${unreadable ? "unreadable review" : why} at the new head ${head.slice(0, 7)}; ${see})`, true); };
+      // The run's one RESULT line comes last and names the refusal, also when the PR's verdict cannot be saved.
+      const refuse = async refusal => {
+        try { await stopped("open findings", "see the review comments"); }
+        catch (error) { console.log(`verdict: ${error.message}`); }
+        kitResult("fail", refusal);
+        return false;
+      };
       try {
         await replaceBlock(`Verdict: pending (the new head ${head.slice(0, 7)} is being reviewed)`);
         if (early) {
@@ -1632,15 +1640,17 @@ async function main(args) {
           if (early.head !== head || early.base !== base) throw new Error("The reviewed change moved during checks. Run kit pr again.");
           await early.publish?.();
           early = undefined;
-        } else if (review && !await lookAt(base, false)) { await stopped("open findings", "see the review comments"); return false; }
-        if (!await lookAt(base, true)) { await stopped("open findings", "see the review comments"); return false; }
+        } else if (review) {
+          const refusal = await lookAt(base, false);
+          if (refusal) return await refuse(refusal);
+        }
+        const refusal = await lookAt(base, true);
+        if (refusal) return await refuse(refusal);
         // Once both looks have run, the waiver is checked against every finding it lets through.
         const mismatch = gate.finalWaiver();
         if (mismatch) {
           console.log(mismatch.text);
-          kitResult("fail", `pr #${number} ${mismatch.why}`);
-          await stopped("open findings", "see the review comments");
-          return false;
+          return await refuse(`pr #${number} ${mismatch.why}`);
         }
       } catch (error) {
         // A look that failed to run or to save leaves no "pending" behind either; the run still ends with the failure.
@@ -1683,6 +1693,7 @@ async function main(args) {
     async function savedReview(base, second) {
       return coveringReview(reviewsFolder(kitMainRoot()), kitOwner(), { head, base, patchId, ticket: flags.ticket, root, second, reviewable: await reviewable(base) });
     }
+    // One look at the head: why it stops the landing, or "" when it does not.
     async function lookAt(base, second) {
       const name = second ? "second look" : "review";
       const saved = await savedReview(base, second);
@@ -1715,14 +1726,14 @@ async function main(args) {
         if (!second && outcome.exit === 3 && outcome.nothing) {
           console.log(`review: skipped (nothing to review: ${outcome.nothing})`);
           gate.nothingToReview();
-          return true;
+          return "";
         }
         // The second look's kind, model and any fallback stay in the local log.
         if (second) for (const line of outcome.notes ?? []) console.log(line);
         // No model could take the second look: it never blocks on availability.
         if (second && outcome.exit === 3) {
           gate.secondLookSkipped();
-          return true;
+          return "";
         }
         // With nothing on stderr, the outcome's own words: those of kit review's RESULT line.
         if (outcome.exit !== 0) throw new Error(childMessage({ stderr }, outcome.text));
@@ -1746,10 +1757,7 @@ async function main(args) {
       const chain = reviewChain(folder);
       const { lines, refusal, rest } = gate.weigh({ second, findings, chain, saved: Boolean(saved) });
       for (const line of lines) console.log(line);
-      if (refusal) {
-        kitResult("fail", `${number ? `pr #${number} ` : ""}${name} ${refusal.why} (${resultPath})`);
-        return false;
-      }
+      if (refusal) return `${number ? `pr #${number} ` : ""}${name} ${refusal.why} (${resultPath})`;
       const followups = async () => {
         publishStage = "follow-ups";
         await recordFollowups(rest, name, rest.every(isNit));
@@ -1763,7 +1771,7 @@ async function main(args) {
         };
       } else await followups();
       ok(name);
-      return true;
+      return "";
     }
     if (!await reviewHead()) return 1;
     if (flags.noMerge) {

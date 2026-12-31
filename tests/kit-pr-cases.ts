@@ -7316,3 +7316,27 @@ JS
   assert.equal(result.status, 0, result.stdout + result.stderr);
   assert.equal(readFileSync(join(f.root, ".scratch/reused"), "utf8"), "ok");
 });
+
+// Every description a run sends to GitHub, in order.
+const sentBodies = (f: Fixture, from = 0) => f.calls().slice(from)
+  .filter(call => call.tool === "gh" && call.body && (call.args.includes("PATCH") || call.args[1] === "create")).map(call => call.body!);
+if (mine()) test("a blocking review ends with one failure result, also when the author edits the description meanwhile", t => {
+  const blocking = cleanReview.replace("Spec: none.", "Spec: P1: LOCAL_ONLY_672");
+  // A new PR's description is read back for the first time right before the "not approved" verdict is saved.
+  const edited = { FAKE_LIVE_BODY: "Edited by the author." };
+  for (const [label, args, extra, why] of [
+    ["second look", [], { FAKE_SECOND_REVIEW: blocking }, /^RESULT: fail pr #73 second look /],
+    ["waiver", ["--waive", "2 findings: LOCAL_ONLY_672"], { ...lead, FAKE_SECOND_REVIEW: blocking }, /^RESULT: fail pr #73 .*waiver/],
+  ] as const) for (const edit of [{}, edited]) {
+    const f = fixture(t);
+    savedFindings(f, f.saveReview(cleanReview, (extra as Record<string, string>).ASE_OWNER), {});
+    // f.run itself checks for exactly one RESULT line, the last one.
+    const result = f.run([...args], { ...extra, ...edit });
+    assert.equal(result.status, 1, `${label}: ${result.stdout}${result.stderr}`);
+    assert.match(result.stdout.trimEnd().split("\n").at(-1)!, why, label);
+    const verdicts = sentBodies(f).filter(body => body.includes("Verdict: not approved"));
+    assert.equal(verdicts.length, "FAKE_LIVE_BODY" in edit ? 0 : 1, label);
+    if ("FAKE_LIVE_BODY" in edit) assert.match(result.stdout, /^verdict: PR #73 description changed while kit pr was running/m, label);
+    assert.equal(f.ghCalls("merge").length, 0, label);
+  }
+});
