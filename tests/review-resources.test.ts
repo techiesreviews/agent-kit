@@ -270,6 +270,24 @@ test("busy CPU load, low available memory, memory-backed pressure, PSI pressure,
   assert.equal(check(healthySnapshot({ mounts: lowInodeMounts })).ok, false);
 });
 
+test("Linux defers on an unknown inode count, and accepts file systems that keep no inode limit", t => {
+  const dir = temp(t, "kit-res-inodes-");
+  const check = (totalInodes: number, freeInodes: number) => checkReviewResources({ root: dir, reviewsDir: join(dir, ".scratch/reviews"),
+    readers: linuxReaders(defaultLinuxFiles(), { mounts: { availBytes: 500 * GIB, totalInodes, freeInodes, type: 0x9123683e } }) });
+  for (const [total, free] of [[NaN, 0], [NaN, 500_000], [-1, 0], [Infinity, 500_000], [0, 500_000], [0, NaN], [1_000_000, NaN], [1_000_000, -1]]) {
+    const result = check(total, free);
+    assert.equal(result.deferred, true, `${total} total, ${free} free`);
+    assert.match(result.summary, /free inodes on project could not be read/, `${total} total, ${free} free`);
+  }
+  assert.match(check(1_000_000, 0).summary, /low free inodes on project/);
+  // btrfs, vfat and a tmpfs without an inode limit report 0 in total and 0 free: they cannot run out of inodes.
+  assert.equal(check(0, 0).ok, true, check(0, 0).summary);
+  assert.equal(check(1_000_000, 500_000).ok, true);
+  // A snapshot that leaves the counts out is unknown too.
+  const mounts = (healthySnapshot().mounts as Array<Record<string, unknown>>).map(({ totalInodes: _total, ...mount }) => ({ ...mount, freeInodes: 0 }));
+  assert.equal(checkReviewResources({ root: dir, snapshot: healthySnapshot({ mounts }) }).deferred, true);
+});
+
 test("unknown or unreadable resource telemetry fails closed and defers visibly even with a stray KIT_REVIEW_RESOURCES env var", t => {
   const dir = temp(t, "kit-res-unknown-");
   const fakeHealthyFile = join(dir, "fake-healthy.json");
@@ -429,7 +447,8 @@ test("ordinary production kit review and kit pr ignore inherited KIT_REVIEW_RESO
     }
   }
 
-  // Production kit.d/pr (NO KIT_PR_CALLS!) with stray fake-busy KIT_REVIEW_RESOURCES: must not read fake-busy.
+  // A dry run of production kit.d/pr skips the resource check; it must not read the fixture either. The real preflight
+  // has its own case in tests/kit-pr-cases.ts.
   const prRes = spawnSync(prBin, ["--dry-run"], {
     cwd: repo,
     env: { ...baseEnv, KIT_REVIEW_RESOURCES: fakeBusy },

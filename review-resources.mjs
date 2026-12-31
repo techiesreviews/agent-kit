@@ -246,8 +246,12 @@ export function checkReviewResources({
       } else if (mount.availBytes < tempSpaceBytes) {
         reasons.push(`low free space on ${label} (${formatBytes(mount.availBytes)} free, need at least ${formatBytes(tempSpaceBytes)})`);
       }
-      if (Number.isFinite(mount.totalInodes) && mount.totalInodes > 0) {
-        if (!Number.isFinite(mount.freeInodes) || mount.freeInodes < 0) {
+      // A file system without an inode limit (btrfs, vfat, some tmpfs) reports 0 in total and 0 free on Linux: it cannot
+      // run out. Any other count that is no real reading defers there. Windows reports no inodes at all.
+      const countsInodes = Number.isFinite(mount.totalInodes) && mount.totalInodes > 0;
+      const noInodeLimit = mount.totalInodes === 0 && mount.freeInodes === 0;
+      if (countsInodes || (platform === "linux" && !noInodeLimit)) {
+        if (!countsInodes || !Number.isFinite(mount.freeInodes) || mount.freeInodes < 0) {
           reasons.push(`free inodes on ${label} could not be read`);
         } else if (mount.freeInodes < minFreeInodes) {
           reasons.push(`low free inodes on ${label} (${mount.freeInodes} free, need at least ${minFreeInodes})`);
