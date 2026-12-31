@@ -57,9 +57,9 @@ function withoutNotes(text, generated, current) {
   return kept.join("\n").replace(/^\n+|\n+$/g, "");
 }
 
-// Older versions wrote "Ticket: <title> (<path>.md)" from the private ticket. Markdown or HTML marks around the word do not hide it.
-const marks = "(?:<[^>\\n]*>|[^a-z0-9<\\n])*";
-const ticketPath = new RegExp(`^${marks}Ticket${marks}:.*\\.md(?![a-z0-9])`, "im");
+// Older versions wrote "Ticket: <title> (<path>.md)" from the private ticket. It counts anywhere in a line,
+// so neither Markdown or HTML marks nor a comment hide it.
+const ticketPath = /(?<![a-z0-9])Ticket(?:<[^>\n]*>|[^a-z0-9<\n])*:.*\.md(?![a-z0-9])/i;
 
 function stripSummary(intro, generatedSummary, current, previousSummary) {
   if (typeof generatedSummary === "string") {
