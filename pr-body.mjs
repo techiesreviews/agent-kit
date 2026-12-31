@@ -57,15 +57,9 @@ function withoutNotes(text, generated, current) {
   return kept.join("\n").replace(/^\n+|\n+$/g, "");
 }
 
-// Older versions wrote "Ticket: <title> (<path>.md)" from the private ticket; later ones only the title's public card code.
-const ticketPath = /^[^\w\n]*Ticket:.*\.md\b/im;
-function withoutTicket(text, publicTitle, keepOtherCodes) {
-  return text.replace(/^Ticket: (.*)(?:\n+|$)/gm, (line, label) => {
-    if (label === publicTitle || / \(.+\.md\)$/.test(label)) return "";
-    if (/^[A-Z][A-Z0-9_]*-\d+$/.test(label)) return keepOtherCodes && !publicTitle?.endsWith(` (${label})`) ? line : "";
-    return ambiguous();
-  });
-}
+// Older versions wrote "Ticket: <title> (<path>.md)" from the private ticket. Markdown or HTML marks around the word do not hide it.
+const marks = "(?:<[^>\\n]*>|[^a-z0-9<\\n])*";
+const ticketPath = new RegExp(`^${marks}Ticket${marks}:.*\\.md(?![a-z0-9])`, "im");
 
 function stripSummary(intro, generatedSummary, current, previousSummary) {
   if (typeof generatedSummary === "string") {
@@ -156,7 +150,11 @@ export function humanSections(body, publicTitle, generatedSummary, previousSumma
     if (start >= before.length) ambiguous();
     // A previous ticket label can include a local path. An author may have
     // inserted a paragraph between that label and the generated summary.
-    const intro = stripSummary(withoutTicket(before.slice(0, start), publicTitle), generatedSummary, current, previousSummary);
+    let intro = before.slice(0, start).replace(/^Ticket: (.*)\n+/gm, (_, label) => {
+      if (label === publicTitle || /^[A-Z][A-Z0-9_]*-\d+$/.test(label) || / \(.+\.md\)$/.test(label)) return "";
+      ambiguous();
+    });
+    intro = stripSummary(intro, generatedSummary, current, previousSummary);
     const lines = before.slice(start + tests[0][0].length).split("\n");
     let i = 1;
     while (/^(?:Feature list|UX check): /.test(lines[i])) i++;
@@ -168,10 +166,9 @@ export function humanSections(body, publicTitle, generatedSummary, previousSumma
     const credit = extra.findIndex(Boolean);
     if (extra[credit] === claudeCredit) extra.splice(credit, 1);
     parts[0] = [intro.replace(/^\n+|\n+$/g, ""), extra.join("\n").replace(/^\n+|\n+$/g, "")].filter(Boolean).join("\n\n");
-  } else if (current || /^## Tests\n+Tier: /m.test(text)) ambiguous();
-  // The author removed the Tests section, but the review block shows that Kit wrote here.
-  else if (blocks.length) parts[0] = withoutTicket(parts[0], publicTitle, true);
-  const human = parts.map(part => withoutNotes(part, tests.length || parts.length > 1, current)).filter(Boolean).join("\n\n");
+  // Kit always writes a Tests section above its review block. Without it, nothing shows where Kit's ticket line and Summary end.
+  } else if (current || blocks.length || /^## Tests\n+Tier: /m.test(text)) ambiguous();
+  const human = parts.map(part => withoutNotes(part, tests.length, current)).filter(Boolean).join("\n\n");
   // What is left can still be an old ticket line that moved or changed: it is never sent again.
   if (ticketPath.test(human)) ambiguous();
   return human;

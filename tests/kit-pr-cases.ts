@@ -7326,28 +7326,29 @@ const olderBody = (bullets: string) => "Ticket: LOCAL_ONLY_672 title (.scratch/t
   "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n<!-- /review-loop -->\n";
 const withoutTests = (body: string) => body.replace(/## Tests\n[\s\S]*?- npm test: ok\n\n/, "");
 
-if (mine()) test("a retry never sends an old ticket title or path again, also when the author removed the Tests section", t => {
+if (mine()) test("a retry never sends an old ticket title or path again, however the line is marked up", t => {
   const review = "<!-- review-loop -->\nVerdict: pending\n<!-- /review-loop -->\n";
   const label = "Ticket: LOCAL_ONLY_672 title (.scratch/LOCAL_ONLY_672.md)";
-  assert.equal(humanSections(`${label}\n\nAuthor note.\n\n${review}`), "Author note.");
-  assert.equal(humanSections(`${label}\r\n\r\nAuthor note.\r\n\r\n${review}`), "Author note.");
-  assert.throws(() => humanSections(`Author note.\n\n${review}\n${label}\n`), /cannot separate/, "Kit never wrote it below the review");
-  // Without any trace of Kit, or in a changed form, the label may be the author's: stop, neither send nor delete it.
-  for (const unsure of [label, `${label}\n\nAuthor note.`, `**${label}**\n\n${review}`, `- ${label}\n\n${review}`, `${label} and more\n\n${review}`,
-    `Ticket: LOCAL_ONLY_672 title\n\n${review}`, `Ticket: LOCAL_ONLY_672 title (tickets/LOCAL_ONLY_672)\n\n${review}`])
-    assert.throws(() => humanSections(unsure, "Public title"), /cannot separate/, unsure);
-  // A label in the Tests part or after the review is no safer than one at the top.
-  assert.throws(() => humanSections(olderBody("- First").replace("Author note.", label), undefined, "- First"), /cannot separate/);
+  // Kit always writes a Tests section above its review block. With only the block left, nothing shows where its notes end.
+  for (const rest of [`${label}\n\nAuthor note.`, "Ticket: KIT-23\n\nAuthor note.", "## Summary\n\n- First", "Author note."])
+    for (const body of [`${rest}\n\n${review}`, `${review}\n${rest}\n`, `${rest}\n\n${review}`.replaceAll("\n", "\r\n")])
+      assert.throws(() => humanSections(body, "Public title (KIT-23)", "- First"), /cannot separate/, body);
+  // Without any trace of Kit the label may be the author's: stop, neither send nor delete it. Markdown or HTML marks do not hide it.
+  const path = "LOCAL_ONLY_672 title (.scratch/LOCAL_ONLY_672.md)";
+  for (const unsure of [label, `**${label}**`, `- ${label}`, `${label} and more`, `**Ticket**: ${path}`, `**Ticket:** ${path}`, `__Ticket__: ${path}`,
+    `_Ticket: .scratch/LOCAL_ONLY_672.md_`, `> *Ticket* : ${path}`, `<b>Ticket</b>: ${path}`]) {
+    assert.throws(() => humanSections(`${unsure}\n\nAuthor note.`, "Public title"), /cannot separate/, unsure);
+    assert.throws(() => humanSections(olderBody("- First").replace("Author note.", unsure), undefined, "- First"), /cannot separate/, unsure);
+  }
   // The author's own ticket line in a description Kit never touched stays.
-  for (const own of ["Ticket: KIT-23\n\nMy words.", "Ticket: https://example.com/23\n\nMy words."]) assert.equal(humanSections(own, "Public title"), own);
-  assert.equal(humanSections(`Ticket: KIT-23\n\nMy words.\n\n${review}`, "Public title (KIT-23)"), "My words.", "Kit writes this code again itself");
-  assert.equal(humanSections(`Ticket: KIT-24\n\nMy words.\n\n${review}`, "Public title (KIT-23)"), "Ticket: KIT-24\n\nMy words.");
+  for (const own of ["Ticket: KIT-23\n\nMy words.", "Ticket: https://example.com/23\n\nMy words.", "Tickets: see docs/guide.md"]) assert.equal(humanSections(own, "Public title"), own);
 
+  // With the Tests section kept, a retry goes through without the label.
   const f = fixture(t);
   savedFindings(f, f.saveReview(cleanReview), {});
   assert.equal(f.run(["--no-merge"]).status, 0);
   const from = f.calls().length;
-  const retry = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: withoutTests(olderBody("- First change\n- Second change")) });
+  const retry = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: olderBody("- First change\n- Second change") });
   assert.equal(retry.status, 0, retry.stdout + retry.stderr);
   const sent = sentBodies(f, from);
   assert.ok(sent.length > 1, "the first update and the review updates");
@@ -7355,14 +7356,34 @@ if (mine()) test("a retry never sends an old ticket title or path again, also wh
     assert.doesNotMatch(body, /LOCAL_ONLY_672|\.scratch\//);
     assert.equal(body.split("Author note.").length, 2, body);
   }
+});
 
-  const unsure = fixture(t);
-  const stop = unsure.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: `${label}\n\nAuthor note.` });
-  assert.equal(stop.status, 1, stop.stdout + stop.stderr);
-  assert.match(stop.stdout, /cannot separate/);
-  assert.doesNotMatch(stop.stdout, /LOCAL_ONLY_672/);
-  assert.equal(unsure.gitAt(unsure.origin, "branch", "--list", "feature/kit-pr"), "", "stops before the push");
-  assert.deepEqual(sentBodies(unsure), []);
+if (mine()) test("a retry stops before the push when the author removed the Tests section above a review block", t => {
+  const f = fixture(t);
+  savedFindings(f, f.saveReview(cleanReview), {});
+  assert.equal(f.run(["--no-merge", "--title", "Public title (KIT-23)"]).status, 0);
+  const pushed = f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr");
+  const written = sentBodies(f).at(-1)!, bare = written.replace(/## Tests\n[\s\S]*?<!-- \/kit-tests -->\n/, "");
+  assert.match(bare, /^Ticket: KIT-23\n\n## Summary\n\n- First change\n- Second change\n/);
+  assert.match(bare, /<!-- review-loop -->/);
+  assert.doesNotMatch(bare, /## Tests|kit-tests/);
+  // The squash makes the second subject in the old Summary out of date.
+  f.git("reset", "--soft", "HEAD~2");
+  f.git("commit", "-m", "First change");
+  for (const [label, body, title] of [
+    ["older label in bold", withoutTests(olderBody("- First change")).replace("Ticket:", "**Ticket**:"), "Public title (KIT-23)"],
+    ["older label", withoutTests(olderBody("- First change")), "Public title (KIT-23)"],
+    ["squashed Summary", bare, "Public title (KIT-23)"],
+    ["changed card code", bare.replace("- Second change\n", ""), "Public title (KIT-24)"],
+  ] as const) {
+    const from = f.calls().length;
+    const stop = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: body, FAKE_TITLE: title });
+    assert.deepEqual(sentBodies(f, from), [], `${label}: no description is sent`);
+    assert.equal(f.calls().slice(from).some(call => call.tool === "gh" && call.body), false, `${label}: no comment either`);
+    assert.equal(stop.status, 1, `${label}: ${stop.stdout}${stop.stderr}`);
+    assert.match(stop.stdout, /cannot separate/, label);
+    assert.equal(f.gitAt(f.origin, "rev-parse", "refs/heads/feature/kit-pr"), pushed, `${label}: stops before the push`);
+  }
 });
 
 if (mine()) test("a retry of an older PR keeps the author's extra Summary bullet, or stops when it cannot tell", t => {
