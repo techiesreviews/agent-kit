@@ -1419,8 +1419,8 @@ async function main(args) {
     // The range is worked out at each write: the head can move after a "behind" rebase.
     const fitted = async text => fitBody(text, { range: `${(await git("body", ["rev-parse", `origin/${flags.base}`])).slice(0, 12)}..${head.slice(0, 12)}` });
     writeFileSync(join(directory, "local-checks.md"), `## Tests\n\n${tests.join("\n")}\n`);
-    // A card brief can supply just --title. Copy only its public code, never the ticket file or prose.
-    let publicTitle = flags.title;
+    // The PR's own title is public already. Copy only its card code, never the ticket file or prose.
+    let publicTitle = prTitle;
     const followups = new Set();
     let kept = "", verdict = "", waiver = "";
     const normalizeBody = text => String(text ?? "").replace(/\r\n?/g, "\n");
@@ -1714,7 +1714,7 @@ async function main(args) {
         if (!early) await post(readReviewReport(folder));
       } else {
         // kit review's own run, in this process; its log holds what kit review prints, its RESULT line too.
-        const look = { base: early ? base : `origin/${flags.base}`, pr: number, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
+        const look = { base: early ? base : `origin/${flags.base}`, pr: number, afterChecks: true, card: flags.card, about: flags.about, ...(flags.ticket ? { ticket: flags.ticket } : {}), ...(second ? { secondLook: true } : {}),
           ...(number && ghProgram.rest ? { ghEnv: ghTokenEnv() } : {}) };
         const { outcome, stderr } = await inProcess(second ? "second-look" : "review", async io => {
           const outcome = await (second ? calls.secondLook : calls.review)(look, io);

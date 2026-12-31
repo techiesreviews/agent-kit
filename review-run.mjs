@@ -111,7 +111,14 @@ async function reviewOnce(flags, look, io, resourceOptions = {}) {
     let cli;
     ({ model, effort, cli } = parseAgentArgs(probeArgs, env));
     // Check live machine resources before starting a new review, consuming a ledger entry, or creating temp files (TOOLS-682).
-    const resources = checkReviewResources({ root, reviewsDir: reviewsFolder(kitMainRoot()), env, ...resourceOptions });
+    const readResources = () => checkReviewResources({ root, reviewsDir: reviewsFolder(kitMainRoot()), env, ...resourceOptions });
+    let resources = readResources();
+    // kit pr's own tests can still show in the one-minute averages. Wait once, read again, then defer if it is still busy.
+    if (flags.afterChecks && resources.onlyAverages) {
+      say(`${resources.summary}. This run's own checks may have caused this; reading again in 90 seconds`);
+      await (resourceOptions.settle ?? (() => new Promise(done => setTimeout(done, 90_000))))();
+      resources = readResources();
+    }
     if (!resources.ok) {
       deferred = true;
       reason = deferralMessage(look ? "second look" : "review", resources.summary);

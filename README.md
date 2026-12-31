@@ -102,8 +102,9 @@ subjects, tracked changes and human sections separately. Kit publishes these as 
 A dry run shows the proposed opening text only. Neither `--no-merge` nor `review --pr` is a preview.
 
 When a change needs a fresh review, `kit pr` checks machine resources before running project tests (CPU load,
-available memory, memory pressure, shared Kit memory, free storage and inodes on Linux/ubulex; storage on other
-platforms). Busy or unknown resources defer visibly to GM without starting a review, consuming a count, spinning,
+available memory, memory pressure, shared Kit memory, free storage and inodes on ubulex or a Linux machine with Kit's
+job slice; storage on every other machine). It reads them again before each review. If only CPU load or
+memory pressure is high by then, its own tests may be the cause, so it waits 90 seconds and reads once more. Busy or unknown resources defer visibly to GM without starting a review, consuming a count, spinning,
 skipping a check to land, or granting a waiver. A saved review that covers unchanged work needs no new review.
 The second look keeps its fallback models only for real provider unavailability.
 
