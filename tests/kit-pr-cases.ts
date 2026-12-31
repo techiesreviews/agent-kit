@@ -7456,7 +7456,7 @@ import { syncBuiltinESMExports } from "node:module";
 Object.defineProperty(process, "platform", { value: "linux" });
 const files = { "/proc/loadavg": "${busy ? "88.00" : "1.00"} 1.00 1.00 1/500 1\\n", "/proc/meminfo": "MemAvailable: ${20 * gib / 1024} kB\\n",
   "/proc/pressure/memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\\n",
-  "memory.stat": "anon 0\\n", "memory.high": "max\\n", "memory.max": "max\\n" };
+  "memory.stat": "anon 0\\n", "memory.high": "max\\n", "memory.max": "max\\n", "/proc/self/cgroup": "0::/test/app-kitjobs.slice\\n" };
 const read = fs.readFileSync;
 fs.readFileSync = (path, ...rest) => {
   const name = String(path), key = name.startsWith("/sys/fs/cgroup/") ? name.split("/").at(-1) : name;
@@ -7464,6 +7464,8 @@ fs.readFileSync = (path, ...rest) => {
 };
 fs.statfsSync = () => ({ type: 0xef53, bsize: 4096, bavail: ${500 * gib / 4096}, files: 1000000, ffree: 900000 });
 os.cpus = () => Array(16).fill({});
+// The CPU and memory limits are the shared Kit machine\'s; the test must not depend on where it runs.
+os.hostname = () => "ubulex-test";
 syncBuiltinESMExports();
 `);
     writeFileSync(fixtureFile, JSON.stringify({ ...healthyResourceSnapshot(), ...(busy ? {} : { load1: 999 }) }));
