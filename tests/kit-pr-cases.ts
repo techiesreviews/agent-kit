@@ -7336,7 +7336,8 @@ if (mine()) test("a retry never sends an old ticket title or path again, however
   // Without any trace of Kit the label may be the author's: stop, neither send nor delete it. Markdown or HTML marks do not hide it.
   const path = "LOCAL_ONLY_672 title (.scratch/LOCAL_ONLY_672.md)";
   for (const unsure of [label, `**${label}**`, `- ${label}`, `${label} and more`, `**Ticket**: ${path}`, `**Ticket:** ${path}`, `__Ticket__: ${path}`,
-    `_Ticket: .scratch/LOCAL_ONLY_672.md_`, `> *Ticket* : ${path}`, `<b>Ticket</b>: ${path}`]) {
+    `_Ticket: .scratch/LOCAL_ONLY_672.md_`, `> *Ticket* : ${path}`, `<b>Ticket</b>: ${path}`,
+    `<!-- ${label} -->`, `<!--\n${label}\n-->`, `<details><summary>${label}</summary></details>`, `Was: ${label}`]) {
     assert.throws(() => humanSections(`${unsure}\n\nAuthor note.`, "Public title"), /cannot separate/, unsure);
     assert.throws(() => humanSections(olderBody("- First").replace("Author note.", unsure), undefined, "- First"), /cannot separate/, unsure);
   }
@@ -7358,7 +7359,7 @@ if (mine()) test("a retry never sends an old ticket title or path again, however
   }
 });
 
-if (mine()) test("a retry stops before the push when the author removed the Tests section above a review block", t => {
+if (mine()) test("a retry stops before the push when the Tests section above a review block is gone or an old ticket label hides elsewhere", t => {
   const f = fixture(t);
   savedFindings(f, f.saveReview(cleanReview), {});
   assert.equal(f.run(["--no-merge", "--title", "Public title (KIT-23)"]).status, 0);
@@ -7373,6 +7374,7 @@ if (mine()) test("a retry stops before the push when the author removed the Test
   for (const [label, body, title] of [
     ["older label in bold", withoutTests(olderBody("- First change")).replace("Ticket:", "**Ticket**:"), "Public title (KIT-23)"],
     ["older label", withoutTests(olderBody("- First change")), "Public title (KIT-23)"],
+    ["older label in a comment, Tests section intact", olderBody("- First change").replace("Author note.", "<!-- Ticket: LOCAL_ONLY_672 title (.scratch/LOCAL_ONLY_672.md) -->"), "Public title (KIT-23)"],
     ["squashed Summary", bare, "Public title (KIT-23)"],
     ["changed card code", bare.replace("- Second change\n", ""), "Public title (KIT-24)"],
   ] as const) {
