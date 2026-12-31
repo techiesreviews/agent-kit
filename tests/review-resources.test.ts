@@ -336,6 +336,25 @@ test("unknown or unreadable resource telemetry fails closed and defers visibly e
   }).ok, false);
 });
 
+test("Linux outside the shared Kit machine checks storage only, as on other platforms", t => {
+  const dir = temp(t, "kit-res-small-linux-");
+  const files = { "/proc/loadavg": "15.00 9.00 5.00 1/500 12345\n", "/proc/meminfo": `MemTotal: 16777216 kB\nMemAvailable: ${Math.floor((6 * GIB) / 1024)} kB\n` };
+  const base = linuxReaders(files, { host: "small-box", sliceExists: false });
+  // No Kit slice file under HOME either, and no /proc/pressure/memory (a kernel without that reporting).
+  const readers = { ...base, existsSync: (path: string) => !path.endsWith("app-kitjobs.slice") && base.existsSync(path) };
+  const small = checkReviewResources({ root: dir, reviewsDir: dir, readers });
+  assert.equal(small.ok, true, small.summary);
+
+  const full = linuxReaders(files, { host: "small-box", sliceExists: false, mounts: { availBytes: 1 * MIB, totalInodes: 1_000_000, freeInodes: 500_000, type: 0xef53 } });
+  const noSpace = checkReviewResources({ root: dir, reviewsDir: dir, readers: { ...full, existsSync: readers.existsSync } });
+  assert.match(noSpace.summary, /low free space/);
+  assert.doesNotMatch(noSpace.summary, /CPU|memory/);
+
+  // A machine with Kit's shared slice, whatever its name, still gets every check.
+  const shared = checkReviewResources({ root: dir, reviewsDir: dir, readers: linuxReaders(files, { host: "small-box" }) });
+  assert.match(shared.summary, /high CPU load.*low available memory.*memory pressure could not be read/);
+});
+
 test("other platforms (macOS and Windows) keep working without Linux proc or cgroup files", t => {
   const dir = temp(t, "kit-res-other-");
   const win = checkReviewResources({
@@ -509,6 +528,30 @@ test("in-process review and second look defer visibly to GM when busy/unknown, c
   assert.doesNotMatch(c2.stdout, /second look: skipped/);
   assert.equal(existsSync(callsLog), false, "busy second look must never invoke any fallback model");
   assert.equal(existsSync(join(state, "agent-kit/review-budget.json")), false, "busy second look must never reserve a count");
+
+  // After kit pr's own checks, load and pressure averages get one short wait and one new reading, never more.
+  const settling = healthySnapshot({ load1: 15.0, pressureSomeAvg60: 2 });
+  let waits = 0;
+  const c2b = capture();
+  const settled = await reviewRun({ base: "HEAD~1", afterChecks: true }, c2b.io, { snapshot: settling,
+    settle: async () => { waits++; Object.assign(settling, { load1: 2, pressureSomeAvg60: 0 }); } });
+  assert.equal(settled.exit, 0, c2b.stdout + c2b.stderr);
+  assert.equal(waits, 1);
+  assert.match(c2b.stdout, /own checks may have caused/);
+  rmSync(callsLog);
+  for (const [snapshot, expected] of [
+    [healthySnapshot({ load1: 15.0 }), 1],
+    [healthySnapshot({ load1: 15.0, memAvailableBytes: 2 * GIB }), 0],
+    [healthySnapshot({ load1: null }), 0],
+  ] as const) {
+    waits = 0;
+    const c = capture();
+    const still = await reviewRun({ base: "HEAD~1", afterChecks: true }, c.io, { snapshot, settle: async () => { waits++; } });
+    assert.equal(still.exit, 1, c.stdout + c.stderr);
+    assert.equal(still.deferred, true);
+    assert.equal(waits, expected, "waits once, and only for averages");
+  }
+  assert.equal(existsSync(callsLog), false);
 
   // 3. Recovery: resources free up -> reviews succeed, even with ASE_REVIEW_BUDGET_GPT=0 and repeated GPT looks on same PR.
   const ok = healthySnapshot();

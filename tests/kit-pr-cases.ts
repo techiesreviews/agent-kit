@@ -1153,15 +1153,19 @@ if (mine()) test("the PR body repeats only an exact card code already in its pub
     ["Change layout (TOOLS-672)", "", "TOOLS-672"],
     ["Change layout (TOOLS-672)", "Approved title (KIT-12)", "KIT-12"],
     ["Change layout (TOOLS-672-private)", "", ""],
+    ["", "", "TOOLS-672"],
   ]) {
     const f = fixture(t);
-    const result = f.run(["--title", title, "--no-merge"], { FAKE_EXISTING: existing, FAKE_TITLE: existing });
+    // Without --title, the last commit subject is the PR's title.
+    if (!title) f.git("commit", "-q", "--allow-empty", "-m", "Change layout (TOOLS-672)");
+    const result = f.run([...(title ? ["--title", title] : []), "--no-merge"], { FAKE_EXISTING: existing, FAKE_TITLE: existing });
     assert.equal(result.status, 0, result.stdout + result.stderr);
     const writes = f.calls().filter(call => call.tool === "gh" && call.body?.includes("## Tests"));
     assert.ok(writes.length);
     for (const { body } of writes) {
       assert.equal(body!.split("## Summary")[0], code ? `Ticket: ${code}\n\n` : "");
-      assert.doesNotMatch(body!, /Change layout|Approved title|private/);
+      // Without --title, the title is a commit subject, which the Summary lists anyway.
+      if (title) assert.doesNotMatch(body!, /Change layout|Approved title|private/);
     }
   }
 });
@@ -6326,7 +6330,7 @@ if (mine()) test("busy or unknown machine resources defer a fresh review before 
 export { review } from "./fake-calls.mjs";
 const snapshot = ${JSON.stringify(busySnapshot)};
 export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
-export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot, settle: async () => {} }); }
 `);
   // 1. Fresh main review defers visibly to GM before project tests run.
   const stopped = f.run([], { KIT_PR_CALLS: busyCalls });
@@ -6376,7 +6380,7 @@ if (mine()) test("docs-only changes defer before tests on busy resources only wh
 export { review } from "./fake-calls.mjs";
 const snapshot = ${JSON.stringify(busySnapshot)};
 export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
-export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot, settle: async () => {} }); }
 `);
 
   // 1. Default table has eligible non-GPT reviewers for docs-only: busy or unknown host defers before checks or PR creation.
@@ -6392,7 +6396,7 @@ export function secondLook(flags, io) { return realSecondLook(flags, io, { snaps
 export { review } from "./fake-calls.mjs";
 const snapshot = ${JSON.stringify({ ...busySnapshot, load1: null })};
 export function checkMainReviewResources(root, runEnv) { return realCheck(root, runEnv, { snapshot }); }
-export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot, settle: async () => {} }); }
 `);
   const startUnknown = f.calls().length;
   const unknownDeferred = f.run([], { KIT_PR_CALLS: unknownCalls });
@@ -6447,7 +6451,7 @@ if (mine()) test("resource deferral keeps host metrics and private notes off Git
   writeFileSync(midRunBusyCalls, `import { secondLook as realSecondLook } from ${JSON.stringify(pathToFileURL(resolve("review-run.mjs")).href)};
 export { checkMainReviewResources, review } from "./fake-calls.mjs";
 const snapshot = ${JSON.stringify(busySnapshot)};
-export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot, settle: async () => {} }); }
 `);
   const report = cleanReview.replace("Spec: none.", `Spec: P3: ${marker}`);
   savedFindings(f, f.saveReview(report), { findings: [{ id: "R1-1", severity: "P3", text: marker }] });
@@ -6580,7 +6584,7 @@ const snapshot = {
     { label: "/dev/shm", path: "/dev/shm", availBytes: 14 * gib, totalInodes: 3_000_000, freeInodes: 3_000_000, memoryBacked: true },
   ],
 };
-export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot }); }
+export function secondLook(flags, io) { return realSecondLook(flags, io, { snapshot, settle: async () => {} }); }
 `);
   writeFileSync(config, JSON.stringify({ kinds: Object.fromEntries(Object.keys(table).map(kind =>
     [kind, { ...table[kind], order: table[kind].order.filter((model: string) => !model.startsWith("opencode/")) }])) }));

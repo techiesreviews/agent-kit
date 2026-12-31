@@ -260,12 +260,19 @@ export function checkReviewResources({
     }
   }
 
-  if (platform === "linux") {
+  // CPU and memory limits fit the shared Kit machine (ubulex, or one with Kit's job slice). Other Linux machines
+  // check storage only, as Windows and macOS do. A machine without a name gets every check.
+  const sharedMachine = data.requireSlice || !data.hostname || /^ubulex\b/i.test(String(data.hostname))
+    || data.sliceAnonBytes !== undefined || data.sliceHigh !== undefined || data.sliceMax !== undefined;
+  // How many reasons are one-minute averages, which can still show work that has just ended.
+  let averages = 0;
+  if (platform === "linux" && sharedMachine) {
     if (!Number.isFinite(data.cpus) || data.cpus <= 0 || !Number.isFinite(data.load1) || data.load1 < 0) {
       reasons.push("CPU load could not be read");
     } else {
       const maxLoad = (data.cpus * MAX_LOAD_PER_16_CPUS) / 16;
       if (data.load1 >= maxLoad) {
+        averages++;
         reasons.push(`high CPU load (${data.load1.toFixed(2)} on ${data.cpus} cores; must be below ${formatNumber(maxLoad)})`);
       }
     }
@@ -284,9 +291,11 @@ export function checkReviewResources({
       reasons.push("memory pressure could not be read");
     } else {
       if (data.pressureSomeAvg60 >= MAX_PRESSURE_SOME_AVG60) {
+        averages++;
         reasons.push(`high memory pressure (some avg60=${data.pressureSomeAvg60.toFixed(2)}, must be below ${MAX_PRESSURE_SOME_AVG60})`);
       }
       if (data.pressureFullAvg60 > MAX_PRESSURE_FULL_AVG60) {
+        averages++;
         reasons.push(`high memory pressure (full avg60=${data.pressureFullAvg60.toFixed(2)}, must be at most ${MAX_PRESSURE_FULL_AVG60})`);
       }
     }
@@ -322,6 +331,7 @@ export function checkReviewResources({
   return {
     ok: reasons.length === 0,
     deferred: reasons.length > 0,
+    onlyAverages: reasons.length > 0 && averages === reasons.length,
     platform,
     reasons,
     summary: reasons.join("; "),
