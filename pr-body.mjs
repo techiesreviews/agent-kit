@@ -57,8 +57,18 @@ function withoutNotes(text, generated, current) {
   return kept.join("\n").replace(/^\n+|\n+$/g, "");
 }
 
+// Older versions wrote "Ticket: <title> (<path>.md)" from the private ticket; later ones only the title's public card code.
+const ticketPath = /^[^\w\n]*Ticket:.*\.md\b/im;
+function withoutTicket(text, publicTitle, keepOtherCodes) {
+  return text.replace(/^Ticket: (.*)(?:\n+|$)/gm, (line, label) => {
+    if (label === publicTitle || / \(.+\.md\)$/.test(label)) return "";
+    if (/^[A-Z][A-Z0-9_]*-\d+$/.test(label)) return keepOtherCodes && !publicTitle?.endsWith(` (${label})`) ? line : "";
+    return ambiguous();
+  });
+}
+
 function stripSummary(intro, generatedSummary, current, previousSummary) {
-  if (current && typeof generatedSummary === "string") {
+  if (typeof generatedSummary === "string") {
     const section = [...intro.matchAll(/^## Summary\n+([\s\S]*?)(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
     if (!section) return intro;
     const escape = line => line.replaceAll("<!--", "&lt;!--");
@@ -109,13 +119,16 @@ function stripSummary(intro, generatedSummary, current, previousSummary) {
     // Keep unmatched bullets only when every bullet of an exact, non-truncated proven prior tip is accounted for;
     // otherwise fail closed so squashed/amended subjects, changed bases or unproven provenance never leak or drop edits.
     if (unmatchedBullet && (hasMore || !anyGenerated || !hasPrior || !priorExact || !coversAll())) ambiguous();
+    // An older description without any Kit line in its Summary keeps the author's section, heading included.
+    if (!current && !anyGenerated) return intro;
     const remaining = remainingLines.join("\n").replace(/^\n+|\n+$/g, "");
     const before = intro.slice(0, section.index).replace(/\n+$/, "");
     const after = intro.slice(section.index + section[0].length).replace(/^\n+/, "");
     return [before, remaining, after].filter(Boolean).join("\n\n");
   }
-  const summary = [...intro.matchAll(/^## Summary\n+(?:(?:- [^\n]*\n)+|This joins origin\/[^\n]*\n)\n*(?=^#{1,6} |(?![\s\S]))/gm)].at(-1);
-  return summary ? intro.slice(0, summary.index) + intro.slice(summary.index + summary[0].length) : intro;
+  // Without this run's commit subjects nothing tells a Kit bullet from the author's.
+  if (/^## Summary\n+(?:- |This joins origin\/)/m.test(intro)) ambiguous();
+  return intro;
 }
 
 // Remove only the lines Kit wrote. A heading or blank line need not separate
@@ -143,11 +156,7 @@ export function humanSections(body, publicTitle, generatedSummary, previousSumma
     if (start >= before.length) ambiguous();
     // A previous ticket label can include a local path. An author may have
     // inserted a paragraph between that label and the generated summary.
-    let intro = before.slice(0, start).replace(/^Ticket: (.*)\n+/gm, (_, label) => {
-      if (label === publicTitle || /^[A-Z][A-Z0-9_]*-\d+$/.test(label) || / \(.+\.md\)$/.test(label)) return "";
-      ambiguous();
-    });
-    intro = stripSummary(intro, generatedSummary, current, previousSummary);
+    const intro = stripSummary(withoutTicket(before.slice(0, start), publicTitle), generatedSummary, current, previousSummary);
     const lines = before.slice(start + tests[0][0].length).split("\n");
     let i = 1;
     while (/^(?:Feature list|UX check): /.test(lines[i])) i++;
@@ -160,7 +169,12 @@ export function humanSections(body, publicTitle, generatedSummary, previousSumma
     if (extra[credit] === claudeCredit) extra.splice(credit, 1);
     parts[0] = [intro.replace(/^\n+|\n+$/g, ""), extra.join("\n").replace(/^\n+|\n+$/g, "")].filter(Boolean).join("\n\n");
   } else if (current || /^## Tests\n+Tier: /m.test(text)) ambiguous();
-  return parts.map(part => withoutNotes(part, tests.length || parts.length > 1, current)).filter(Boolean).join("\n\n");
+  // The author removed the Tests section, but the review block shows that Kit wrote here.
+  else if (blocks.length) parts[0] = withoutTicket(parts[0], publicTitle, true);
+  const human = parts.map(part => withoutNotes(part, tests.length || parts.length > 1, current)).filter(Boolean).join("\n\n");
+  // What is left can still be an old ticket line that moved or changed: it is never sent again.
+  if (ticketPath.test(human)) ambiguous();
+  return human;
 }
 
 const size = text => Buffer.byteLength(text, "utf8");

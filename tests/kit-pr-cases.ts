@@ -6618,7 +6618,7 @@ if (mine()) test("retries keep author paragraphs between generated lines and rej
   const tests = "## Tests\n\nTier: full (2 files)\n\n- skill guard: ok\n- repeat guard: ok\n";
   const current = tests + "- affected unit: ok (3 selected)\n- specs: ok after retry (1 passed alone)\n<!-- /kit-tests -->\n";
   const intro = "Ticket: Old (.scratch/LOCAL_ONLY_672.md)\nFrom the author.\n\n## Summary\n\n- Old change\n\n";
-  assert.equal(humanSections(intro + tests + "After tests."), "From the author.\n\nAfter tests.");
+  assert.equal(humanSections(intro + tests + "After tests.", undefined, "- Old change"), "From the author.\n\nAfter tests.");
   assert.equal(humanSections(current + "After tests."), "After tests.");
   assert.equal(humanSections("## Summary\n\n- First\nAuthor note.\n- Second\n\n" + current +
     "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n\n" +
@@ -6643,8 +6643,8 @@ if (mine()) test("retries keep author paragraphs between generated lines and rej
   assert.throws(() => humanSections(current + "<!-- review-loop -->\nVerdict: pending\nAn author edited this.\n<!-- /review-loop -->"), /cannot separate/);
   assert.throws(() => humanSections(tests + "Personal note.\n- kit specs --affected: RESULT: ok LOCAL_ONLY_672"), /cannot separate/);
   assert.throws(() => humanSections(tests + "- staging: ok"), /cannot separate/);
-  assert.equal(humanSections("Ticket: KIT-23\n\n## Summary\n\n- Old change\n\n" + current), "");
-  assert.equal(humanSections("Ticket: Public title\n\n## Summary\n\n- Old change\n\n" + current, "Public title"), "");
+  assert.equal(humanSections("Ticket: KIT-23\n\n## Summary\n\n- Old change\n\n" + current, undefined, "- Old change"), "");
+  assert.equal(humanSections("Ticket: Public title\n\n## Summary\n\n- Old change\n\n" + current, "Public title", "- Old change"), "");
   assert.throws(() => humanSections("Ticket: Whose line?\n\n## Summary\n\n- Change\n\n" + current), /cannot separate/);
   assert.throws(() => humanSections(tests + "- unexpected diagnostic LOCAL_ONLY_672"), /cannot separate/);
   assert.throws(() => humanSections(current + "merged with 1 waived finding: author or old reason?"), /cannot separate/);
@@ -6664,7 +6664,7 @@ if (mine()) test("a retry preserves paragraphs after legacy checks, follow-ups a
     "<!-- review-loop -->", "LOCAL_ONLY_672", "<!-- /review-loop -->",
     "merged with 1 waived findings and without a feature-list update: LOCAL_ONLY_672", "Keep this after the waiver.",
   ].join("\n");
-  assert.equal(humanSections(prior), ["Keep this after checks.", "Keep this after notes.",
+  assert.equal(humanSections(prior, undefined, "- Old change"), ["Keep this after checks.", "Keep this after notes.",
     "Keep this after the second look.", "Keep this after the waiver."].join("\n\n"));
   const human = "Follow-ups (non-blocking tasks) for next week\nmerged with 1 waived finding in an earlier release.";
   assert.equal(humanSections(human), human);
@@ -6709,7 +6709,7 @@ if (mine()) test("a generated PR survives a retry with a reused review, comments
 if (mine()) test("unrecognized old review notes stop a retry before pushing or writing to GitHub", t => {
   const f = fixture(t);
   const result = f.run([], { FAKE_EXISTING: "1", FAKE_BODY:
-    "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- skill guard: ok\n- repeat guard: ok\n\n" +
+    "## Summary\n\n- First change\n\n## Tests\n\nTier: full\n- skill guard: ok\n- repeat guard: ok\n\n" +
     "Follow-ups (non-blocking nits only):\nLOCAL_ONLY_672 or a human paragraph?" });
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /cannot separate/);
@@ -7039,21 +7039,21 @@ if (mine()) test("a retry preserves human sections and rejects ambiguous review 
   const old = "Ticket: Old (.scratch/LOCAL_ONLY_672.md)\n\n## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n" +
     "- npm test LOCAL_ONLY_672: ok\n\n## Checklist\n\nKeep this.\n\n<!-- review-loop -->\nLOCAL_ONLY_672\n<!-- /review-loop -->\n" +
     "merged with 1 waived findings: LOCAL_ONLY_672\n";
-  assert.equal(humanSections(old.replaceAll("\n", "\r\n")), "## Checklist\n\nKeep this.");
-  assert.equal(humanSections("Author's introduction.\n\n" + old), "Author's introduction.\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old.replaceAll("\n", "\r\n"), undefined, "- Old change"), "## Checklist\n\nKeep this.");
+  assert.equal(humanSections("Author's introduction.\n\n" + old, undefined, "- Old change"), "Author's introduction.\n\n## Checklist\n\nKeep this.");
   const extra = "### Manual checks\n\nDone in staging.";
-  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", extra)), extra);
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", extra), undefined, "- Old change"), extra);
   const marked = old
     .replace("<!-- review-loop -->\nLOCAL_ONLY_672", "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved")
     .replace("waived findings: LOCAL_ONLY_672", "waived finding: waived by the lead");
-  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\nAsk the release team.")), "Ask the release team.");
-  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nAsk the release team.")), "Ask the release team.");
-  assert.equal(humanSections(human + "\n\n" + old), human + "\n\n## Checklist\n\nKeep this.");
-  assert.equal(humanSections(old.replace("- Old change", "Author's own summary.")), "## Summary\n\nAuthor's own summary.\n\n## Checklist\n\nKeep this.");
-  assert.equal(humanSections(old.replace("## Tests", "## Rollout\n\nLeave this here.\n\n## Tests")), "## Rollout\n\nLeave this here.\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\nAsk the release team."), undefined, "- Old change"), "Ask the release team.");
+  assert.equal(humanSections(marked.replace("## Checklist\n\nKeep this.", "<!-- /kit-tests -->\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n\nAsk the release team."), undefined, "- Old change"), "Ask the release team.");
+  assert.equal(humanSections(human + "\n\n" + old, undefined, "- Old change"), human + "\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old.replace("- Old change", "Author's own summary."), undefined, "- Old change"), "## Summary\n\nAuthor's own summary.\n\n## Checklist\n\nKeep this.");
+  assert.equal(humanSections(old.replace("## Tests", "## Rollout\n\nLeave this here.\n\n## Tests"), undefined, "- Old change"), "## Rollout\n\nLeave this here.\n\n## Checklist\n\nKeep this.");
   assert.throws(() => humanSections(old.replace("Tier: full", "Tier: full\n<!-- review-loop -->")), /cannot separate/);
-  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "").replace("merged with 1 waived findings: LOCAL_ONLY_672", "Ask the release team.")), "Ask the release team.");
-  assert.equal(humanSections(old + "more"), "## Checklist\n\nKeep this.\n\nmore");
+  assert.equal(humanSections(old.replace("## Checklist\n\nKeep this.", "").replace("merged with 1 waived findings: LOCAL_ONLY_672", "Ask the release team."), undefined, "- Old change"), "Ask the release team.");
+  assert.equal(humanSections(old + "more", undefined, "- Old change"), "## Checklist\n\nKeep this.\n\nmore");
   assert.throws(() => humanSections(old.replace("<!-- /review-loop -->", "")), /cannot separate/);
 });
 
@@ -7080,7 +7080,7 @@ if (mine()) test("creation and replacement expose only structured checks, even o
   for (const [visibility, existing] of [["PRIVATE", ""], ["PUBLIC", "1"], ["UNKNOWN", "1"]]) {
     const marker = "LOCAL_ONLY_672";
     const f = fixture(t, visibleChange, { checks: { test: "npm test " + marker, check: "npm run check" } });
-    const old = "## Summary\n\n- Old change\n\n## Tests\n\nTier: full\n- npm test " + marker +
+    const old = "## Summary\n\n- Scoped change\n\n## Tests\n\nTier: full\n- npm test " + marker +
       ": ok\n\nFollow-ups (non-blocking nits only):\n- Spec (P3): " + marker +
       "\n<!-- review-loop -->\n" + marker + "\n<!-- /review-loop -->\n\n## Deployment\n\nHuman instructions.\n";
     f.commit("Discuss <!-- review-loop --> in the guide", "guide.md");
@@ -7320,6 +7320,83 @@ JS
 // Every description a run sends to GitHub, in order.
 const sentBodies = (f: Fixture, from = 0) => f.calls().slice(from)
   .filter(call => call.tool === "gh" && call.body && (call.args.includes("PATCH") || call.args[1] === "create")).map(call => call.body!);
+// A description as Kit wrote it before the end marker of its Tests section existed.
+const olderBody = (bullets: string) => "Ticket: LOCAL_ONLY_672 title (.scratch/tickets/LOCAL_ONLY_672.md)\n\n## Summary\n\n" + bullets +
+  "\n\n## Tests\n\nTier: full (1 file)\n\n- skill guard: ok\n- repeat guard: ok\n- npm test: ok\n\nAuthor note.\n\n" +
+  "<!-- review-loop -->\nReviewed with review-loop: 1 round with claude-opus-5-5. Verdict: approved\n<!-- /review-loop -->\n";
+const withoutTests = (body: string) => body.replace(/## Tests\n[\s\S]*?- npm test: ok\n\n/, "");
+
+if (mine()) test("a retry never sends an old ticket title or path again, also when the author removed the Tests section", t => {
+  const review = "<!-- review-loop -->\nVerdict: pending\n<!-- /review-loop -->\n";
+  const label = "Ticket: LOCAL_ONLY_672 title (.scratch/LOCAL_ONLY_672.md)";
+  assert.equal(humanSections(`${label}\n\nAuthor note.\n\n${review}`), "Author note.");
+  assert.equal(humanSections(`${label}\r\n\r\nAuthor note.\r\n\r\n${review}`), "Author note.");
+  assert.throws(() => humanSections(`Author note.\n\n${review}\n${label}\n`), /cannot separate/, "Kit never wrote it below the review");
+  // Without any trace of Kit, or in a changed form, the label may be the author's: stop, neither send nor delete it.
+  for (const unsure of [label, `${label}\n\nAuthor note.`, `**${label}**\n\n${review}`, `- ${label}\n\n${review}`, `${label} and more\n\n${review}`,
+    `Ticket: LOCAL_ONLY_672 title\n\n${review}`, `Ticket: LOCAL_ONLY_672 title (tickets/LOCAL_ONLY_672)\n\n${review}`])
+    assert.throws(() => humanSections(unsure, "Public title"), /cannot separate/, unsure);
+  // A label in the Tests part or after the review is no safer than one at the top.
+  assert.throws(() => humanSections(olderBody("- First").replace("Author note.", label), undefined, "- First"), /cannot separate/);
+  // The author's own ticket line in a description Kit never touched stays.
+  for (const own of ["Ticket: KIT-23\n\nMy words.", "Ticket: https://example.com/23\n\nMy words."]) assert.equal(humanSections(own, "Public title"), own);
+  assert.equal(humanSections(`Ticket: KIT-23\n\nMy words.\n\n${review}`, "Public title (KIT-23)"), "My words.", "Kit writes this code again itself");
+  assert.equal(humanSections(`Ticket: KIT-24\n\nMy words.\n\n${review}`, "Public title (KIT-23)"), "Ticket: KIT-24\n\nMy words.");
+
+  const f = fixture(t);
+  savedFindings(f, f.saveReview(cleanReview), {});
+  assert.equal(f.run(["--no-merge"]).status, 0);
+  const from = f.calls().length;
+  const retry = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: withoutTests(olderBody("- First change\n- Second change")) });
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  const sent = sentBodies(f, from);
+  assert.ok(sent.length > 1, "the first update and the review updates");
+  for (const body of sent) {
+    assert.doesNotMatch(body, /LOCAL_ONLY_672|\.scratch\//);
+    assert.equal(body.split("Author note.").length, 2, body);
+  }
+
+  const unsure = fixture(t);
+  const stop = unsure.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: `${label}\n\nAuthor note.` });
+  assert.equal(stop.status, 1, stop.stdout + stop.stderr);
+  assert.match(stop.stdout, /cannot separate/);
+  assert.doesNotMatch(stop.stdout, /LOCAL_ONLY_672/);
+  assert.equal(unsure.gitAt(unsure.origin, "branch", "--list", "feature/kit-pr"), "", "stops before the push");
+  assert.deepEqual(sentBodies(unsure), []);
+});
+
+if (mine()) test("a retry of an older PR keeps the author's extra Summary bullet, or stops when it cannot tell", t => {
+  const known = { summary: "- First\n- Second", exact: true };
+  assert.equal(humanSections(olderBody("- First\n- Second\n- Author bullet"), undefined, "- First\n- Second", known), "- Author bullet\n\nAuthor note.");
+  assert.equal(humanSections(olderBody("- First\n- Second"), undefined, "- Squashed", known), "Author note.");
+  assert.throws(() => humanSections(olderBody("- First\n- Second\n- Author bullet"), undefined, "- First\n- Second"), /cannot separate/);
+  assert.throws(() => humanSections(olderBody("- First\n- Author bullet"), undefined, "- First\n- Second", known), /cannot separate/);
+  assert.throws(() => humanSections(olderBody("- First")), /cannot separate/, "with no known subjects nothing is dropped");
+
+  const f = fixture(t);
+  savedFindings(f, f.saveReview(cleanReview), {});
+  assert.equal(f.run(["--no-merge"]).status, 0);
+  const from = f.calls().length;
+  const old = olderBody("- First change\n- Second change\n- Author bullet");
+  const retry = f.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: old });
+  assert.equal(retry.status, 0, retry.stdout + retry.stderr);
+  const sent = sentBodies(f, from);
+  assert.ok(sent.length > 1, "the first update and the review updates");
+  for (const body of sent) {
+    assert.equal(body.split("- Author bullet").length, 2, body);
+    assert.equal(body.split("- First change").length, 2, body);
+    assert.doesNotMatch(body, /LOCAL_ONLY_672/);
+  }
+
+  // This branch was never pushed by Kit, so nothing proves which bullets it wrote.
+  const unsure = fixture(t);
+  const stop = unsure.run(["--no-merge"], { FAKE_EXISTING: "1", FAKE_BODY: old });
+  assert.equal(stop.status, 1, stop.stdout + stop.stderr);
+  assert.match(stop.stdout, /cannot separate/);
+  assert.equal(unsure.gitAt(unsure.origin, "branch", "--list", "feature/kit-pr"), "", "stops before the push");
+  assert.deepEqual(sentBodies(unsure), []);
+});
+
 if (mine()) test("a blocking review ends with one failure result, also when the author edits the description meanwhile", t => {
   const blocking = cleanReview.replace("Spec: none.", "Spec: P1: LOCAL_ONLY_672");
   // A new PR's description is read back for the first time right before the "not approved" verdict is saved.
