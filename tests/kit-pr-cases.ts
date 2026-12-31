@@ -12,7 +12,7 @@ import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody, humanSections } from "../pr-body.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
-import { kitEnv } from "./support/kit-env.ts";
+import { healthyResourceSnapshot, kitEnv } from "./support/kit-env.ts";
 import { loadLimit } from "./support/machine-load.ts";
 import { tempOutsideGit } from "./support/temp-outside-git.ts";
 import { onMacos, pathWithout, pathWithoutBwrap } from "./support/no-bwrap.ts";
@@ -7338,5 +7338,57 @@ if (mine()) test("a blocking review ends with one failure result, also when the 
     assert.equal(verdicts.length, "FAKE_LIVE_BODY" in edit ? 0 : 1, label);
     if ("FAKE_LIVE_BODY" in edit) assert.match(result.stdout, /^verdict: PR #73 description changed while kit pr was running/m, label);
     assert.equal(f.ghCalls("merge").length, 0, label);
+  }
+});
+
+if (mine()) test("the production preflight reads the machine itself and ignores an inherited resource fixture", t => {
+  const gib = 1024 ** 3;
+  for (const busy of [false, true]) {
+    const f = fixture(t), reviewers = join(f.dir, "reviewers.log"), fixtureFile = join(f.dir, "resources.json"), machine = join(f.dir, "machine.mjs");
+    // The machine kit pr sees, one level below its own reading code; the inherited fixture says the opposite.
+    writeFileSync(machine, `import fs from "node:fs";
+import os from "node:os";
+import { syncBuiltinESMExports } from "node:module";
+Object.defineProperty(process, "platform", { value: "linux" });
+const files = { "/proc/loadavg": "${busy ? "88.00" : "1.00"} 1.00 1.00 1/500 1\\n", "/proc/meminfo": "MemAvailable: ${20 * gib / 1024} kB\\n",
+  "/proc/pressure/memory": "some avg10=0.00 avg60=0.00 avg300=0.00 total=1\\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=1\\n",
+  "memory.stat": "anon 0\\n", "memory.high": "max\\n", "memory.max": "max\\n" };
+const read = fs.readFileSync;
+fs.readFileSync = (path, ...rest) => {
+  const name = String(path), key = name.startsWith("/sys/fs/cgroup/") ? name.split("/").at(-1) : name;
+  return Object.hasOwn(files, key) ? files[key] : read(path, ...rest);
+};
+fs.statfsSync = () => ({ type: 0xef53, bsize: 4096, bavail: ${500 * gib / 4096}, files: 1000000, ffree: 900000 });
+os.cpus = () => Array(16).fill({});
+syncBuiltinESMExports();
+`);
+    writeFileSync(fixtureFile, JSON.stringify({ ...healthyResourceSnapshot(), ...(busy ? {} : { load1: 999 }) }));
+    const report = JSON.stringify(cleanReview);
+    writeFileSync(join(f.bin, "claude"), `#!/usr/bin/env node
+require("node:fs").appendFileSync(${JSON.stringify(reviewers)}, "claude\\n");
+const model = process.argv[process.argv.indexOf("--model") + 1];
+console.log(JSON.stringify({ type: "result", result: ${report}, session_id: "s1", modelUsage: { [model]: {} } }));
+`, { mode: 0o755 });
+    writeFileSync(join(f.bin, "codex"), `#!/usr/bin/env node
+const { appendFileSync, writeFileSync } = require("node:fs"), args = process.argv;
+appendFileSync(${JSON.stringify(reviewers)}, "codex\\n");
+console.log("model: " + args[args.indexOf("-m") + 1]);
+writeFileSync(args[args.indexOf("-o") + 1], ${report});
+`, { mode: 0o755 });
+    const codexHome = join(f.dir, "codex");
+    mkdirSync(codexHome); writeFileSync(join(codexHome, "auth.json"), "{}\n");
+    const result = f.run(["--no-merge"], { KIT_PR_CALLS: "", KIT_REVIEW_RESOURCES: fixtureFile, NODE_OPTIONS: `--import=${pathToFileURL(machine).href}`,
+      CODEX_HOME: codexHome, ASE_KEY_GUARD: "off" });
+    assert.doesNotMatch(result.stdout + result.stderr, /999\.00/);
+    if (busy) {
+      assert.equal(result.status, 1, result.stdout + result.stderr);
+      assert.match(result.stdout, /^RESULT: fail review: review deferred for GM: high CPU load \(88\.00 on 16 cores/m);
+      assert.equal(f.calls().some(call => call.tool === "gh" || call.tool === "npm"), false, "stops before tests and GitHub");
+      assert.equal(existsSync(reviewers), false, "starts no reviewer");
+    } else {
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.deepEqual(readFileSync(reviewers, "utf8").trim().split("\n"), ["claude", "codex"]);
+      assert.equal(f.ghCalls("create").length, 1);
+    }
   }
 });
