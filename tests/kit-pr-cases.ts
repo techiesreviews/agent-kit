@@ -7538,3 +7538,16 @@ if (mine()) test("the wait receives the reviewed head and only unconditional wor
     assert.equal(wait?.reviewedHead, f.head);
   }
 });
+
+if (mine()) test("a push naming this source branch waits for checks and stops on failure", t => {
+  for (const paths of ["", "    paths: [src/**]\n"]) {
+    const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, {
+      workflows: `on:\n  push:\n    branches: [main,\n      feature/kit-pr]\n${paths}`,
+    });
+    const output = f.run([], { FAKE_FAIL: "wait" });
+    const wait = f.calls().find(call => call.tool === "fake-kit" && call.args[0] === "wait");
+    assert.equal(wait?.expectedWorkflows, paths ? "[]" : '[".github/workflows/ci.yml"]');
+    assert.equal(output.status, 1, output.stdout);
+    assert.ok(!f.ghCalls().some(call => call.args[1] === "merge"));
+  }
+});
