@@ -528,6 +528,9 @@ case "$1 $2" in
     [[ $3 == 42 && $4 == --json && $5 == headRefName,headRefOid ]]
     echo '{"headRefName":"feature/work","headRefOid":"${head}"}' ;;
   'workflow list')
+    if [[ $WAIT_MODE == duplicate && $* == *--all* ]]; then
+      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"active"},{"id":3,"name":"Plugin","state":"disabled_manually"}]'; exit
+    fi
     if [[ $WAIT_MODE == disabled && $* == *--all* ]]; then
       echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"disabled_manually"}]'; exit
     fi
@@ -548,7 +551,7 @@ case "$1 $2" in
       if [[ $WAIT_MODE == no-runs || ( $WAIT_MODE == sha-empty && $count -eq 1 ) ]]; then echo '[]'; else echo '[{"headBranch":"dev"}]'; fi
       exit
     fi
-    if [[ ( $WAIT_MODE == late || $WAIT_MODE == register ) && $* == *'--workflow 2 '* ]]; then
+    if [[ ( $WAIT_MODE == late || $WAIT_MODE == register || $WAIT_MODE == duplicate ) && $* == *'--workflow 2 '* ]]; then
       if [[ -n \${WAIT_EXTRA_POLL:-} && ! -f $WAIT_FIXTURE/extra ]]; then : > "$WAIT_FIXTURE/extra"; echo '[]'; exit; fi
       if [[ ! -f $WAIT_FIXTURE/late ]]; then : > "$WAIT_FIXTURE/late"; echo '[]'; exit; fi
       echo '[{"databaseId":11,"workflowName":"Plugin","headSha":"${head}","status":"completed","conclusion":"failure","url":"example"}]'; exit
@@ -925,6 +928,16 @@ test("CI says which mandatory workflow never reported", async t => {
 test("a required workflow switched off on GitHub does not block the other checks", async t => {
   const fixture = fakeGh(t, "disabled");
   const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
-  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 0, /green/);
+  const output = await run(t, ["ci", "--pr", "42", "--timeout", "1"], env);
+  result(output, 0, /green/);
+  assert.match(output.stdout, /Plugin is switched off on GitHub/);
   assert.doesNotMatch(fixture.calls(), /--workflow 2 /);
+});
+
+test("an active check still runs when a disabled workflow has the same name", async t => {
+  const fixture = fakeGh(t, "duplicate");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]', WAIT_EXTRA_POLL: "1" };
+  const output = await run(t, ["ci", "--pr", "42", "--timeout", "3"], env);
+  result(output, 1, /failed: Plugin/);
+  assert.doesNotMatch(output.stdout, /switched off/);
 });
