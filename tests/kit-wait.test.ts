@@ -527,7 +527,11 @@ case "$1 $2" in
   'pr view')
     [[ $3 == 42 && $4 == --json && $5 == headRefName,headRefOid ]]
     echo '{"headRefName":"feature/work","headRefOid":"${head}"}' ;;
-  'workflow list') echo '[{"id":1,"name":"Checks","state":"active"}]' ;;
+  'workflow list')
+    if [[ $WAIT_MODE == late ]]; then
+      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"active"}]'; exit
+    fi
+    echo '[{"id":1,"name":"Checks","state":"active"}]' ;;
   'run list')
     if [[ $* == *'--json headBranch'* ]]; then
       # Like GitHub, the commit filter matches only a full 40-character SHA: a short one finds no runs.
@@ -535,6 +539,10 @@ case "$1 $2" in
       count=$((count + 1)); printf '%s\\n' "$count" > "$WAIT_FIXTURE/count"
       if [[ $WAIT_MODE == no-runs || ( $WAIT_MODE == sha-empty && $count -eq 1 ) ]]; then echo '[]'; else echo '[{"headBranch":"dev"}]'; fi
       exit
+    fi
+    if [[ $WAIT_MODE == late && $* == *'--workflow 2 '* ]]; then
+      if [[ ! -f $WAIT_FIXTURE/late ]]; then : > "$WAIT_FIXTURE/late"; echo '[]'; exit; fi
+      echo '[{"databaseId":11,"workflowName":"Plugin","headSha":"${head}","status":"completed","conclusion":"failure","url":"example"}]'; exit
     fi
     sha=$old
     [[ $* != *"--commit $new"* ]] || sha=$new
@@ -859,3 +867,16 @@ for (const signal of ["SIGINT", "SIGTERM"] satisfies NodeJS.Signals[]) {
     result(await output, signal === "SIGINT" ? 130 : 143, /fail wait interrupted/);
   });
 }
+
+test("CI cannot use a different PR head in place of the reviewed one", async t => {
+  const fixture = fakeGh(t,"green");
+  const output = await run(t,["ci","--pr","42","--timeout","2"],{...fixture.env,KIT_PR_REVIEWED_HEAD:newer});
+  result(output,1,/head changed/);
+  assert.doesNotMatch(fixture.calls(),/run list/);
+});
+
+test("a fast green check does not hide a second workflow appearing on the next poll", async t => {
+  const fixture = fakeGh(t,"late");
+  const output = await run(t,["ci","--pr","42","--timeout","2"],fixture.env);
+  result(output,1,/failed: Plugin/);
+});
