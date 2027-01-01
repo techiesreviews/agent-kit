@@ -1033,3 +1033,28 @@ test("an older updater that already moved ahead makes the interrupted switch obs
   assert.equal(k.link("previous"), a);
   assert.equal(existsSync(join(k.data,".switch")), false);
 });
+
+test("an interrupted switch finishes after writing previous but before moving current", t => {
+  const k = kitRepo(t);
+  const first = k.publish("first");
+  assert.equal(k.run().status, 0);
+  const next = k.publish("next");
+  const bin = join(k.directory, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin,"mv"), `#!/bin/bash
+if [[ \${!#} == */current ]]; then exit 17; fi
+exec /bin/mv "$@"
+`, {mode:0o755});
+  const stop = {PATH:bin+":"+process.env.PATH};
+  assert.notEqual(k.run([],stop).status, 0);
+  assert.equal(k.link("current"), first);
+  assert.equal(k.run().status, 0);
+  assert.equal(k.link("current"), next);
+  assert.equal(k.link("previous"), first);
+  assert.notEqual(k.run(["--previous"],stop).status, 0);
+  assert.equal(k.link("current"), next);
+  assert.equal(k.run().status, 0);
+  assert.equal(k.link("current"), first);
+  assert.equal(k.link("previous"), next);
+  assert.equal(readFileSync(join(k.data,"held"),"utf8").trim(), next);
+});

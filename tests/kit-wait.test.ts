@@ -920,6 +920,8 @@ test("only unconditional PR workflows for this base are expected", async () => {
   assert.equal(selected("releases?", "releasex"), false);
   assert.equal(selected("release\\+", "release+"), true);
   assert.equal(selected("releases/**-alpha", "releases/next/v1-alpha"), true);
+  assert.equal(expectedWorkflow("on:\n  pull_request:\n    types: [opened, synchronize, reopened]\n    branches: [main]\n", "dev"), false);
+  assert.equal(expectedWorkflow("on:\n  pull_request:\n    branches: [dev]\n    types: [opened, reopened]\n", "dev"), false);
   const header = "name: Plugin\non:\n  pull_request:\n";
   assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), true);
   assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), false);
@@ -976,6 +978,9 @@ for (const workflow of [
   'on:\n  { pull_request: {} }\njobs: {}\n',
   'on:\n  [push, pull_request]\njobs: {}\n',
   'on:\n  pull_request: {\n    branches: [main, dev]\n  }\njobs: {}\n',
+  'on:\n  pull_request:\n    types: [opened, synchronize, reopened]\n',
+  'on:\n  pull_request:\n    types:\n      - opened\n      - reopened\n      - synchronize\n    branches: [dev]\n',
+  'on: { pull_request: { branches: [dev], types: [opened, synchronize, reopened, labeled] } }\n',
   'on: { pull_request: {} }\n',
   "on: { pull_request: { branches: ['de+vx?'] } }\n",
   "on:\n  pull_request:\n    branches: ['d[e]+v']\n",
