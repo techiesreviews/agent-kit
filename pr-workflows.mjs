@@ -1,5 +1,3 @@
-import { posix } from "node:path";
-
 /** A YAML list or scalar as plain strings: `[main, 'dev']`, `main`, or nothing. */
 const yamlList = value => {
   const text = value.trim();
@@ -55,13 +53,39 @@ function workflowHeader(text) {
   return { inline, block: block.filter(line => line.trim()) };
 }
 
+// GitHub's ? and + repeat the preceding character or range. Its ** can
+// cross a slash even within a word. Keep the possible positions after
+// each token, so patterns with many wildcards never need backtracking.
+function branchMatches(pattern, base) {
+  const chars = Array.from(base);
+  let positions = new Set([0]);
+  for (const [part] of pattern.matchAll(/\\.|\*\*\/|\*\*|\*|(?:\[[A-Za-z0-9-]+\]|.)(?:[?+])?/gu)) {
+    const star = part.startsWith("*");
+    const repeat = !star && !part.startsWith("\\") && part.length > 1 && /[?+]$/.test(part) ? part.at(-1) : "";
+    const value = repeat ? part.slice(0, -1) : part.replace(/^\\/, "");
+    const range = /^\[[A-Za-z0-9-]+\]$/.test(value) ? new RegExp(value) : null;
+    const next = new Set(star || repeat === "?" ? positions : []);
+    // Extending positions while iterating also checks the next repetition.
+    for (const i of positions) {
+      if (i === chars.length) continue;
+      const matches = star ? part !== "*" || chars[i] !== "/" : range ? range.test(chars[i]) : value === chars[i];
+      if (!matches) continue;
+      if (part !== "**/" || chars[i] === "/") next.add(i + 1);
+      if (star || repeat === "+") positions.add(i + 1);
+    }
+    positions = next;
+    if (!positions.size) return false;
+  }
+  return positions.has(chars.length);
+}
+
 function includesBase(branches, base) {
   // Branch names use slashes even on Windows. The last matching pattern
   // decides, so a later positive match can include an excluded branch.
   let included = false;
   for (const branch of branches) {
     const exclude = branch.startsWith("!");
-    if (posix.matchesGlob(base, exclude ? branch.slice(1) : branch)) included = !exclude;
+    if (branchMatches(exclude ? branch.slice(1) : branch, base)) included = !exclude;
   }
   return included;
 }
