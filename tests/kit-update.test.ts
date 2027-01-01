@@ -973,11 +973,11 @@ test("an unreadable switch gives a clear failure and does not block the next upd
   const head = k.publish("first");
   assert.equal(k.run().status, 0);
   for (const invalid of ["garbage", "garbage\n"]) {
-  writeFileSync(join(k.data, ".switch"), invalid);
-  const attempt = k.run();
-  assert.notEqual(attempt.status, 0);
-  assert.match(attempt.stdout, /RESULT: fail update .*switch/);
-  assert.ok(readdirSync(k.data).some(name => name.startsWith(".switch.invalid.")));
+    writeFileSync(join(k.data, ".switch"), invalid);
+    const attempt = k.run();
+    assert.notEqual(attempt.status, 0);
+    assert.match(attempt.stdout, /RESULT: fail update .*switch/);
+    assert.ok(readdirSync(k.data).some(name => name.startsWith(".switch.invalid.")));
   }
   assert.equal(k.link("current"), head);
   assert.equal(k.run().status, 0);
