@@ -38,18 +38,38 @@ function pushRunsOnBranches(filters) {
 
 const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text)).map(([key, value]) => [key, yamlList(value)]));
 
-function workflowHeader(text) {
+function workflowHeader(text, foldFilters = false) {
   const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
   if (start < 0) return { inline: "", block: [] };
-  let inline = lines[start].replace(/^["']?on["']?\s*:/, "").trim();
-  const block = [];
-  for (const line of lines.slice(start + 1)) {
-    if (line.trim() && !/^\s/.test(line)) break;
-    if (line.trim()) block.push(line);
+  // A flow list or mapping is one value, even when its closing bracket
+  // is back at the left margin. Fold it before testing indentation.
+  let index = start;
+  function value(line) {
+    if (!/^(?:[^:]+:\s*)?[[{]/.test(line.trim())) return line;
+    let depth = 0, part = line;
+    for (;;) {
+      const plain = part.replace(/'(?:''|[^'])*'|"(?:\\.|[^"\\])*"/g, "");
+      for (const char of plain) {
+        if ("[{".includes(char)) depth++;
+        if ("]}".includes(char)) depth--;
+      }
+      if (depth <= 0 || index + 1 >= lines.length) return line;
+      part = lines[++index].trim();
+      line += " " + part;
+    }
   }
-  if (inline.startsWith("[") || inline.startsWith("{")) {
-    inline = [inline, ...block.map(line => line.trim())].join(" ");
+  let inline = value(lines[start].replace(/^["']?on["']?\s*:/, "").trim());
+  const block = [];
+  if (!inline) {
+    while (++index < lines.length) {
+      const line = lines[index];
+      if (!line.trim()) continue;
+      if (!/^\s|^-\s/.test(line)) break;
+      // Keep the existing conservative push check for split branch lists.
+      block.push(foldFilters || !block.length ? value(line) : line);
+    }
+    if (/^\s*[[{]/.test(block[0] ?? "")) inline = block[0].trim();
   }
   return { inline, block };
 }
@@ -106,7 +126,7 @@ function expectedInline(value, base) {
 // A path or event filter can leave no run to wait for. Only insist on
 // workflows that always run on pull requests to this destination.
 export function expectedWorkflow(text, base) {
-  const { inline, block } = workflowHeader(text);
+  const { inline, block } = workflowHeader(text, true);
   if (inline.startsWith("{")) return expectedInline(flowMapping(inline).pull_request, base);
   if (inline) return yamlList(inline).includes("pull_request");
   if (block[0]?.trim().startsWith("-") && block.some(line => /^\s*-\s+["']?pull_request["']?\s*$/.test(line))) return true;
