@@ -176,8 +176,12 @@ remove() { chmod -R u+w -- "$1" 2>/dev/null || :; rm -rf -- "$1"; }
 # switch after an interruption, including the hold on a rolled-back kit.
 finish_switch() {
   local next old hold
-  read -r next old hold < "$data/.switch"
-  [[ $next =~ ^[0-9a-f]{40}$ && $old =~ ^[0-9a-f]{40}$ && ( $hold == yes || $hold == no ) ]] || return 1
+  if ! read -r next old hold < "$data/.switch" ||
+     ! [[ $next =~ ^[0-9a-f]{40}$ && $old =~ ^[0-9a-f]{40}$ && ( $hold == yes || $hold == no ) ]]; then
+    mv -T -- "$data/.switch" "$data/.switch.invalid.$$"
+    kit_result fail "update could not read the interrupted switch. Kept its record in $data/.switch.invalid.$$"
+    exit 1
+  fi
   link current "$next"
   link previous "$old"
   touch -- "$data/$old" 2>/dev/null || :
@@ -185,6 +189,10 @@ finish_switch() {
   rm -f -- "$data/.switch"
 }
 switch_to() {
+  if [[ ! $1 =~ ^[0-9a-f]{40}$ || ( -n $current && ! $current =~ ^[0-9a-f]{40}$ ) ]]; then
+    kit_result fail "update cannot switch kits because a link does not name a commit"
+    exit 1
+  fi
   if [[ -z $current || $current == "$1" ]]; then
     link current "$1"
     if [[ $2 == no ]]; then rm -f -- "$data/held"; fi
