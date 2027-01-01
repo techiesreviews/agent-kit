@@ -1091,7 +1091,7 @@ async function main(args) {
       let active = false;
       for (const file of files) {
         const text = await git("ci", ["show", `HEAD:${file}`]);
-        if (!runsOnPullRequests(text)) continue;
+        if (!runsOnPullRequests(text, branch)) continue;
         active = true;
         if (expectedWorkflow(text, flags.base, branch)) expected.add(file);
       }
