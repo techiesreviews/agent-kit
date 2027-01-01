@@ -42,15 +42,16 @@ function workflowHeader(text) {
   const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
   if (start < 0) return { inline: "", block: [] };
-  const inline = lines[start].replace(/^["']?on["']?\s*:/, "").trim();
-  let block = [];
-  if (!inline) {
-    for (const line of lines.slice(start + 1)) {
-      if (line.trim() && !/^\s/.test(line)) break;
-      block.push(line);
-    }
+  let inline = lines[start].replace(/^["']?on["']?\s*:/, "").trim();
+  const block = [];
+  for (const line of lines.slice(start + 1)) {
+    if (line.trim() && !/^\s/.test(line)) break;
+    if (line.trim()) block.push(line);
   }
-  return { inline, block: block.filter(line => line.trim()) };
+  if (inline.startsWith("[") || inline.startsWith("{")) {
+    inline = [inline, ...block.map(line => line.trim())].join(" ");
+  }
+  return { inline, block };
 }
 
 // GitHub's ? and + repeat the preceding character or range. Its ** can
@@ -113,13 +114,14 @@ export function expectedWorkflow(text, base) {
   const index = block.findIndex(line => trigger.test(line));
   if (index < 0) return false;
   const value = trigger.exec(block[index])[1];
-  if (value) return expectedInline(value, base);
   const filters = [];
   for (const line of block.slice(index + 1)) {
     if (line.search(/\S/) <= block[index].search(/\S/)) break;
     filters.push(line.trim());
   }
+  if (value) return expectedInline([value, ...filters].join(" "), base);
   if (!filters.length) return true;
+  filters[0] = filters[0].replace(/^["']?(branches(?:-ignore)?)["']?\s*:/, "$1:");
   const key = filters[0].startsWith("branches-ignore:") ? "branches-ignore:" : "branches:";
   if (!filters[0].startsWith(key)) return false;
   let branchList = filters[0].slice(key.length).trim();
