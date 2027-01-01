@@ -541,6 +541,7 @@ case "$1 $2" in
       exit
     fi
     if [[ $WAIT_MODE == late && $* == *'--workflow 2 '* ]]; then
+      if [[ -n \${WAIT_EXTRA_POLL:-} && ! -f $WAIT_FIXTURE/extra ]]; then : > "$WAIT_FIXTURE/extra"; echo '[]'; exit; fi
       if [[ ! -f $WAIT_FIXTURE/late ]]; then : > "$WAIT_FIXTURE/late"; echo '[]'; exit; fi
       echo '[{"databaseId":11,"workflowName":"Plugin","headSha":"${head}","status":"completed","conclusion":"failure","url":"example"}]'; exit
     fi
@@ -879,4 +880,20 @@ test("a fast green check does not hide a second workflow appearing on the next p
   const fixture = fakeGh(t,"late");
   const output = await run(t,["ci","--pr","42","--timeout","2"],fixture.env);
   result(output,1,/failed: Plugin/);
+});
+
+test("a named workflow for this PR must report even after two identical green polls", async t => {
+  const fixture = fakeGh(t, "late");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]', WAIT_EXTRA_POLL: "1" };
+  const output = await run(t, ["ci", "--pr", "42", "--timeout", "2"], env);
+  result(output, 1, /failed: Plugin/);
+});
+
+test("only unconditional PR workflows for this base are expected by name", async () => {
+  const { expectedWorkflow } = await import("../pr-workflows.mjs");
+  const header = "name: Plugin\non:\n  pull_request:\n";
+  assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), "Plugin");
+  assert.equal(expectedWorkflow(header + "    paths: [src/**]\n", "dev"), undefined);
+  assert.equal(expectedWorkflow(header + "    branches: [main]\n", "dev"), undefined);
+  assert.equal(expectedWorkflow("name: Checks\non: [pull_request, push]\n", "dev"), "Checks");
 });
