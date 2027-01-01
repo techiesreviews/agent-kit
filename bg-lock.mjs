@@ -124,7 +124,9 @@ function recover(path, found, between, clearing) {
   }
 }
 
-async function fileLock(path, name, { between, clearing } = {}) {
+// The review ledger also takes this lock from synchronous code. A busy
+// lock returns null so the caller can wait or report the busy job.
+export function tryFileLock(path, { between, clearing, keepLive = false } = {}) {
   const token = `${process.pid} ${randomUUID()}\n`;
   // The lock is never waited for, like flock --nonblock: it is made, or refused as busy. A few tries cover a lock
   // released or taken over while this one looks at it.
@@ -132,17 +134,26 @@ async function fileLock(path, name, { between, clearing } = {}) {
     try { writeFileSync(path, token, { flag: "wx" }); }
     catch (error) {
       if (error.code !== "EEXIST") throw error;
-      const found = look(path);
+      let found;
+      try { found = look(path); }
+      catch (readError) {
+        if (readError.code === "EISDIR") return null; // An older review ledger lock.
+        throw readError;
+      }
+      if (keepLive && found) {
+        const owner = Number(/^(\d+) /.exec(found.text)?.[1]);
+        if (Number.isSafeInteger(owner) && owner > 0 && pidAlive(owner)) return null;
+      }
       if (found && (!isStale(found) || !recover(path, found, between, clearing))) break;
       continue;
     }
     // Only a lock still holding this token is removed, never one another process took over.
-    return async () => {
+    return () => {
       try { if (readFileSync(path, "utf8") === token) rmSync(path, { force: true }); }
       catch (error) { if (error.code !== "ENOENT") throw error; }
     };
   }
-  throw new Error(`bg ${name} is busy; retry after its current operation`);
+  return null;
 }
 
 /**
@@ -155,5 +166,7 @@ async function fileLock(path, name, { between, clearing } = {}) {
  */
 export async function bgLock(path, name, { platform = process.platform, env = process.env, between, clearing } = {}) {
   const kind = bgLockKind(platform, env);
-  return { kind, release: kind === "file" ? await fileLock(path, name, { between, clearing }) : await flockLock(path, name) };
+  const release = kind === "file" ? tryFileLock(path, { between, clearing }) : await flockLock(path, name);
+  if (!release) throw new Error(`bg ${name} is busy; retry after its current operation`);
+  return { kind, release };
 }
