@@ -528,6 +528,11 @@ case "$1 $2" in
     [[ $3 == 42 && $4 == --json && $5 == headRefName,headRefOid ]]
     echo '{"headRefName":"feature/work","headRefOid":"${head}"}' ;;
   'workflow list')
+    if [[ $WAIT_MODE == register ]]; then
+      if [[ ! -f $WAIT_FIXTURE/first ]]; then : > "$WAIT_FIXTURE/first"
+      elif [[ ! -f $WAIT_FIXTURE/second ]]; then : > "$WAIT_FIXTURE/second"
+      else WAIT_MODE=late; fi
+    fi
     if [[ $WAIT_MODE == late ]]; then
       echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"active"}]'; exit
     fi
@@ -540,7 +545,7 @@ case "$1 $2" in
       if [[ $WAIT_MODE == no-runs || ( $WAIT_MODE == sha-empty && $count -eq 1 ) ]]; then echo '[]'; else echo '[{"headBranch":"dev"}]'; fi
       exit
     fi
-    if [[ $WAIT_MODE == late && $* == *'--workflow 2 '* ]]; then
+    if [[ ( $WAIT_MODE == late || $WAIT_MODE == register ) && $* == *'--workflow 2 '* ]]; then
       if [[ -n \${WAIT_EXTRA_POLL:-} && ! -f $WAIT_FIXTURE/extra ]]; then : > "$WAIT_FIXTURE/extra"; echo '[]'; exit; fi
       if [[ ! -f $WAIT_FIXTURE/late ]]; then : > "$WAIT_FIXTURE/late"; echo '[]'; exit; fi
       echo '[{"databaseId":11,"workflowName":"Plugin","headSha":"${head}","status":"completed","conclusion":"failure","url":"example"}]'; exit
@@ -891,9 +896,25 @@ test("a named workflow for this PR must report even after two identical green po
 
 test("only unconditional PR workflows for this base are expected by name", async () => {
   const { expectedWorkflow } = await import("../pr-workflows.mjs");
+  assert.equal(expectedWorkflow("name: Checks\non: pull_request\n", "dev"), "Checks");
+  assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), undefined);
   const header = "name: Plugin\non:\n  pull_request:\n";
   assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), "Plugin");
+  assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), undefined);
+  assert.equal(expectedWorkflow(header + "    branches:\n      - main\n", "dev"), undefined);
   assert.equal(expectedWorkflow(header + "    paths: [src/**]\n", "dev"), undefined);
   assert.equal(expectedWorkflow(header + "    branches: [main]\n", "dev"), undefined);
   assert.equal(expectedWorkflow("name: Checks\non: [pull_request, push]\n", "dev"), "Checks");
+});
+
+test("a new required workflow may not even be listed on the first two polls", async t => {
+  const fixture = fakeGh(t, "register");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
+  result(await run(t, ["ci", "--pr", "42", "--timeout", "3"], env), 1, /failed: Plugin/);
+});
+
+test("CI says which mandatory workflow never reported", async t => {
+  const fixture = fakeGh(t, "green");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
+  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 1, /timed out.*Plugin/);
 });
