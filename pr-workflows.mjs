@@ -111,16 +111,21 @@ function includesBase(branches, base) {
   return included;
 }
 
+function requiredForBase(filters, base) {
+  const events = ["opened", "synchronize", "reopened"];
+  return Object.entries(filters).every(([key, values]) => {
+    if (key === "types") return events.every(event => values.includes(event));
+    if (key === "branches") return includesBase(values, base);
+    if (key === "branches-ignore") return !includesBase(values, base);
+    return false;
+  });
+}
+
 // An event with an empty mapping has the same trigger as a bare event.
 function expectedInline(value, base) {
   if (value === undefined) return false;
   if (value === "" || value === "null" || value === "~") return true;
-  if (!value.startsWith("{") || !value.endsWith("}")) return false;
-  const filters = flowFilters(value);
-  if (!Object.keys(filters).length) return true;
-  if (Object.keys(filters).length !== 1) return false;
-  if (filters["branches-ignore"]) return !includesBase(filters["branches-ignore"], base);
-  return Boolean(filters.branches && includesBase(filters.branches, base));
+  return value.startsWith("{") && value.endsWith("}") && requiredForBase(flowFilters(value), base);
 }
 
 // A path or event filter can leave no run to wait for. Only insist on
@@ -140,24 +145,18 @@ export function expectedWorkflow(text, base) {
     filters.push(line.trim());
   }
   if (value) return expectedInline([value, ...filters].join(" "), base);
-  if (!filters.length) return true;
-  filters[0] = filters[0].replace(/^["']?(branches(?:-ignore)?)["']?\s*:/, "$1:");
-  const key = filters[0].startsWith("branches-ignore:") ? "branches-ignore:" : "branches:";
-  if (!filters[0].startsWith(key)) return false;
-  let branchList = filters[0].slice(key.length).trim();
-  if (filters.length > 1) {
-    const rest = filters.slice(1);
-    if (!branchList && rest.every(line => /^-\s+/.test(line))) {
-      branchList = "[" + rest.map(line => line.slice(1).trim()).join(",") + "]";
-    } else if (branchList.startsWith("[")) {
-      branchList = filters.join(" ").slice(key.length).trim();
-      // A quoted branch pattern may contain its own range brackets.
-      const unquoted = branchList.replace(/'(?:''|[^'])*'|"(?:\\.|[^"\\])*"/g, "");
-      if (!/^\[[^\]]*\]$/.test(unquoted)) return false;
+  const settings = {};
+  let key;
+  for (const line of filters) {
+    const entry = /^["']?([\w-]+)["']?\s*:\s*(.*)$/.exec(line);
+    if (entry) {
+      key = entry[1];
+      settings[key] = yamlList(entry[2]);
+    } else if (key && /^-\s+/.test(line)) {
+      settings[key].push(...yamlList(line.slice(1)));
     } else return false;
   }
-  const matched = includesBase(yamlList(branchList), base);
-  return key === "branches:" ? matched : !matched;
+  return requiredForBase(settings, base);
 }
 
 /**
