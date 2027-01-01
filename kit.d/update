@@ -182,10 +182,17 @@ finish_switch() {
     kit_result fail "update could not read the interrupted switch. Kept its record in $data/.switch.invalid.$$"
     exit 1
   fi
-  link current "$next"
+  # An older updater runs as soon as current moves. It only understands
+  # previous and held, so publish both of those before handing over.
+  # If that updater has already moved on, never replay a stale switch.
+  if [[ $(target current) != "$old" ]]; then
+    rm -f -- "$data/.switch"
+    return
+  fi
   link previous "$old"
   touch -- "$data/$old" 2>/dev/null || :
   if [[ $hold == yes ]]; then printf '%s\n' "$old" > "$data/held"; else rm -f -- "$data/held"; fi
+  link current "$next"
   rm -f -- "$data/.switch"
 }
 switch_to() {
