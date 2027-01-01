@@ -900,17 +900,18 @@ test("a named workflow for this PR must report even after two identical green po
   result(output, 1, /failed: Plugin/);
 });
 
-test("only unconditional PR workflows for this base are expected by name", async () => {
+test("only unconditional PR workflows for this base are expected", async () => {
   const { expectedWorkflow } = await import("../pr-workflows.mjs");
-  assert.equal(expectedWorkflow("name: Checks\non: pull_request\n", "dev"), "Checks");
-  assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), "Special");
+  assert.equal(expectedWorkflow("name: Checks\non: pull_request\n", "dev"), true);
+  assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), true);
+  assert.equal(expectedWorkflow("on: pull_request\n", "dev"), true);
   const header = "name: Plugin\non:\n  pull_request:\n";
-  assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), "Plugin");
-  assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), undefined);
-  assert.equal(expectedWorkflow(header + "    branches:\n      - main\n", "dev"), undefined);
-  assert.equal(expectedWorkflow(header + "    paths: [src/**]\n", "dev"), undefined);
-  assert.equal(expectedWorkflow(header + "    branches: [main]\n", "dev"), undefined);
-  assert.equal(expectedWorkflow("name: Checks\non: [pull_request, push]\n", "dev"), "Checks");
+  assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), true);
+  assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), false);
+  assert.equal(expectedWorkflow(header + "    branches:\n      - main\n", "dev"), false);
+  assert.equal(expectedWorkflow(header + "    paths: [src/**]\n", "dev"), false);
+  assert.equal(expectedWorkflow(header + "    branches: [main]\n", "dev"), false);
+  assert.equal(expectedWorkflow("name: Checks\non: [pull_request, push]\n", "dev"), true);
 });
 
 test("a new required workflow may not even be listed on the first two polls", async t => {

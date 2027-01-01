@@ -290,7 +290,7 @@ async function wait(config) {
             reported.add(name);
           }
           // A new workflow can be absent from GitHub's list until it first starts.
-          missing = expected.filter(name => !disabled.has(name) && !runs.some(run => run.headSha === head && run.workflowName === name));
+          missing = expected.filter(name => !disabled.has(name) && !runs.some(run => run.headSha === head && run.workflowPath === name));
           const summary = summarizeRuns(runs, head);
           // Summary owns run selection; pair its failure IDs with cancellation metadata.
           const cancelled = runs.some((run) => summary.failedRunIds.includes(run.databaseId) && run.conclusion === "cancelled");

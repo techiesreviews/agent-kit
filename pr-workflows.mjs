@@ -41,7 +41,7 @@ const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text))
 function workflowHeader(text) {
   const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
-  if (start < 0) return { lines, inline: "", block: [] };
+  if (start < 0) return { inline: "", block: [] };
   const inline = lines[start].replace(/^["']?on["']?\s*:/, "").trim();
   let block = [];
   if (!inline) {
@@ -50,27 +50,23 @@ function workflowHeader(text) {
       block.push(line);
     }
   }
-  return { lines, inline, block: block.filter(line => line.trim()) };
+  return { inline, block: block.filter(line => line.trim()) };
 }
 
-// Only insist on a name when this workflow runs for every PR to the
-// destination. A path filter, for example, can leave no run to wait for.
+// A path or event filter can leave no run to wait for. Only insist on
+// workflows that always run on pull requests to this destination.
 export function expectedWorkflow(text, base) {
-  const { lines, inline, block } = workflowHeader(text);
-  const name = lines.find(line => /^name\s*:/.test(line))?.replace(/^name\s*:/, "").trim();
-  if (!name) return;
-  const title = name.replace(/^(["'])(.*)\1$/, "$2");
-  if (!title || /^[|>&*!]/.test(title)) return;
-  if (inline) return yamlList(inline).includes("pull_request") ? title : undefined;
+  const { inline, block } = workflowHeader(text);
+  if (inline) return yamlList(inline).includes("pull_request");
   const index = block.findIndex(line => /^\s+pull_request:\s*$/.test(line));
-  if (index < 0) return;
+  if (index < 0) return false;
   const filters = [];
   for (const line of block.slice(index + 1)) {
     if (line.search(/\S/) <= block[index].search(/\S/)) break;
     filters.push(line.trim());
   }
-  if (!filters.length) return title;
-  if (!filters[0].startsWith("branches:")) return;
+  if (!filters.length) return true;
+  if (!filters[0].startsWith("branches:")) return false;
   let branchList = filters[0].slice("branches:".length).trim();
   if (filters.length > 1) {
     const rest = filters.slice(1);
@@ -78,11 +74,11 @@ export function expectedWorkflow(text, base) {
       branchList = "[" + rest.map(line => line.slice(1).trim()).join(",") + "]";
     } else if (branchList.startsWith("[") && !branchList.includes("]") && rest.at(-1).endsWith("]")) {
       branchList = filters.join(" ").slice("branches:".length).trim();
-      if (branchList.indexOf("]") !== branchList.length - 1) return;
-    } else return;
+      if (branchList.indexOf("]") !== branchList.length - 1) return false;
+    } else return false;
   }
   const branches = yamlList(branchList);
-  if (branches.includes(base) && !branches.some(branch => branch.startsWith("!"))) return title;
+  return branches.includes(base) && !branches.some(branch => branch.startsWith("!"));
 }
 
 /**
