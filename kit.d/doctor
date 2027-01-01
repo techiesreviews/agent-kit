@@ -381,13 +381,16 @@ copy_home() {
     [[ ${entry##*/} != .scratch ]] || continue
     cp -R -- "$entry" "$copy/" || return 1
   done
+  mkdir -p -- "$project/scripts/agents" && cp -- "$copy/kit" "$project/scripts/agents/kit"
 }
 # Without Node 24 the copy is not started (the check below says it skipped): there this worktree would be an
 # ordinary PATH folder, so its lookup could run a node planted in it (TOOLS-412).
 if (( node_status != 0 )); then
   code=1
-elif ! copy_home 2>/dev/null || ! mkdir -p -- "$project/scripts/agents" || ! cp -- "$copy/kit" "$project/scripts/agents/kit" 2>/dev/null; then
-  code=1 output="cannot copy $home"
+elif ! reason=$(copy_home 2>&1); then
+  # Keep a multi-line system error on the single kit home line, even in quiet mode.
+  reason=${reason//[$'\r\n']/ }
+  code=1 output="cannot copy $home${reason:+: $reason}"
 else
   # A machine copy is read-only (kit update); the copy is not.
   chmod -R u+w -- "$copy"
@@ -408,7 +411,7 @@ fi
 # can come out reordered and keep the gate: the check refuses when unsure.
 version_failed_alike() {
   local help_code seen front="RESULT: fail version exited $code without a RESULT line"
-  [[ -n $version_index && $output != 'cannot copy '* ]] || return 1
+  [[ -n $version_index ]] || return 1
   help_code=$(< "$help_dir/$version_index.code")
   if (( help_code == 124 || help_code == 137 )); then (( code == 124 || code == 137 )); return; fi
   (( help_code != 0 && code == help_code )) || return 1
@@ -426,6 +429,8 @@ if (( node_status != 0 )); then
   pass 'kit home' 'skipped (Node >=24 not found)'
 elif (( code == 0 )) && [[ $last == 'RESULT: ok version '* ]]; then
   pass 'kit home' "a copy of $home runs kit version for a project with only its settings and front door"
+elif [[ $output == 'cannot copy '* ]]; then
+  fail 'kit home' "a copy of $home fails kit version: $last" 'check the kit files and the temporary folder'
 elif [[ $skip_help == true ]] && version_failed_alike; then
   # The copy fails only through the broken version command, so this follows the help skip: the builder repairs both.
   skipped+=('kit home')
