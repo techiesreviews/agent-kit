@@ -922,6 +922,10 @@ test("only unconditional PR workflows for this base are expected", async () => {
   assert.equal(selected("releases/**-alpha", "releases/next/v1-alpha"), true);
   assert.equal(expectedWorkflow("on:\n  pull_request:\n    types: [opened, synchronize, reopened]\n    branches: [main]\n", "dev"), false);
   assert.equal(expectedWorkflow("on:\n  pull_request:\n    branches: [dev]\n    types: [opened, reopened]\n", "dev"), false);
+  assert.equal(expectedWorkflow("on: push\n", "dev", "feature/work"), true);
+  assert.equal(expectedWorkflow("on:\n  push:\n    branches: [main]\n", "dev", "feature/work"), false);
+  assert.equal(expectedWorkflow("on:\n  push:\n    branches: ['feature/**']\n    paths: [src/**]\n", "dev", "feature/work"), false);
+  assert.equal(expectedWorkflow("on:\n  push:\n    tags: ['v*']\n", "dev", "feature/work"), false);
   const header = "name: Plugin\non:\n  pull_request:\n";
   assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), true);
   assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), false);
@@ -981,6 +985,7 @@ for (const workflow of [
   'on:\n  pull_request:\n    types: [opened, synchronize, reopened]\n',
   'on:\n  pull_request:\n    types:\n      - opened\n      - reopened\n      - synchronize\n    branches: [dev]\n',
   'on: { pull_request: { branches: [dev], types: [opened, synchronize, reopened, labeled] } }\n',
+  "on:\n  push:\n    branches: [main,\n      'feature/**']\n",
   'on: { pull_request: {} }\n',
   "on: { pull_request: { branches: ['de+vx?'] } }\n",
   "on:\n  pull_request:\n    branches: ['d[e]+v']\n",
@@ -994,7 +999,7 @@ for (const workflow of [
   test("a delayed failure still blocks a PR for " + workflow.trim().replaceAll("\n", " "), async t => {
     const { expectedWorkflow } = await import("../pr-workflows.mjs");
     const fixture = fakeGh(t, "register");
-    const names = [".github/workflows/ci.yml", expectedWorkflow(workflow, "dev") && ".github/workflows/plugin.yml"].filter(Boolean);
+    const names = [".github/workflows/ci.yml", expectedWorkflow(workflow, "dev", "feature/work") && ".github/workflows/plugin.yml"].filter(Boolean);
     const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: JSON.stringify(names) };
     result(await run(t, ["ci", "--pr", "42", "--timeout", "3"], env), 1, /failed: Plugin/);
   });

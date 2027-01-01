@@ -808,7 +808,8 @@ if (mine()) test("only a workflow that runs for a PR branch is CI to wait for; d
     ["on:\n  push:\n    paths-ignore: [docs/**]\n", true],
     ["on:\n  push:\n    branches: []\n", true],
     ["on:\n  push:\n    branches-ignore: [main]\n    tags: [v*]\n", true],
-    ["on:\n  push:\n    branches: [\n      main ]\n", true], // A flow list over lines is not read: waiting is the safe answer.
+    ["on:\n  push:\n    branches: [\n      main ]\n", false],
+    ["on:\n  push:\n    branches: [main,\n      'feature/**']\n", true],
     ["on:\n  push:\n    branches: [ke-+]\n", true],
     ["on: { push: { branches: [main] }, schedule: [{ cron: '0 3 * * 1' }] }\n", false],
     ...editorWorkflows,
