@@ -101,7 +101,8 @@ async function wrapper(kind, directory, cwd, command) {
     }
     child = gatedSpawn(process.execPath, [process.argv[1], "--command", directory, cwd, ...command], ["ignore", "inherit", "inherit"], member => {
       writeFileSync(join(directory, "members"), JSON.stringify({ started, members: [member] }));
-      writeFileSync(join(directory, "pid.tmp"), `${process.pid}\n`);
+      // The launcher revokes permission by removing this file on timeout.
+      // The rename must win before the command receives its handoff.
       renameSync(join(directory, "pid.tmp"), join(directory, "pid"));
     });
   }
@@ -280,6 +281,7 @@ async function start(config, directory) {
   try {
     child = gatedSpawn(program, argv, ["ignore", fd, fd], launch => {
       launched = launch;
+      writeFileSync(join(directory, "pid.tmp"), `${launch.pid}\n`);
       writeFileSync(join(directory, "launch.tmp"), JSON.stringify(launch));
       renameSync(join(directory, "launch.tmp"), join(directory, "launch"));
     }, windows ? { detached: true } : {});
@@ -291,8 +293,11 @@ async function start(config, directory) {
   const deadline = Date.now() + (windows ? 15000 : 5000);
   while (!existsSync(join(directory, "pid"))) {
     if (failure) throw failure;
-    if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline)
+    if (child.exitCode !== null || child.signalCode !== null || Date.now() >= deadline) {
+      rmSync(join(directory, "pid.tmp"), { force: true });
+      if (existsSync(join(directory, "pid"))) break;
       throw new Error(`bg ${config.name} wrapper failed to start; see ${log}`);
+    }
     await delay(10);
   }
   const job = kitJob(directory);
