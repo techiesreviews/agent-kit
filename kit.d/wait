@@ -199,6 +199,7 @@ async function wait(config) {
   };
   const expected = options.pr ? JSON.parse(process.env.KIT_PR_EXPECTED_WORKFLOWS || "[]") : [];
   let missing = [];
+  const reported = new Set();
   const timeoutMessage = () => `${kind} ${label}${kind === "ci" ? ` ${head.slice(0, 7) || "unknown"}` : kind === "pid" ? " still running," : ""} timed out after ${options.timeout ?? "30m"}` +
     (missing.length ? ` waiting for ${missing.join(", ")}` : "");
   let ghEnv; // Only the waits that call gh work out origin's repo.
@@ -284,6 +285,10 @@ async function wait(config) {
           if (!head) head = await resolveHead();
           const disabled = new Set();
           const runs = await latestWorkflowRuns(gh, branch, head, expected.length ? disabled : undefined);
+          for (const name of expected) if (disabled.has(name) && !reported.has(name)) {
+            console.log(`${name} is switched off on GitHub and will not run.`);
+            reported.add(name);
+          }
           // A new workflow can be absent from GitHub's list until it first starts.
           missing = expected.filter(name => !disabled.has(name) && !runs.some(run => run.headSha === head && run.workflowName === name));
           const summary = summarizeRuns(runs, head);
