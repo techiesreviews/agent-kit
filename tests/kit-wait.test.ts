@@ -903,7 +903,7 @@ test("a named workflow for this PR must report even after two identical green po
 test("only unconditional PR workflows for this base are expected by name", async () => {
   const { expectedWorkflow } = await import("../pr-workflows.mjs");
   assert.equal(expectedWorkflow("name: Checks\non: pull_request\n", "dev"), "Checks");
-  assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), undefined);
+  assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), "Special");
   const header = "name: Plugin\non:\n  pull_request:\n";
   assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), "Plugin");
   assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), undefined);
@@ -941,3 +941,13 @@ test("an active check still runs when a disabled workflow has the same name", as
   result(output, 1, /failed: Plugin/);
   assert.doesNotMatch(output.stdout, /switched off/);
 });
+
+for (const workflow of ['name: "Plugin"\non: pull_request\n', 'name: Plugin\non:\n  pull_request:\n    branches:\n      - main\n      - dev\n']) {
+  test("a delayed failure still blocks a PR for " + workflow.trim().replaceAll("\n", " "), async t => {
+    const { expectedWorkflow } = await import("../pr-workflows.mjs");
+    const fixture = fakeGh(t, "register");
+    const names = ["Checks", expectedWorkflow(workflow, "dev")].filter(Boolean);
+    const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: JSON.stringify(names) };
+    result(await run(t, ["ci", "--pr", "42", "--timeout", "3"], env), 1, /failed: Plugin/);
+  });
+}

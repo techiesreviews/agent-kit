@@ -947,11 +947,11 @@ test("an interrupted switch keeps the previous kit on update and rollback", t =>
   const b = k.publish("second");
   assert.equal(k.run().status, 0);
   const c = k.publish("third");
-  // Stop after changing current, before the next rename.
+  // Stop just after the current link changes.
   const bin = join(k.directory, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "mv"), `#!/bin/bash
-if [[ \${!#} == */previous ]]; then exit 17; fi
+if [[ \${!#} == */current ]]; then /bin/mv "$@"; exit 17; fi
 exec /bin/mv "$@"
 `, { mode: 0o755 });
   const interrupted = { PATH: bin + ":" + process.env.PATH };
@@ -994,4 +994,29 @@ test("an invalid current link is named before creating a switch record", t => {
   assert.notEqual(attempt.status, 0);
   assert.match(attempt.stdout, /RESULT: fail update .*current/);
   assert.equal(existsSync(join(k.data, ".switch")), false);
+});
+
+test("the older installed updater sees the hold immediately after rollback", t => {
+  const k = kitRepo(t);
+  const script = join(k.directory, "kit-work/kit.d/update");
+  const source = readFileSync(script, "utf8");
+  // The earlier updater only knows current, previous and held.
+  writeFileSync(script, source.replace('if [[ -f $data/.switch ]]; then finish_switch; fi', ''));
+  const old = k.publish("before switch recovery");
+  assert.equal(k.run().status, 0);
+  writeFileSync(script, source);
+  const newer = k.publish("with recovery");
+  assert.equal(k.run().status, 0);
+  const bin = join(k.directory, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "mv"), `#!/bin/bash
+/bin/mv "$@" || exit 1
+if [[ \${!#} == */current ]]; then exit 17; fi
+`, { mode: 0o755 });
+  assert.notEqual(k.run(["--previous"], { PATH: bin + ":" + process.env.PATH }).status, 0);
+  assert.equal(k.link("current"), old);
+  const timer = spawnSync(join(k.data,"current/kit"), ["update"], {env:k.env,encoding:"utf8",timeout:30000});
+  assert.equal(timer.status, 0, timer.stdout + timer.stderr);
+  assert.equal(k.link("current"), old);
+  assert.equal(k.link("previous"), newer);
 });
