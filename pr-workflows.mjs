@@ -1,8 +1,15 @@
+// Anchors name a value. A reference to another value is not a literal
+// branch glob, so an unresolved alias cannot make a check mandatory.
+const withoutAnchor = text => text.trim().replace(/^&[^\s,{}[\]]+(?=\s|$)\s*/, "");
+const alias = Symbol("alias");
+
 /** A YAML list or scalar as plain strings: `[main, 'dev']`, `main`, or nothing. */
 const yamlList = value => {
-  const text = value.trim();
+  const text = withoutAnchor(value);
   const items = text.startsWith("[") ? text.replace(/^\[|\]$/g, "").split(",") : text ? [text] : [];
-  return items.map(item => item.trim().replace(/^(["'])(.*)\1$/, "$2")).filter(Boolean);
+  return items.map(withoutAnchor).map(item =>
+    /^\*[^\s,{}[\]]+$/.test(item) ? alias : item.replace(/^(["'])(.*)\1$/, "$2")
+  ).filter(Boolean);
 };
 
 /** The top-level `key: value` pairs of a one-line YAML flow mapping (`{ push: { branches: [main] } }`), values as text. */
@@ -12,7 +19,7 @@ function flowMapping(text) {
   for (const char of `${text.trim().replace(/^\{|\}$/g, "")},`) {
     if (char === "," && depth === 0) {
       const entry = /^\s*["']?([\w-]+)["']?\s*(?::([\s\S]*))?$/.exec(part);
-      if (entry) entries[entry[1]] = (entry[2] ?? "").trim();
+      if (entry) entries[entry[1]] = withoutAnchor(entry[2] ?? "");
       part = "";
       continue;
     }
@@ -31,7 +38,7 @@ function flowMapping(text) {
  */
 function pushRunsOnBranches(filters, branch) {
   // An empty `branches: []` names nothing to rule out, so it may run: waiting is the safe answer.
-  if (filters.branches) return !filters.branches.length || filters.branches.includes(branch) || filters.branches.some(name => /[*?+[!]/.test(name));
+  if (filters.branches) return !filters.branches.length || filters.branches.includes(branch) || filters.branches.includes(alias) || filters.branches.some(name => /[*?+[!]/.test(name));
   if (filters["branches-ignore"]) return true;
   return !filters.tags && !filters["tags-ignore"];
 }
@@ -118,6 +125,7 @@ function includesBase(branches, base) {
 function requiredForBase(filters, base) {
   const events = ["opened", "synchronize", "reopened"];
   return Object.entries(filters).every(([key, values]) => {
+    if (values.includes(alias)) return false;
     if (key === "types") return events.every(event => values.includes(event));
     if (key === "branches") return includesBase(values, base);
     if (key === "branches-ignore") return !includesBase(values, base);
