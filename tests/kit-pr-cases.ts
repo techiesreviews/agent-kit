@@ -7525,9 +7525,11 @@ if (mine()) test("a remote merge survives a failed branch cleanup only for the r
 });
 
 if (mine()) test("the wait receives the reviewed head and only unconditional workflow paths", t => {
-  for (const [filter, expected] of [["branches: [main, dev]", '[".github/workflows/ci.yml"]'], ["paths: [src/**]", "[]"]]) {
+  for (const [filter, expected] of [["on:\n  pull_request:\n    branches: [main, dev]", '[".github/workflows/ci.yml"]'],
+    ["on:\n  pull_request:\n    paths: [src/**]", "[]"], ["on:\n  pull_request", '[".github/workflows/ci.yml"]'],
+    ["on: &events [push, pull_request]", '[".github/workflows/ci.yml"]']]) {
     const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, {
-      workflows: `name: CI\non:\n  pull_request:\n    ${filter}\n`,
+      workflows: `name: CI\n${filter}\n`,
     });
     const output = f.run([]);
     assert.equal(output.status, 0, output.stderr);
