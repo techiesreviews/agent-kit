@@ -222,6 +222,10 @@ else if (tool === "gh") {
     if (!args.includes("--auto")) writeFileSync(env.FAKE_CALLS + ".pr-state", "merged");
   } else if (action === "pr-view") {
     if (env.FAKE_VIEW_ERROR) process.exit(1);
+    if (args.includes("state,headRefOid,baseRefName,mergeCommit") && env.FAKE_CONFIRMED) {
+      console.log(env.FAKE_CONFIRMED);
+      process.exit(0);
+    }
     if (args.includes("comments")) {
       const comments = readFileSync(env.FAKE_CALLS, "utf8").trim().split("\\n").map(line => JSON.parse(line))
         .filter(call => call.tool === "gh" && call.args[0] === "pr" && call.args[1] === "comment");
@@ -7504,5 +7508,17 @@ writeFileSync(args[args.indexOf("-o") + 1], ${report});
       assert.deepEqual(readFileSync(reviewers, "utf8").trim().split("\n"), ["claude", "codex"]);
       assert.equal(f.ghCalls("create").length, 1);
     }
+  }
+});
+
+if (mine()) test("a remote merge survives a failed branch cleanup only for the reviewed head and base", t => {
+  for (const mismatch of ["none","state","head","base"]) {
+    const f = fixture(t);
+    const confirmed = { state:mismatch==="state" ? "OPEN" : "MERGED", headRefOid:mismatch==="head" ? "a".repeat(40) : f.head,
+      baseRefName:mismatch==="base" ? "main" : "dev", mergeCommit:{oid:"b".repeat(40)} };
+    const result = f.run([], { FAKE_FAIL:"pr-merge", FAKE_CONFIRMED:JSON.stringify(confirmed) });
+    assert.equal(result.status,mismatch==="none" ? 0 : 1,result.stdout);
+    assert.equal(f.ghCalls("merge").length,1);
+    if (mismatch==="none") assert.match(result.stdout,/RESULT: ok merged #73 bbbbbbb/);
   }
 });
