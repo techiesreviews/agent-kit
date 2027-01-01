@@ -967,3 +967,15 @@ exec /bin/mv "$@"
   assert.equal(readFileSync(join(k.data,"held"),"utf8").trim(),c);
   assert.ok(existsSync(join(k.data,a)));
 });
+
+test("an unreadable switch gives a clear failure and does not block the next update", t => {
+  const k = kitRepo(t);
+  const head = k.publish("first");
+  assert.equal(k.run().status, 0);
+  writeFileSync(join(k.data, ".switch"), "garbage");
+  const attempt = k.run();
+  assert.notEqual(attempt.status, 0);
+  assert.match(attempt.stdout, /RESULT: fail update .*switch/);
+  assert.equal(k.link("current"), head);
+  assert.equal(k.run().status, 0);
+});

@@ -1676,3 +1676,17 @@ test("a review interrupted inside the ledger lock leaves the next review free to
   const next = reserveReviewBudget({path,project:"editor"},{cli:"grok"},{ASE_REVIEW_BUDGET_LOCK_MS:"200"});
   assert.equal(next.used,1);
 });
+
+test("a live review owner or an older kit's folder still blocks ledger writes", t => {
+  const dir = mkdtempSync(join(tmpdir(), "review-busy-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, "counts.json"), lock = path + ".lock";
+  const reserve = () => reserveReviewBudget({ path, project: "editor" }, { cli: "grok" }, { ASE_REVIEW_BUDGET_LOCK_MS: "50" });
+  mkdirSync(lock);
+  assert.throws(reserve, { code: "ELOCKED" });
+  fs.rmdirSync(lock);
+  writeFileSync(lock, `${process.pid} holder`);
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  assert.throws(reserve, { code: "ELOCKED" });
+  assert.equal(existsSync(path), false);
+});

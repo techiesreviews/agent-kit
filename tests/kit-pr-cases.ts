@@ -26,7 +26,7 @@ const pr = resolve("kit.d/pr");
 const kit = resolve("kit");
 const cleanReview = "REVIEW_STATUS: complete\nDefects:\n- Spec: none.\n- Standards: none.\nValidation gaps: none.\nOptional nits: none.\n";
 // A kit specs call also says whether the machine's full-run lock (full) and quiet lock (quiet) were held during it.
-interface Call { tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; token?: boolean; full?: boolean; quiet?: boolean; holder?: string }
+interface Call { expectedWorkflows?: string; reviewedHead?: string; tool: string; script?: string; args: string[]; failed?: boolean; body?: string; repo?: string; host?: string; token?: boolean; full?: boolean; quiet?: boolean; holder?: string }
 // Claude's review, not the second look that kit pr runs after it.
 const claudeReview = (call: Call) => call.tool === "fake-kit" && call.args[0] === "review" && !call.args.includes("--second-look");
 const fake = `#!/usr/bin/env node
@@ -45,7 +45,7 @@ const failPending = tool === "gh" && env.FAKE_FAIL_PENDING && bodyPath && readFi
 // GitHub refuses a PR body over 65,536 characters, on a new PR and on a PATCH of an open one alike (TOOLS-497).
 const tooLong = tool === "gh" && bodyPath && readFileSync(bodyPath, "utf8").length > 65536;
 // repo: the GH_REPO a call was told, when it was told one.
-appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
+appendFileSync(env.FAKE_CALLS, JSON.stringify({ tool, script: process.argv[1], args, expectedWorkflows: env.KIT_PR_EXPECTED_WORKFLOWS, reviewedHead: env.KIT_PR_REVIEWED_HEAD, ...(failPending || tooLong ? { failed: true } : {}), ...(bodyPath ? { body: readFileSync(bodyPath, "utf8") } : {}),
   ...(env.GH_REPO ? { repo: env.GH_REPO } : {}), ...(env.GH_HOST ? { host: env.GH_HOST } : {}), ...(env.GH_TOKEN ? { token: true } : {}),
   ...(tool === "npm" && args[0] === "test" ? { full: held("browser-run") } : {}),
   ...(env.FAKE_PROBE_SLOT && (tool === "gh" || tool === "npm" && args[0] !== "test") ? { full: held("browser-run") } : {}),
@@ -7520,5 +7520,18 @@ if (mine()) test("a remote merge survives a failed branch cleanup only for the r
     assert.equal(result.status,mismatch==="none" ? 0 : 1,result.stdout);
     assert.equal(f.ghCalls("merge").length,1);
     if (mismatch==="none") assert.match(result.stdout,/RESULT: ok merged #73 bbbbbbb/);
+  }
+});
+
+if (mine()) test("the wait receives the reviewed head and only unconditional workflow names", t => {
+  for (const [filter, expected] of [["branches: [main, dev]", '["CI"]'], ["paths: [src/**]", "[]"]]) {
+    const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, {
+      workflows: `name: CI\non:\n  pull_request:\n    ${filter}\n`,
+    });
+    const output = f.run([]);
+    assert.equal(output.status, 0, output.stderr);
+    const wait = f.calls().find(call => call.tool === "fake-kit" && call.args[0] === "wait");
+    assert.equal(wait?.expectedWorkflows, expected);
+    assert.equal(wait?.reviewedHead, f.head);
   }
 });
