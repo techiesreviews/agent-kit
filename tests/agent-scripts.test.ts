@@ -1665,3 +1665,14 @@ test("system error codes in messages come with words, never bare", () => {
   assert.equal(plainCode("ENOBUFS"), "too much output (ENOBUFS)");
   assert.equal(plainCode("ESOMETHING"), "ESOMETHING");
 });
+
+test("a review interrupted inside the ledger lock leaves the next review free to run", t => {
+  const dir = mkdtempSync(join(tmpdir(),"review-interrupted-"));
+  t.after(() => rmSync(dir,{recursive:true,force:true}));
+  const path = join(dir,"counts.json");
+  const result = spawnSync(process.execPath, ["--input-type=module", "-e",
+    'import {withReviewLock} from "./review-budget.mjs"; withReviewLock(process.argv[1], () => process.exit(17));',path]);
+  assert.equal(result.status,17);
+  const next = reserveReviewBudget({path,project:"editor"},{cli:"grok"},{ASE_REVIEW_BUDGET_LOCK_MS:"200"});
+  assert.equal(next.used,1);
+});
