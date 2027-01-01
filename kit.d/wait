@@ -212,6 +212,8 @@ async function wait(config) {
   const resolveHead = async () => {
     if (options.pr !== undefined) {
       const pr = JSON.parse(await gh(["pr", "view", options.pr, "--json", "headRefName,headRefOid"]));
+      if (process.env.KIT_PR_REVIEWED_HEAD && pr.headRefOid !== process.env.KIT_PR_REVIEWED_HEAD)
+        throw new Error("PR head changed since review");
       branch = pr.headRefName;
       return pr.headRefOid;
     }
@@ -287,8 +289,12 @@ async function wait(config) {
             head = fresh; previous = []; continue;
           }
           for (const line of summary.lines) if (!previous.includes(line)) console.log(line);
+          // GitHub may list a fast workflow before it creates the others.
+          // For a PR, confirm a green result on the next poll. Report failures immediately.
+          const confirm = options.pr !== undefined && !summary.exitCode &&
+            (previous.length !== summary.lines.length || summary.lines.some((line, index) => line !== previous[index]));
           previous = summary.lines;
-          if (!summary.pending) {
+          if (!summary.pending && !confirm) {
             if (!summary.exitCode) return finish(true, `ci ${label} ${head.slice(0, 7)} green (${summary.lines.length} workflows) after ${elapsed(Date.now() - started)}`);
             const names = [];
             for (const id of summary.failedRunIds) {
