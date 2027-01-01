@@ -738,6 +738,17 @@ test("KIT_DOCTOR_SKIP=help keeps a working help check counted", (t) => {
   assert.equal(result.stdout, "RESULT: ok doctor 11/11 checks passed\n");
 });
 
+test("doctor shows the copy error on the kit home line and still fails in quiet mode", (t) => {
+  const f = fixture(t);
+  const bin = join(f.directory, "bin");
+  mkdirSync(bin);
+  executable(join(bin, "cp"), 'printf "cp: cannot copy kit file\\nNo space left on device\\n" >&2; exit 1');
+  const result = f.run(["--quiet"], f.build, { PATH: `${bin}:${process.env.PATH}` });
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^✗ kit home: .*cannot copy .*: cp: cannot copy kit file No space left on device; fix: [^\n]+\nRESULT: fail doctor 1 failed: kit home\n$/);
+  assert.equal(result.stderr, "");
+});
+
 test("doctor fails when a copy of the kit named by KIT_HOME cannot run kit version", (t) => {
   const f = fixture(t);
   // A kit whose front door still needs something only the project has fails from its copy.
