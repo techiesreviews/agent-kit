@@ -571,3 +571,17 @@ test("bg names the time limit only when its scope set one, never for a job stopp
   await until(() => existsSync(join(f.directory("by-hand"), "exit")));
   assert.doesNotMatch(readFileSync(join(f.directory("by-hand"), "log"), "utf8"), /time limit/);
 });
+
+test("a wrapper that misses the launch deadline cannot start work later", async t => {
+  const f = fixture(t);
+  const ran = join(f.root, "late-work");
+  const bin = join(f.root, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "setsid"), '#!/bin/sh\nsleep 5.5\nexec /usr/bin/setsid "$@"\n', { mode: 0o755 });
+  f.env.PATH = bin + ":" + f.env.PATH;
+  const result = f.run("late", "--", "touch", ran);
+  assert.match(result.stdout, /wrapper failed to start/);
+  const launch = JSON.parse(readFileSync(join(f.directory("late"), "launch"), "utf8"));
+  await until(() => !live(launch.pid));
+  assert.equal(existsSync(ran), false);
+});

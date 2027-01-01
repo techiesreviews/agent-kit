@@ -939,3 +939,31 @@ test("without Node 24 a kit update stopped by SIGTERM ends with the front door's
   assert.equal(await closed, 143);
   assert.equal(stdout, "RESULT: fail update interrupted\n");
 });
+
+test("an interrupted switch keeps the previous kit on update and rollback", t => {
+  const k = kitRepo(t);
+  const a = k.publish("first");
+  assert.equal(k.run().status, 0);
+  const b = k.publish("second");
+  assert.equal(k.run().status, 0);
+  const c = k.publish("third");
+  // Stop after changing current, before the next rename.
+  const bin = join(k.directory, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "mv"), `#!/bin/bash
+if [[ \${!#} == */previous ]]; then exit 17; fi
+exec /bin/mv "$@"
+`, { mode: 0o755 });
+  const interrupted = { PATH: bin + ":" + process.env.PATH };
+  assert.notEqual(k.run([], interrupted).status, 0);
+  assert.equal(k.link("current"), c);
+  assert.equal(k.run().status, 0);
+  assert.equal(k.link("previous"), b);
+  assert.notEqual(k.run(["--previous"], interrupted).status, 0);
+  assert.equal(k.link("current"), b);
+  assert.equal(k.run().status, 0);
+  assert.equal(k.link("current"), b);
+  assert.equal(k.link("previous"), c);
+  assert.equal(readFileSync(join(k.data,"held"),"utf8").trim(),c);
+  assert.ok(existsSync(join(k.data,a)));
+});
