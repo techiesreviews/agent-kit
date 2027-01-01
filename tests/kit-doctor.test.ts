@@ -742,10 +742,11 @@ test("doctor shows the copy error on the kit home line and still fails in quiet 
   const f = fixture(t);
   const bin = join(f.directory, "bin");
   mkdirSync(bin);
-  executable(join(bin, "cp"), 'printf "cp: cannot copy kit file\\nNo space left on device\\n" >&2; exit 1');
-  const result = f.run(["--quiet"], f.build, { PATH: `${bin}:${process.env.PATH}` });
+  executable(join(bin, "cp"), 'printf "cp: No space left on device\\ncp: more errors\\n" >&2; exit 1');
+  const result = f.run(["--quiet"], f.build, { TMPDIR: f.directory, PATH: `${bin}:${process.env.PATH}` });
   assert.equal(result.status, 1, result.stdout + result.stderr);
-  assert.match(result.stdout, /^✗ kit home: .*cannot copy .*: cp: cannot copy kit file No space left on device; fix: [^\n]+\nRESULT: fail doctor 1 failed: kit home\n$/);
+  assert.equal(result.stdout, `✗ kit home: cannot copy ${realpathSync(repo)}: cp: No space left on device; fix: check that the kit folder is readable and ${realpathSync(f.directory)} has free space\n` +
+    "RESULT: fail doctor 1 failed: kit home\n");
   assert.equal(result.stderr, "");
 });
 
@@ -1196,7 +1197,7 @@ test("the kit home check follows the help skip only for a version that fails, no
   const unused = run();
   assert.equal(unused.status, 1, unused.stdout + unused.stderr);
   assert.ok(unused.stdout.startsWith("problem: help: version (no usage); fix:"), unused.stdout);
-  assert.ok(unused.stdout.includes(`✗ kit home: a copy of ${missingHome} fails kit version: cannot copy ${missingHome}; fix:`), unused.stdout);
+  assert.ok(unused.stdout.includes(`✗ kit home: cannot copy ${missingHome}: kit folder is missing or is not a directory; fix:`), unused.stdout);
   assert.ok(unused.stdout.endsWith("RESULT: fail doctor 1 failed: kit home\n"), unused.stdout);
   // A copyable home whose version fails is no different: a help that only lacks Usage: still exits 0.
   const home = join(f.directory, "kit-home");

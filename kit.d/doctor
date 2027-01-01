@@ -370,12 +370,13 @@ fi
 # for a temporary project holding only the settings, the front door and the project's own commands, so a
 # command that still reached a helper through this project's scripts/agents/ fails here.
 # The copy leaves out the project's own commands folder when it sits inside the kit's.
-home=$(kit_home) copy=$help_dir/kit-home project=$help_dir/project output='' code=0
+home=$(kit_home) copy=$help_dir/kit-home project=$help_dir/project output='' copy_error='' code=0
 # The copy leaves out .scratch, the kit's own run logs (TOOLS-537): in a working checkout they grow to hundreds of
 # megabytes and change while tests run, so copying them made the check slow and let it fail on a file that moved.
 copy_home() {
   local entry
-  [[ -d $home ]] && mkdir -- "$copy" || return 1
+  [[ -d $home ]] || { echo 'kit folder is missing or is not a directory' >&2; return 1; }
+  mkdir -- "$copy" || return 1
   for entry in "$home"/* "$home"/.[!.]* "$home"/..?*; do
     [[ -e $entry || -L $entry ]] || continue
     [[ ${entry##*/} != .scratch ]] || continue
@@ -388,9 +389,10 @@ copy_home() {
 if (( node_status != 0 )); then
   code=1
 elif ! reason=$(copy_home 2>&1); then
-  # Keep a multi-line system error on the single kit home line, even in quiet mode.
-  reason=${reason//[$'\r\n']/ }
-  code=1 output="cannot copy $home${reason:+: $reason}"
+  # A recursive copy can report an error for every file. Show the first one.
+  reason=${reason%%$'\n'*}
+  reason=${reason%%$'\r'*}
+  copy_error="cannot copy $home${reason:+: $reason}"
 else
   # A machine copy is read-only (kit update); the copy is not.
   chmod -R u+w -- "$copy"
@@ -429,8 +431,8 @@ if (( node_status != 0 )); then
   pass 'kit home' 'skipped (Node >=24 not found)'
 elif (( code == 0 )) && [[ $last == 'RESULT: ok version '* ]]; then
   pass 'kit home' "a copy of $home runs kit version for a project with only its settings and front door"
-elif [[ $output == 'cannot copy '* ]]; then
-  fail 'kit home' "a copy of $home fails kit version: $last" 'check the kit files and the temporary folder'
+elif [[ -n $copy_error ]]; then
+  fail 'kit home' "$copy_error" "check that the kit folder is readable and ${help_dir%/*} has free space"
 elif [[ $skip_help == true ]] && version_failed_alike; then
   # The copy fails only through the broken version command, so this follows the help skip: the builder repairs both.
   skipped+=('kit home')
