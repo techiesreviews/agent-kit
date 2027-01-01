@@ -7523,8 +7523,8 @@ if (mine()) test("a remote merge survives a failed branch cleanup only for the r
   }
 });
 
-if (mine()) test("the wait receives the reviewed head and only unconditional workflow names", t => {
-  for (const [filter, expected] of [["branches: [main, dev]", '["CI"]'], ["paths: [src/**]", "[]"]]) {
+if (mine()) test("the wait receives the reviewed head and only unconditional workflow paths", t => {
+  for (const [filter, expected] of [["branches: [main, dev]", '[".github/workflows/ci.yml"]'], ["paths: [src/**]", "[]"]]) {
     const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, {
       workflows: `name: CI\non:\n  pull_request:\n    ${filter}\n`,
     });

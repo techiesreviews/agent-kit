@@ -529,10 +529,10 @@ case "$1 $2" in
     echo '{"headRefName":"feature/work","headRefOid":"${head}"}' ;;
   'workflow list')
     if [[ $WAIT_MODE == duplicate && $* == *--all* ]]; then
-      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"active"},{"id":3,"name":"Plugin","state":"disabled_manually"}]'; exit
+      echo '[{"id":1,"path":".github/workflows/ci.yml","name":"Checks","state":"active"},{"id":2,"path":".github/workflows/plugin.yml","name":"Plugin","state":"active"},{"id":3,"path":".github/workflows/old.yml","name":"Plugin","state":"disabled_manually"}]'; exit
     fi
     if [[ $WAIT_MODE == disabled && $* == *--all* ]]; then
-      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"disabled_manually"}]'; exit
+      echo '[{"id":1,"path":".github/workflows/ci.yml","name":"Checks","state":"active"},{"id":2,"path":".github/workflows/plugin.yml","name":"Plugin","state":"disabled_manually"}]'; exit
     fi
     if [[ $WAIT_MODE == register ]]; then
       if [[ ! -f $WAIT_FIXTURE/first ]]; then : > "$WAIT_FIXTURE/first"
@@ -540,9 +540,9 @@ case "$1 $2" in
       else WAIT_MODE=late; fi
     fi
     if [[ $WAIT_MODE == late ]]; then
-      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"active"}]'; exit
+      echo '[{"id":1,"path":".github/workflows/ci.yml","name":"Checks","state":"active"},{"id":2,"path":".github/workflows/plugin.yml","name":"Plugin","state":"active"}]'; exit
     fi
-    echo '[{"id":1,"name":"Checks","state":"active"}]' ;;
+    echo '[{"id":1,"path":".github/workflows/ci.yml","name":"Checks","state":"active"}]' ;;
   'run list')
     if [[ $* == *'--json headBranch'* ]]; then
       # Like GitHub, the commit filter matches only a full 40-character SHA: a short one finds no runs.
@@ -895,7 +895,7 @@ test("a fast green check does not hide a second workflow appearing on the next p
 
 test("a named workflow for this PR must report even after two identical green polls", async t => {
   const fixture = fakeGh(t, "late");
-  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]', WAIT_EXTRA_POLL: "1" };
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml",".github/workflows/plugin.yml"]', WAIT_EXTRA_POLL: "1" };
   const output = await run(t, ["ci", "--pr", "42", "--timeout", "2"], env);
   result(output, 1, /failed: Plugin/);
 });
@@ -915,28 +915,28 @@ test("only unconditional PR workflows for this base are expected by name", async
 
 test("a new required workflow may not even be listed on the first two polls", async t => {
   const fixture = fakeGh(t, "register");
-  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml",".github/workflows/plugin.yml"]' };
   result(await run(t, ["ci", "--pr", "42", "--timeout", "3"], env), 1, /failed: Plugin/);
 });
 
 test("CI says which mandatory workflow never reported", async t => {
   const fixture = fakeGh(t, "green");
-  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
-  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 1, /timed out.*Plugin/);
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml",".github/workflows/plugin.yml"]' };
+  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 1, /timed out.*plugin.yml/);
 });
 
 test("a required workflow switched off on GitHub does not block the other checks", async t => {
   const fixture = fakeGh(t, "disabled");
-  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml",".github/workflows/plugin.yml"]' };
   const output = await run(t, ["ci", "--pr", "42", "--timeout", "1"], env);
   result(output, 0, /green/);
-  assert.match(output.stdout, /Plugin is switched off on GitHub/);
+  assert.match(output.stdout, /plugin.yml is switched off on GitHub/);
   assert.doesNotMatch(fixture.calls(), /--workflow 2 /);
 });
 
 test("an active check still runs when a disabled workflow has the same name", async t => {
   const fixture = fakeGh(t, "duplicate");
-  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]', WAIT_EXTRA_POLL: "1" };
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml",".github/workflows/plugin.yml"]', WAIT_EXTRA_POLL: "1" };
   const output = await run(t, ["ci", "--pr", "42", "--timeout", "3"], env);
   result(output, 1, /failed: Plugin/);
   assert.doesNotMatch(output.stdout, /switched off/);
@@ -946,8 +946,16 @@ for (const workflow of ['name: "Plugin"\non: pull_request\n', 'name: Plugin\non:
   test("a delayed failure still blocks a PR for " + workflow.trim().replaceAll("\n", " "), async t => {
     const { expectedWorkflow } = await import("../pr-workflows.mjs");
     const fixture = fakeGh(t, "register");
-    const names = ["Checks", expectedWorkflow(workflow, "dev")].filter(Boolean);
+    const names = [".github/workflows/ci.yml", expectedWorkflow(workflow, "dev") && ".github/workflows/plugin.yml"].filter(Boolean);
     const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: JSON.stringify(names) };
     result(await run(t, ["ci", "--pr", "42", "--timeout", "3"], env), 1, /failed: Plugin/);
   });
 }
+
+test("a renamed PR workflow reports under its file even when GitHub still shows its old name", async t => {
+  const fixture = fakeGh(t, "green");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '[".github/workflows/ci.yml"]' };
+  const output = await run(t, ["ci", "--pr", "42", "--timeout", "1"], env);
+  result(output, 0, /green/);
+  assert.match(fixture.calls(), /id,name,path,state/);
+});

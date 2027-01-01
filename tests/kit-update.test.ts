@@ -1020,3 +1020,16 @@ if [[ \${!#} == */current ]]; then exit 17; fi
   assert.equal(k.link("current"), old);
   assert.equal(k.link("previous"), newer);
 });
+
+test("an older updater that already moved ahead makes the interrupted switch obsolete", t => {
+  const k = kitRepo(t);
+  const a = k.publish("first");
+  assert.equal(k.run().status, 0);
+  const b = k.publish("second");
+  assert.equal(k.run().status, 0);
+  writeFileSync(join(k.data,".switch"), `${a} ${a} yes\n`);
+  assert.equal(k.run().status, 0);
+  assert.equal(k.link("current"), b);
+  assert.equal(k.link("previous"), a);
+  assert.equal(existsSync(join(k.data,".switch")), false);
+});
