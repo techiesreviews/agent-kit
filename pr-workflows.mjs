@@ -57,8 +57,10 @@ function workflowHeader(text) {
 // destination. A path filter, for example, can leave no run to wait for.
 export function expectedWorkflow(text, base) {
   const { lines, inline, block } = workflowHeader(text);
-  const title = lines.find(line => /^name\s*:/.test(line))?.replace(/^name\s*:/, "").trim();
-  if (!title || !/^[\w .()-]+$/.test(title)) return;
+  const name = lines.find(line => /^name\s*:/.test(line))?.replace(/^name\s*:/, "").trim();
+  if (!name) return;
+  const title = name.replace(/^(["'])(.*)\1$/, "$2");
+  if (!title || /^[|>&*!]/.test(title)) return;
   if (inline) return yamlList(inline).includes("pull_request") ? title : undefined;
   const index = block.findIndex(line => /^\s+pull_request:\s*$/.test(line));
   if (index < 0) return;
@@ -68,8 +70,18 @@ export function expectedWorkflow(text, base) {
     filters.push(line.trim());
   }
   if (!filters.length) return title;
-  if (filters.length !== 1 || !filters[0].startsWith("branches:")) return;
-  const branches = yamlList(filters[0].slice("branches:".length));
+  if (!filters[0].startsWith("branches:")) return;
+  let branchList = filters[0].slice("branches:".length).trim();
+  if (filters.length > 1) {
+    const rest = filters.slice(1);
+    if (!branchList && rest.every(line => /^-\s+/.test(line))) {
+      branchList = "[" + rest.map(line => line.slice(1).trim()).join(",") + "]";
+    } else if (branchList.startsWith("[") && !branchList.includes("]") && rest.at(-1).endsWith("]")) {
+      branchList = filters.join(" ").slice("branches:".length).trim();
+      if (branchList.indexOf("]") !== branchList.length - 1) return;
+    } else return;
+  }
+  const branches = yamlList(branchList);
   if (branches.includes(base) && !branches.some(branch => branch.startsWith("!"))) return title;
 }
 
