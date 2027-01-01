@@ -38,15 +38,10 @@ function pushRunsOnBranches(filters) {
 
 const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text)).map(([key, value]) => [key, yamlList(value)]));
 
-/**
- * Whether a workflow file runs for a PR branch, read from its top-level `on:` triggers: `pull_request` or
- * `pull_request_target`, or a `push` whose filters can match a feature branch (pushRunsOnBranches). Deploy-only
- * (`push: branches: [main]`), scheduled and manual workflows never report on a PR head, so they are not CI to wait for.
- */
-export function runsOnPullRequests(text) {
+function workflowHeader(text) {
   const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
-  if (start < 0) return false;
+  if (start < 0) return { lines, inline: "", block: [] };
   const inline = lines[start].replace(/^["']?on["']?\s*:/, "").trim();
   let block = [];
   if (!inline) {
@@ -55,6 +50,36 @@ export function runsOnPullRequests(text) {
       block.push(line);
     }
   }
+  return { lines, inline, block: block.filter(line => line.trim()) };
+}
+
+// Only insist on a name when this workflow runs for every PR to the
+// destination. A path filter, for example, can leave no run to wait for.
+export function expectedWorkflow(text, base) {
+  const { lines, inline, block } = workflowHeader(text);
+  const title = lines.find(line => /^name\s*:/.test(line))?.replace(/^name\s*:/, "").trim();
+  if (!title || !/^[\w .()-]+$/.test(title)) return;
+  if (inline) return yamlList(inline).includes("pull_request") ? title : undefined;
+  const index = block.findIndex(line => /^\s+pull_request:\s*$/.test(line));
+  if (index < 0) return;
+  const filters = [];
+  for (const line of block.slice(index + 1)) {
+    if (line.search(/\S/) <= block[index].search(/\S/)) break;
+    filters.push(line.trim());
+  }
+  if (!filters.length) return title;
+  if (filters.length !== 1 || !filters[0].startsWith("branches:")) return;
+  const branches = yamlList(filters[0].slice("branches:".length));
+  if (branches.includes(base) && !branches.some(branch => branch.startsWith("!"))) return title;
+}
+
+/**
+ * Whether a workflow file runs for a PR branch, read from its top-level `on:` triggers: `pull_request` or
+ * `pull_request_target`, or a `push` whose filters can match a feature branch (pushRunsOnBranches). Deploy-only
+ * (`push: branches: [main]`), scheduled and manual workflows never report on a PR head, so they are not CI to wait for.
+ */
+export function runsOnPullRequests(text) {
+  const { inline, block } = workflowHeader(text);
   const triggers = inline || block.join("\n");
   if (/\bpull_request(?:_target)?\b/.test(triggers)) return true;
   if (!/\bpush\b/.test(triggers)) return false;

@@ -279,7 +279,11 @@ async function wait(config) {
           // Stay on the starting head; only a cancelled run on a moved head switches it,
           // and a --sha wait stays on its commit even then.
           if (!head) head = await resolveHead();
-          const runs = await latestWorkflowRuns(gh, branch, head);
+          const missing = new Set();
+          const expected = options.pr ? JSON.parse(process.env.KIT_PR_EXPECTED_WORKFLOWS || "[]") : [];
+          const runs = await latestWorkflowRuns(gh, branch, head, name => {
+            if (expected.includes(name)) missing.add(name);
+          });
           const summary = summarizeRuns(runs, head);
           // Summary owns run selection; pair its failure IDs with cancellation metadata.
           const cancelled = runs.some((run) => summary.failedRunIds.includes(run.databaseId) && run.conclusion === "cancelled");
@@ -292,7 +296,7 @@ async function wait(config) {
           // GitHub may list a fast workflow before it creates the others.
           // For a PR, confirm a green result on the next poll. Report failures immediately.
           const confirm = options.pr !== undefined && !summary.exitCode &&
-            (previous.length !== summary.lines.length || summary.lines.some((line, index) => line !== previous[index]));
+            (missing.size > 0 || previous.length !== summary.lines.length || summary.lines.some((line, index) => line !== previous[index]));
           previous = summary.lines;
           if (!summary.pending && !confirm) {
             if (!summary.exitCode) return finish(true, `ci ${label} ${head.slice(0, 7)} green (${summary.lines.length} workflows) after ${elapsed(Date.now() - started)}`);

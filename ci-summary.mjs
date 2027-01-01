@@ -82,7 +82,7 @@ export function failingTests(log) {
   return [...failures.values()].slice(0, 10);
 }
 
-export async function latestWorkflowRuns(gh, branch, head) {
+export async function latestWorkflowRuns(gh, branch, head, onMissing) {
   const workflows = JSON.parse(await gh(["workflow", "list", "--json", "id,name,state"]));
   const runs = [];
   for (const workflow of workflows) {
@@ -90,7 +90,9 @@ export async function latestWorkflowRuns(gh, branch, head) {
     const args = ["run", "list", "--workflow", String(workflow.id), "--branch", branch, "--limit", "1",
       "--json", "workflowName,status,conclusion,headSha,createdAt,url,databaseId"];
     if (head) args.push("--commit", head);
-    runs.push(...JSON.parse(await gh(args)));
+    const found = JSON.parse(await gh(args));
+    if (!found.some(run => !head || run.headSha === head)) onMissing?.(workflow.name);
+    runs.push(...found);
   }
   return runs;
 }
