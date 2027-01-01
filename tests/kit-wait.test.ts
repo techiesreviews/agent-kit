@@ -994,6 +994,9 @@ for (const workflow of [
   'on: &events\n  pull_request:\n',
   'on:\n  pull_request: &checks { branches: [dev] }\n',
   'on: &events\n  - pull_request\n',
+  'on: { pull_request: &pr {} }\n',
+  'on: { pull_request: &pr { branches: &branches [dev] } }\n',
+  'on: [push, &event pull_request]\n',
   'on: { pull_request: {} }\n',
   "on: { pull_request: { branches: ['de+vx?'] } }\n",
   "on:\n  pull_request:\n    branches: ['d[e]+v']\n",
@@ -1028,4 +1031,15 @@ test("an unreadable trigger still waits for CI but does not force a conditional 
     assert.equal(expectedWorkflow(text, "dev", "feature/work"),false);
   }
   assert.equal(runsOnPullRequests("on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean"),false);
+});
+
+test("aliased exclusions do not hold up the other green checks", async t => {
+  const {expectedWorkflow} = await import("../pr-workflows.mjs");
+  const fixture = fakeGh(t, "green");
+  const paths = [".github/workflows/ci.yml"];
+  const text = "on:\n  push:\n    branches-ignore: &excluded [dev, feature/work]\n  pull_request:\n    branches-ignore: *excluded\n";
+  if (expectedWorkflow(text, "dev", "feature/work")) paths.push(".github/workflows/plugin.yml");
+  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], {
+    ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: JSON.stringify(paths)
+  }), 0, /green/);
 });
