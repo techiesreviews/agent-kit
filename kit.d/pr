@@ -16,7 +16,7 @@ import { releaseCheck as releaseCheckRun } from "../release-check.mjs";
 import { checkMainReviewResources as checkMainReviewResourcesRun, resultLine, review as reviewRun, secondLook as secondLookRun } from "../review-run.mjs";
 import { prTicket, withFollowups } from "../ticket.mjs";
 import { claudeCredit, fitBody, humanSections } from "../pr-body.mjs";
-import { runsOnPullRequests } from "../pr-workflows.mjs";
+import { expectedWorkflow, runsOnPullRequests } from "../pr-workflows.mjs";
 import { checkBranch } from "../repeat-guard.mjs";
 import { ghRestRepo, ghRestToken } from "../gh-rest.mjs";
 
@@ -1084,10 +1084,19 @@ async function main(args) {
 
     // A repo without GitHub workflows has no CI to fall back on; it is read again after every rebase.
     // Only workflows that run for a PR branch count (runsOnPullRequests); a deploy-only one would never report.
+    const expected = new Set();
     const prWorkflow = async () => {
       const files = (await git("ci", ["ls-tree", "--name-only", "HEAD", ".github/workflows/"])).split(/\r?\n/).filter(path => /\.ya?ml$/.test(path));
-      for (const file of files) if (runsOnPullRequests(await git("ci", ["show", `HEAD:${file}`]))) return true;
-      return false;
+      expected.clear();
+      let active = false;
+      for (const file of files) {
+        const text = await git("ci", ["show", `HEAD:${file}`]);
+        if (!runsOnPullRequests(text)) continue;
+        active = true;
+        const name = expectedWorkflow(text, flags.base);
+        if (name) expected.add(name);
+      }
+      return active;
     };
     // The unit test files (paths.unitTests) the focused run picks from, wherever they live, with the local modules they import.
     const unitSources = async () => {
@@ -1799,7 +1808,7 @@ async function main(args) {
         // Up to an hour: the kit's own CI takes about 30 minutes, the wait's default, and timed out once beside it (TOOLS-337).
         // Without gh, the wait's own API calls need the token: its git runs with gitSafety's settings, which hide the
         // credential helper (Git Credential Manager on Windows) that kit pr asked.
-        await run("ci", kit, ["wait", "ci", "--pr", number, "--timeout", "60m"], { ...ghTokenEnv(), KIT_PR_REVIEWED_HEAD: head }); ok("ci");
+        await run("ci", kit, ["wait", "ci", "--pr", number, "--timeout", "60m"], { ...ghTokenEnv(), KIT_PR_REVIEWED_HEAD: head, KIT_PR_EXPECTED_WORKFLOWS: JSON.stringify([...expected]) }); ok("ci");
         land({ ci: "pass" });
       } else {
         console.log("ci: none (no workflow in .github/workflows runs on pull requests); landing after review");
