@@ -1,10 +1,10 @@
 // Weekly review usage ledger (TOOLS-290, updated in TOOLS-682): one machine ledger records the reviews each
-// outside family (GPT, Grok) ran this ISO week, per project, under a lock folder. Weekly and per-project
+// outside family (GPT, Grok) ran this ISO week, per project, under a lock file. Weekly and per-project
 // review count ceilings were removed in TOOLS-682 (reviews are gated by live machine resources instead);
 // the ledger keeps observed usage for weekly sweeps and never refuses a review on count.
-import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmdirSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
+import { dirname } from "node:path";
+import { tryFileLock } from "./bg-lock.mjs";
 import { writeAtomic } from "./atomic-write.mjs";
 import { reviewFamily } from "./model-names.mjs";
 
@@ -16,38 +16,7 @@ export function isoWeek(date = new Date()) {
   return `${year}-W${String(week).padStart(2, "0")}`;
 }
 
-// Claim a populated folder in one rename. Only the exact marker of a
-// dead process may be removed. A second cleaner cannot unlink a new owner.
-function claimReviewLock(lock) {
-  if (existsSync(lock)) {
-    try {
-      const entries = readdirSync(lock);
-      const owner = entries.length === 1 && /^(\d+)-[a-f0-9-]{36}$/.exec(entries[0]);
-      if (!owner) return false; // An older kit uses an empty folder.
-      try { process.kill(Number(owner[1]), 0); return false; }
-      catch (error) { if (error.code !== "ESRCH") return false; }
-      unlinkSync(join(lock, owner[0]));
-      rmdirSync(lock);
-    } catch (error) {
-      if (["ENOENT", "ENOTEMPTY", "EEXIST"].includes(error.code)) return false;
-      throw error;
-    }
-  }
-  const token = process.pid + "-" + randomUUID();
-  const staging = lock + "." + token;
-  mkdirSync(staging);
-  try {
-    writeFileSync(join(staging, token), "");
-    renameSync(staging, lock);
-    return true;
-  } catch (error) {
-    rmSync(staging, { recursive: true, force: true });
-    if (["EEXIST", "ENOTEMPTY", "EPERM"].includes(error.code) && existsSync(lock)) return false;
-    throw error;
-  }
-}
-
-// One writer at a time: a lock folder beside the file, waited for up to ASE_REVIEW_BUDGET_LOCK_MS
+// One writer at a time: a lock file beside the file, waited for up to ASE_REVIEW_BUDGET_LOCK_MS
 // (or waitMs). A lock still held at the deadline throws an error with code ELOCKED. A lock that
 // cannot be removed afterwards is a warning: the action's own result or error stands, since a
 // write it made is already saved, and the next writer names the leftover lock.
@@ -56,12 +25,13 @@ export function withReviewLock(path, action, env = process.env, waitMs = undefin
   const wait = waitMs ?? Number(env.ASE_REVIEW_BUDGET_LOCK_MS || 10_000);
   if (!Number.isSafeInteger(wait) || wait <= 0) throw new Error("ASE_REVIEW_BUDGET_LOCK_MS must be a positive integer");
   const lock = `${path}.lock`, deadline = Date.now() + wait;
-  while (!claimReviewLock(lock)) {
+  let release;
+  while (!(release = tryFileLock(lock, { keepLive: true }))) {
     if (Date.now() > deadline) throw Object.assign(new Error(`review budget lock ${lock} is held; remove it if no review is starting`), { code: "ELOCKED" });
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
   }
   try { return action(); } finally {
-    try { rmSync(lock, { recursive: true, force: true }); }
+    try { release(); }
     catch (error) { console.error(`warning: review budget lock ${lock} could not be removed: ${error.message}; remove it if no review is starting`); }
   }
 }
