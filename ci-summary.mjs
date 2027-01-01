@@ -12,10 +12,11 @@ export function summarizeRuns(runs, head) {
   const latest = new Map();
   for (const run of runs) {
     if (head && run.headSha !== head) continue;
-    const previous = latest.get(run.workflowName);
+    const identity = run.workflowPath || run.workflowName;
+    const previous = latest.get(identity);
     if (!previous || run.createdAt > previous.createdAt ||
         (run.createdAt === previous.createdAt && run.databaseId > previous.databaseId)) {
-      latest.set(run.workflowName, run);
+      latest.set(identity, run);
     }
   }
   const selected = [...latest.values()].sort((a, b) => a.workflowName.localeCompare(b.workflowName));
@@ -83,10 +84,13 @@ export function failingTests(log) {
 }
 
 export async function latestWorkflowRuns(gh, branch, head, disabled) {
-  const workflows = JSON.parse(await gh(["workflow", "list", ...(disabled ? ["--all"] : []), "--json", "id,name,state"]));
+  // A rename can leave GitHub reporting the old title for a run. The file
+  // identifies the expected check, and its id selects the matching runs.
+  const list = disabled ? ["--all", "--limit", "1000", "--json", "id,name,path,state"] : ["--json", "id,name,state"];
+  const workflows = JSON.parse(await gh(["workflow", "list", ...list]));
   if (disabled) {
-    for (const workflow of workflows) if (workflow.state?.startsWith("disabled_")) disabled.add(workflow.name);
-    for (const workflow of workflows) if (workflow.state === "active") disabled.delete(workflow.name);
+    for (const workflow of workflows) if (workflow.state?.startsWith("disabled_")) disabled.add(workflow.path);
+    for (const workflow of workflows) if (workflow.state === "active") disabled.delete(workflow.path);
   }
   const runs = [];
   for (const workflow of workflows) {
@@ -94,7 +98,11 @@ export async function latestWorkflowRuns(gh, branch, head, disabled) {
     const args = ["run", "list", "--workflow", String(workflow.id), "--branch", branch, "--limit", "1",
       "--json", "workflowName,status,conclusion,headSha,createdAt,url,databaseId"];
     if (head) args.push("--commit", head);
-    runs.push(...JSON.parse(await gh(args)));
+    const found = JSON.parse(await gh(args));
+    for (const run of found) {
+      if (disabled) run.workflowPath = workflow.path;
+      runs.push(run);
+    }
   }
   return runs;
 }
