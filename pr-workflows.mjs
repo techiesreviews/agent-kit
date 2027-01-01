@@ -129,9 +129,11 @@ export function expectedWorkflow(text, base) {
     const rest = filters.slice(1);
     if (!branchList && rest.every(line => /^-\s+/.test(line))) {
       branchList = "[" + rest.map(line => line.slice(1).trim()).join(",") + "]";
-    } else if (branchList.startsWith("[") && !branchList.includes("]") && rest.at(-1).endsWith("]")) {
+    } else if (branchList.startsWith("[")) {
       branchList = filters.join(" ").slice(key.length).trim();
-      if (branchList.indexOf("]") !== branchList.length - 1) return false;
+      // A quoted branch pattern may contain its own range brackets.
+      const unquoted = branchList.replace(/'(?:''|[^'])*'|"(?:\\.|[^"\\])*"/g, "");
+      if (!/^\[[^\]]*\]$/.test(unquoted)) return false;
     } else return false;
   }
   const matched = includesBase(yamlList(branchList), base);
