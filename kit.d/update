@@ -172,6 +172,30 @@ target() { readlink -- "$data/$1" 2>/dev/null || :; }
 short() { printf '%s' "${1:0:7}"; }
 remove() { chmod -R u+w -- "$1" 2>/dev/null || :; rm -rf -- "$1"; }
 
+# Record the intended pair before changing either link. Finish the same
+# switch after an interruption, including the hold on a rolled-back kit.
+finish_switch() {
+  local next old hold
+  read -r next old hold < "$data/.switch"
+  [[ $next =~ ^[0-9a-f]{40}$ && $old =~ ^[0-9a-f]{40}$ && ( $hold == yes || $hold == no ) ]] || return 1
+  link current "$next"
+  link previous "$old"
+  touch -- "$data/$old" 2>/dev/null || :
+  if [[ $hold == yes ]]; then printf '%s\n' "$old" > "$data/held"; else rm -f -- "$data/held"; fi
+  rm -f -- "$data/.switch"
+}
+switch_to() {
+  if [[ -z $current || $current == "$1" ]]; then
+    link current "$1"
+    if [[ $2 == no ]]; then rm -f -- "$data/held"; fi
+    return
+  fi
+  printf '%s %s %s\n' "$1" "$current" "$2" > "$data/.switch.$$"
+  mv -fT -- "$data/.switch.$$" "$data/.switch"
+  finish_switch
+}
+if [[ -f $data/.switch ]]; then finish_switch; fi
+
 current=$(target current) before=$(target previous)
 held=''
 [[ ! -f $data/held ]] || held=$(< "$data/held")
@@ -191,14 +215,7 @@ if [[ $mode == previous ]]; then
     kit_result fail "update previous kit $(short "$before") is incomplete"
     exit 1
   fi
-  link current "$before"
-  if [[ -n $current ]]; then
-    link previous "$current"
-    # Its age counts from now, as on a normal update: a command started on it has a day to finish.
-    touch -- "$data/$current" 2>/dev/null || :
-  fi
-  # The commit stepped back from: kit update keeps off it until main moves on (nothing to hold without one).
-  if [[ -n $current ]]; then printf '%s\n' "$current" > "$data/held"; else rm -f -- "$data/held"; fi
+  switch_to "$before" yes
   printf 'current %s (was %s)\n' "$(short "$before")" "$(short "${current:-none}")"
   kit_result ok "update --previous $(short "$before") (was $(short "${current:-none}"))"
   exit 0
@@ -246,13 +263,7 @@ else
     mv -T -- "$unpack" "$data/$want"
     printf 'unpacked %s into %s\n' "$(short "$want")" "$data/$want"
   fi
-  link current "$want"
-  [[ $want != "$newest" ]] || rm -f -- "$data/held"
-  if [[ -n $current && $current != "$want" ]]; then
-    link previous "$current"
-    # A folder's age counts from when it stopped being current: a command started on it has a day to finish.
-    touch -- "$data/$current" 2>/dev/null || :
-  fi
+  if [[ $want == "$newest" ]]; then switch_to "$want" no; else link current "$want"; fi
   if [[ $current == "$want" ]]; then
     result="update refilled $(short "$want")"
   else
