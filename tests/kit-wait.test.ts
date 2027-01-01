@@ -986,6 +986,9 @@ for (const workflow of [
   'on:\n  pull_request:\n    types:\n      - opened\n      - reopened\n      - synchronize\n    branches: [dev]\n',
   'on: { pull_request: { branches: [dev], types: [opened, synchronize, reopened, labeled] } }\n',
   "on:\n  push:\n    branches: [main,\n      'feature/**']\n",
+  'on:\n  pull_request: { branches: [dev] } \n',
+  'on:\n  pull_request: ~ \n',
+  'on:\n  push: {} \n',
   'on: { pull_request: {} }\n',
   "on: { pull_request: { branches: ['de+vx?'] } }\n",
   "on:\n  pull_request:\n    branches: ['d[e]+v']\n",
@@ -1011,4 +1014,13 @@ test("a renamed PR workflow reports under its file even when GitHub still shows 
   const output = await run(t, ["ci", "--pr", "42", "--timeout", "1"], env);
   result(output, 0, /green/);
   assert.match(fixture.calls(), /id,name,path,state/);
+});
+
+test("an unreadable trigger still waits for CI but does not force a conditional workflow", async () => {
+  const {expectedWorkflow,runsOnPullRequests} = await import("../pr-workflows.mjs");
+  for (const text of ["on:\n  push: *filters", "on:\n  pull_request:\n    <<: *common"]) {
+    assert.equal(runsOnPullRequests(text),true);
+    assert.equal(expectedWorkflow(text, "dev", "feature/work"),false);
+  }
+  assert.equal(runsOnPullRequests("on:\n  workflow_dispatch:\n    inputs:\n      push:\n        type: boolean"),false);
 });
