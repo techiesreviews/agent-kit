@@ -39,7 +39,7 @@ function pushRunsOnBranches(filters) {
 const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text)).map(([key, value]) => [key, yamlList(value)]));
 
 function workflowHeader(text) {
-  const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
+  const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, "").trimEnd());
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
   if (start < 0) return { inline: "", block: [] };
   // A flow list or mapping is one value, even when its closing bracket
@@ -124,7 +124,7 @@ function requiredForBase(filters, base) {
 function inlineFilters(value) {
   if (value === undefined) return;
   if (value === "" || value === "null" || value === "~") return {};
-  return value.startsWith("{") && value.endsWith("}") ? flowFilters(value) : undefined;
+  return value.startsWith("{") && value.endsWith("}") ? flowFilters(value) : { unreadable: [] };
 }
 
 function eventFilters({inline, block}, event) {
@@ -134,9 +134,10 @@ function eventFilters({inline, block}, event) {
     return block.some(line => yamlList(line.trim().slice(1)).includes(event)) ? {} : undefined;
   }
   const pair = /^\s*["']?([\w-]+)["']?\s*:\s*(.*)$/;
-  const index = block.findIndex(line => pair.exec(line)?.[1] === event);
+  const indent = block[0]?.search(/\S/);
+  const index = block.findIndex(line => line.search(/\S/) === indent && pair.exec(line)?.[1] === event);
   if (index < 0) return;
-  const value = pair.exec(block[index])[2];
+  const value = pair.exec(block[index])[2].trim();
   if (value) return inlineFilters(value);
   const settings = {};
   let key;
@@ -148,7 +149,7 @@ function eventFilters({inline, block}, event) {
       settings[key] = yamlList(entry[2]);
     } else if (key && /^\s*-\s+/.test(line)) {
       settings[key].push(...yamlList(line.trim().slice(1)));
-    } else return;
+    } else return { unreadable: [] };
   }
   return settings;
 }
