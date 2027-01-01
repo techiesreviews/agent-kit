@@ -968,6 +968,8 @@ for (const workflow of [
   'on: { pull_request: {\n  branches: [main, dev] }}\n',
   'on:\n  pull_request: {\n    branches: [dev] }\n',
   'on:\n  pull_request:\n    branches:\n      - "dev"\n',
+  "on:\n  pull_request:\n    branches: ['release/v[0-9]+',\n      dev]\n",
+  'on:\n  pull_request:\n    branches: [main,\n      "d[e]v"]\n',
   'on: { pull_request: {} }\n',
   "on: { pull_request: { branches: ['de+vx?'] } }\n",
   "on:\n  pull_request:\n    branches: ['d[e]+v']\n",
