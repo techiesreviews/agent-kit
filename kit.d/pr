@@ -1093,7 +1093,7 @@ async function main(args) {
         const text = await git("ci", ["show", `HEAD:${file}`]);
         if (!runsOnPullRequests(text)) continue;
         active = true;
-        if (expectedWorkflow(text, flags.base)) expected.add(file);
+        if (expectedWorkflow(text, flags.base, branch)) expected.add(file);
       }
       return active;
     };

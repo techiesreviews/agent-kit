@@ -38,7 +38,7 @@ function pushRunsOnBranches(filters) {
 
 const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text)).map(([key, value]) => [key, yamlList(value)]));
 
-function workflowHeader(text, foldFilters = false) {
+function workflowHeader(text) {
   const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, ""));
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
   if (start < 0) return { inline: "", block: [] };
@@ -66,8 +66,7 @@ function workflowHeader(text, foldFilters = false) {
       const line = lines[index];
       if (!line.trim()) continue;
       if (!/^\s|^-\s/.test(line)) break;
-      // Keep the existing conservative push check for split branch lists.
-      block.push(foldFilters || !block.length ? value(line) : line);
+      block.push(value(line));
     }
     if (/^\s*[[{]/.test(block[0] ?? "")) inline = block[0].trim();
   }
@@ -121,73 +120,53 @@ function requiredForBase(filters, base) {
   });
 }
 
-// An event with an empty mapping has the same trigger as a bare event.
-function expectedInline(value, base) {
-  if (value === undefined) return false;
-  if (value === "" || value === "null" || value === "~") return true;
-  return value.startsWith("{") && value.endsWith("}") && requiredForBase(flowFilters(value), base);
+// No entry means the event is absent. An empty mapping runs without filters.
+function inlineFilters(value) {
+  if (value === undefined) return;
+  if (value === "" || value === "null" || value === "~") return {};
+  return value.startsWith("{") && value.endsWith("}") ? flowFilters(value) : undefined;
 }
 
-// A path or event filter can leave no run to wait for. Only insist on
-// workflows that always run on pull requests to this destination.
-export function expectedWorkflow(text, base) {
-  const { inline, block } = workflowHeader(text, true);
-  if (inline.startsWith("{")) return expectedInline(flowMapping(inline).pull_request, base);
-  if (inline) return yamlList(inline).includes("pull_request");
-  if (block[0]?.trim().startsWith("-") && block.some(line => /^\s*-\s+["']?pull_request["']?\s*$/.test(line))) return true;
-  const trigger = /^\s+["']?pull_request["']?\s*:\s*(.*)$/;
-  const index = block.findIndex(line => trigger.test(line));
-  if (index < 0) return false;
-  const value = trigger.exec(block[index])[1];
-  const filters = [];
-  for (const line of block.slice(index + 1)) {
-    if (line.search(/\S/) <= block[index].search(/\S/)) break;
-    filters.push(line.trim());
+function eventFilters({inline, block}, event) {
+  if (inline.startsWith("{")) return inlineFilters(flowMapping(inline)[event]);
+  if (inline) return yamlList(inline).includes(event) ? {} : undefined;
+  if (block[0]?.trim().startsWith("-")) {
+    return block.some(line => yamlList(line.trim().slice(1)).includes(event)) ? {} : undefined;
   }
-  if (value) return expectedInline([value, ...filters].join(" "), base);
+  const pair = /^\s*["']?([\w-]+)["']?\s*:\s*(.*)$/;
+  const index = block.findIndex(line => pair.exec(line)?.[1] === event);
+  if (index < 0) return;
+  const value = pair.exec(block[index])[2];
+  if (value) return inlineFilters(value);
   const settings = {};
   let key;
-  for (const line of filters) {
-    const entry = /^["']?([\w-]+)["']?\s*:\s*(.*)$/.exec(line);
+  for (const line of block.slice(index + 1)) {
+    if (line.search(/\S/) <= block[index].search(/\S/)) break;
+    const entry = pair.exec(line);
     if (entry) {
       key = entry[1];
       settings[key] = yamlList(entry[2]);
-    } else if (key && /^-\s+/.test(line)) {
-      settings[key].push(...yamlList(line.slice(1)));
-    } else return false;
+    } else if (key && /^\s*-\s+/.test(line)) {
+      settings[key].push(...yamlList(line.trim().slice(1)));
+    } else return;
   }
-  return requiredForBase(settings, base);
+  return settings;
 }
 
-/**
- * Whether a workflow file runs for a PR branch, read from its top-level `on:` triggers: `pull_request` or
- * `pull_request_target`, or a `push` whose filters can match a feature branch (pushRunsOnBranches). Deploy-only
- * (`push: branches: [main]`), scheduled and manual workflows never report on a PR head, so they are not CI to wait for.
- */
+// Pull requests filter the destination. Push checks filter the source.
+// Do not require a report when a path or a special event may skip it.
+export function expectedWorkflow(text, base, branch) {
+  const header = workflowHeader(text);
+  const pr = eventFilters(header, "pull_request");
+  if (pr && requiredForBase(pr, base)) return true;
+  const push = eventFilters(header, "push");
+  return Boolean(branch && push && requiredForBase(push, branch));
+}
+
+// A deploy-only push, a schedule or a manual trigger has no run on a PR head.
 export function runsOnPullRequests(text) {
-  const { inline, block } = workflowHeader(text);
-  const triggers = inline || block.join("\n");
-  if (/\bpull_request(?:_target)?\b/.test(triggers)) return true;
-  if (!/\bpush\b/.test(triggers)) return false;
-  // A one-line flow mapping (`on: { push: { branches: [main] } }`) carries its filters inline; a list or string none.
-  if (inline) {
-    if (!inline.startsWith("{")) return true;
-    const push = flowMapping(inline).push ?? "";
-    return !push.startsWith("{") || pushRunsOnBranches(flowFilters(push));
-  }
-  const push = block.findIndex(line => /^\s+push\s*:/.test(line));
-  if (push < 0) return true; // A list (- push) carries no filter.
-  const value = block[push].replace(/^\s+push\s*:/, "").trim();
-  if (value.startsWith("{")) return pushRunsOnBranches(flowFilters(value));
-  // Block filters: `branches: [main]` on one line, or `branches:` followed by `- main` items.
-  const indent = block[push].search(/\S/), filters = {};
-  let key;
-  for (const line of block.slice(push + 1)) {
-    if (!line.trim()) continue;
-    if (line.search(/\S/) <= indent) break;
-    const item = /^\s*-\s*(.*)$/.exec(line), entry = /^\s*([\w-]+)\s*:(.*)$/.exec(line);
-    if (item) { if (key) filters[key].push(...yamlList(item[1])); }
-    else if (entry) filters[key = entry[1]] = yamlList(entry[2]);
-  }
-  return pushRunsOnBranches(filters);
+  const header = workflowHeader(text);
+  if (eventFilters(header, "pull_request") || eventFilters(header, "pull_request_target")) return true;
+  const push = eventFilters(header, "push");
+  return Boolean(push && pushRunsOnBranches(push));
 }
