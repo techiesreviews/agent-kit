@@ -282,9 +282,10 @@ async function wait(config) {
           // Stay on the starting head; only a cancelled run on a moved head switches it,
           // and a --sha wait stays on its commit even then.
           if (!head) head = await resolveHead();
-          const runs = await latestWorkflowRuns(gh, branch, head);
+          const disabled = new Set();
+          const runs = await latestWorkflowRuns(gh, branch, head, expected.length ? disabled : undefined);
           // A new workflow can be absent from GitHub's list until it first starts.
-          missing = expected.filter(name => !runs.some(run => run.headSha === head && run.workflowName === name));
+          missing = expected.filter(name => !disabled.has(name) && !runs.some(run => run.headSha === head && run.workflowName === name));
           const summary = summarizeRuns(runs, head);
           // Summary owns run selection; pair its failure IDs with cancellation metadata.
           const cancelled = runs.some((run) => summary.failedRunIds.includes(run.databaseId) && run.conclusion === "cancelled");

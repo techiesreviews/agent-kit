@@ -189,8 +189,12 @@ finish_switch() {
   rm -f -- "$data/.switch"
 }
 switch_to() {
-  if [[ ! $1 =~ ^[0-9a-f]{40}$ || ( -n $current && ! $current =~ ^[0-9a-f]{40}$ ) ]]; then
-    kit_result fail "update cannot switch kits because a link does not name a commit"
+  if [[ -n $current && ! $current =~ ^[0-9a-f]{40}$ ]]; then
+    kit_result fail "update cannot switch kits. $data/current must link to a commit folder by its 40-character name"
+    exit 1
+  fi
+  if [[ ! $1 =~ ^[0-9a-f]{40}$ ]]; then
+    kit_result fail "update cannot switch kits. $data/previous must link to a commit folder by its 40-character name"
     exit 1
   fi
   if [[ -z $current || $current == "$1" ]]; then

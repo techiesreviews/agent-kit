@@ -82,8 +82,12 @@ export function failingTests(log) {
   return [...failures.values()].slice(0, 10);
 }
 
-export async function latestWorkflowRuns(gh, branch, head) {
-  const workflows = JSON.parse(await gh(["workflow", "list", "--json", "id,name,state"]));
+export async function latestWorkflowRuns(gh, branch, head, disabled) {
+  const workflows = JSON.parse(await gh(["workflow", "list", ...(disabled ? ["--all"] : []), "--json", "id,name,state"]));
+  if (disabled) {
+    for (const workflow of workflows) if (workflow.state?.startsWith("disabled_")) disabled.add(workflow.name);
+    for (const workflow of workflows) if (workflow.state === "active") disabled.delete(workflow.name);
+  }
   const runs = [];
   for (const workflow of workflows) {
     if (workflow.state !== "active") continue;
