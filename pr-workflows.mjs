@@ -39,7 +39,11 @@ function pushRunsOnBranches(filters) {
 const flowFilters = text => Object.fromEntries(Object.entries(flowMapping(text)).map(([key, value]) => [key, yamlList(value)]));
 
 function workflowHeader(text) {
-  const lines = text.split(/\r?\n/).map(line => line.replace(/\s+#.*$|^#.*$/, "").trimEnd());
+  // An anchor names a value without changing which event it declares.
+  const lines = text.split(/\r?\n/).map(line => line
+    .replace(/\s+#.*$|^#.*$/, "")
+    .replace(/^(\s*(?:["']?[\w-]+["']?\s*:|-)?\s*)&[^\s,{}[\]]+(?=\s|$)\s*/, "$1")
+    .trimEnd());
   const start = lines.findIndex(line => /^["']?on["']?\s*:/.test(line));
   if (start < 0) return { inline: "", block: [] };
   // A flow list or mapping is one value, even when its closing bracket
@@ -68,7 +72,8 @@ function workflowHeader(text) {
       if (!/^\s|^-\s/.test(line)) break;
       block.push(value(line));
     }
-    if (/^\s*[[{]/.test(block[0] ?? "")) inline = block[0].trim();
+    const first = block[0]?.trim();
+    if (first && (/^[[{]/.test(first) || (!first.includes(":") && !first.startsWith("-")))) inline = first;
   }
   return { inline, block };
 }
