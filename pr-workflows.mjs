@@ -1,3 +1,5 @@
+import { posix } from "node:path";
+
 /** A YAML list or scalar as plain strings: `[main, 'dev']`, `main`, or nothing. */
 const yamlList = value => {
   const text = value.trim();
@@ -54,7 +56,14 @@ function workflowHeader(text) {
 }
 
 function includesBase(branches, base) {
-  return branches.includes(base) && !branches.some(branch => branch.startsWith("!"));
+  // Branch names use slashes even on Windows. The last matching pattern
+  // decides, so a later positive match can include an excluded branch.
+  let included = false;
+  for (const branch of branches) {
+    const exclude = branch.startsWith("!");
+    if (posix.matchesGlob(base, exclude ? branch.slice(1) : branch)) included = !exclude;
+  }
+  return included;
 }
 
 // An event with an empty mapping has the same trigger as a bare event.
@@ -63,8 +72,10 @@ function expectedInline(value, base) {
   if (value === "" || value === "null" || value === "~") return true;
   if (!value.startsWith("{") || !value.endsWith("}")) return false;
   const filters = flowFilters(value);
-  return Object.keys(filters).length === 0 ||
-    (Object.keys(filters).length === 1 && filters.branches !== undefined && includesBase(filters.branches, base));
+  if (!Object.keys(filters).length) return true;
+  if (Object.keys(filters).length !== 1) return false;
+  if (filters["branches-ignore"]) return !includesBase(filters["branches-ignore"], base);
+  return Boolean(filters.branches && includesBase(filters.branches, base));
 }
 
 // A path or event filter can leave no run to wait for. Only insist on
@@ -73,7 +84,7 @@ export function expectedWorkflow(text, base) {
   const { inline, block } = workflowHeader(text);
   if (inline.startsWith("{")) return expectedInline(flowMapping(inline).pull_request, base);
   if (inline) return yamlList(inline).includes("pull_request");
-  if (block.some(line => /^\s*-\s+["']?pull_request["']?\s*$/.test(line))) return true;
+  if (block[0]?.trim().startsWith("-") && block.some(line => /^\s*-\s+["']?pull_request["']?\s*$/.test(line))) return true;
   const trigger = /^\s+["']?pull_request["']?\s*:\s*(.*)$/;
   const index = block.findIndex(line => trigger.test(line));
   if (index < 0) return false;
@@ -85,18 +96,20 @@ export function expectedWorkflow(text, base) {
     filters.push(line.trim());
   }
   if (!filters.length) return true;
-  if (!filters[0].startsWith("branches:")) return false;
-  let branchList = filters[0].slice("branches:".length).trim();
+  const key = filters[0].startsWith("branches-ignore:") ? "branches-ignore:" : "branches:";
+  if (!filters[0].startsWith(key)) return false;
+  let branchList = filters[0].slice(key.length).trim();
   if (filters.length > 1) {
     const rest = filters.slice(1);
     if (!branchList && rest.every(line => /^-\s+/.test(line))) {
       branchList = "[" + rest.map(line => line.slice(1).trim()).join(",") + "]";
     } else if (branchList.startsWith("[") && !branchList.includes("]") && rest.at(-1).endsWith("]")) {
-      branchList = filters.join(" ").slice("branches:".length).trim();
+      branchList = filters.join(" ").slice(key.length).trim();
       if (branchList.indexOf("]") !== branchList.length - 1) return false;
     } else return false;
   }
-  return includesBase(yamlList(branchList), base);
+  const matched = includesBase(yamlList(branchList), base);
+  return key === "branches:" ? matched : !matched;
 }
 
 /**
