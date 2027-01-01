@@ -10,6 +10,7 @@ import { checkSteps, ciAffectedUnitFiles, classify, importedByCode, docsOnly, fe
 import { coverageHash, saveUxResult, uxGuard, visibleFiles } from "../ux-gate.mjs";
 import { sameReviewPatch } from "../review-findings.mjs";
 import { bodyCap, fitBody, humanSections } from "../pr-body.mjs";
+import { runsOnPullRequests } from "../pr-workflows.mjs";
 import { forEachAwait } from "./support/await-race.ts";
 import { githubStub } from "./support/github-stub.ts";
 import { healthyResourceSnapshot, kitEnv } from "./support/kit-env.ts";
@@ -777,6 +778,10 @@ if (mine()) test("a workflow the base gains during a behind retry is waited for 
 });
 
 if (mine()) test("only a workflow that runs for a PR branch is CI to wait for; deploy-only, scheduled and main-only ones land after review", t => {
+  const editorWorkflows = [
+    [readFileSync("tests/fixtures/editor-workflows/ci.yml", "utf8"), true],
+    [readFileSync("tests/fixtures/editor-workflows/deploy-preview.yml", "utf8"), false],
+  ] as const;
   for (const [workflow, waits] of [
     ["name: Deploy\non:\n  push:\n    branches: [main] # deploy only\n  workflow_dispatch:\njobs: {}\n", false],
     ["on:\n  schedule:\n    - cron: '0 3 * * 1'\njobs:\n  sync:\n    if: github.event_name == 'pull_request'\n", false],
@@ -802,10 +807,13 @@ if (mine()) test("only a workflow that runs for a PR branch is CI to wait for; d
     ["on:\n  push:\n    branches: [\n      main ]\n", true], // A flow list over lines is not read: waiting is the safe answer.
     ["on:\n  push:\n    branches: [ke-+]\n", true],
     ["on: { push: { branches: [main] }, schedule: [{ cron: '0 3 * * 1' }] }\n", false],
-    // The Native Site Editor's workflows (copies): ci.yml (pull_request) is CI, deploy-preview.yml (push to dev) is not.
-    [readFileSync("tests/fixtures/editor-workflows/ci.yml", "utf8"), true],
-    [readFileSync("tests/fixtures/editor-workflows/deploy-preview.yml", "utf8"), false],
+    ...editorWorkflows,
   ] as const) {
+    assert.equal(runsOnPullRequests(workflow), waits, workflow);
+  }
+
+  // Check the wait command and recorded result through a full PR for each real workflow.
+  for (const [workflow, waits] of editorWorkflows) {
     const f = fixture(t, { "src/app.js": "export const app = 1;\n" }, {}, { settings: playground, workflows: workflow });
     const result = f.run([], { FAKE_BASE: "main" }, true);
     assert.equal(result.status, 0, result.stdout + result.stderr);
