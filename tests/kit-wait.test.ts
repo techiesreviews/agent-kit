@@ -528,6 +528,9 @@ case "$1 $2" in
     [[ $3 == 42 && $4 == --json && $5 == headRefName,headRefOid ]]
     echo '{"headRefName":"feature/work","headRefOid":"${head}"}' ;;
   'workflow list')
+    if [[ $WAIT_MODE == disabled && $* == *--all* ]]; then
+      echo '[{"id":1,"name":"Checks","state":"active"},{"id":2,"name":"Plugin","state":"disabled_manually"}]'; exit
+    fi
     if [[ $WAIT_MODE == register ]]; then
       if [[ ! -f $WAIT_FIXTURE/first ]]; then : > "$WAIT_FIXTURE/first"
       elif [[ ! -f $WAIT_FIXTURE/second ]]; then : > "$WAIT_FIXTURE/second"
@@ -917,4 +920,11 @@ test("CI says which mandatory workflow never reported", async t => {
   const fixture = fakeGh(t, "green");
   const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
   result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 1, /timed out.*Plugin/);
+});
+
+test("a required workflow switched off on GitHub does not block the other checks", async t => {
+  const fixture = fakeGh(t, "disabled");
+  const env = { ...fixture.env, KIT_PR_EXPECTED_WORKFLOWS: '["Checks","Plugin"]' };
+  result(await run(t, ["ci", "--pr", "42", "--timeout", "1"], env), 0, /green/);
+  assert.doesNotMatch(fixture.calls(), /--workflow 2 /);
 });
