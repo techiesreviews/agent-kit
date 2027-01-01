@@ -53,13 +53,32 @@ function workflowHeader(text) {
   return { inline, block: block.filter(line => line.trim()) };
 }
 
+function includesBase(branches, base) {
+  return branches.includes(base) && !branches.some(branch => branch.startsWith("!"));
+}
+
+// An event with an empty mapping has the same trigger as a bare event.
+function expectedInline(value, base) {
+  if (value === undefined) return false;
+  if (value === "" || value === "null" || value === "~") return true;
+  if (!value.startsWith("{") || !value.endsWith("}")) return false;
+  const filters = flowFilters(value);
+  return Object.keys(filters).length === 0 ||
+    (Object.keys(filters).length === 1 && filters.branches !== undefined && includesBase(filters.branches, base));
+}
+
 // A path or event filter can leave no run to wait for. Only insist on
 // workflows that always run on pull requests to this destination.
 export function expectedWorkflow(text, base) {
   const { inline, block } = workflowHeader(text);
+  if (inline.startsWith("{")) return expectedInline(flowMapping(inline).pull_request, base);
   if (inline) return yamlList(inline).includes("pull_request");
-  const index = block.findIndex(line => /^\s+pull_request:\s*$/.test(line));
+  if (block.some(line => /^\s*-\s+["']?pull_request["']?\s*$/.test(line))) return true;
+  const trigger = /^\s+["']?pull_request["']?\s*:\s*(.*)$/;
+  const index = block.findIndex(line => trigger.test(line));
   if (index < 0) return false;
+  const value = trigger.exec(block[index])[1];
+  if (value) return expectedInline(value, base);
   const filters = [];
   for (const line of block.slice(index + 1)) {
     if (line.search(/\S/) <= block[index].search(/\S/)) break;
@@ -77,8 +96,7 @@ export function expectedWorkflow(text, base) {
       if (branchList.indexOf("]") !== branchList.length - 1) return false;
     } else return false;
   }
-  const branches = yamlList(branchList);
-  return branches.includes(base) && !branches.some(branch => branch.startsWith("!"));
+  return includesBase(yamlList(branchList), base);
 }
 
 /**
