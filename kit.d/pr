@@ -1722,8 +1722,8 @@ async function main(args) {
         console.log(`waiver: ${error.message}`);
       }
       const comment = join(directory, "waiver.md");
-      writeFileSync(comment, `${queued ? "Queued" : "Merged"} ${what}: ${reason}`);
       try {
+        writeFileSync(comment, `${queued ? "Queued" : "Merged"} ${what}: ${reason}`);
         await gh("waiver", ["pr", "comment", number, "--body-file", comment]);
       } catch (error) {
         console.log(`waiver: could not post waiver comment on PR #${number} (${error.message})`);
@@ -1799,7 +1799,7 @@ async function main(args) {
         // Up to an hour: the kit's own CI takes about 30 minutes, the wait's default, and timed out once beside it (TOOLS-337).
         // Without gh, the wait's own API calls need the token: its git runs with gitSafety's settings, which hide the
         // credential helper (Git Credential Manager on Windows) that kit pr asked.
-        await run("ci", kit, ["wait", "ci", "--pr", number, "--timeout", "60m"], ghTokenEnv()); ok("ci");
+        await run("ci", kit, ["wait", "ci", "--pr", number, "--timeout", "60m"], { ...ghTokenEnv(), KIT_PR_REVIEWED_HEAD: head }); ok("ci");
         land({ ci: "pass" });
       } else {
         console.log("ci: none (no workflow in .github/workflows runs on pull requests); landing after review");
@@ -1810,9 +1810,22 @@ async function main(args) {
       // would take it and flatten it.
       if (joins && await intoQueue()) return 0;
       const merged = await execute("merge", "gh", ["pr", "merge", number, method, "--delete-branch", "--match-head-commit", head, "--repo", target]);
-      if (merged.status === 0) {
+      // Branch cleanup may fail after GitHub has already merged the PR.
+      // Only accept a receipt for the exact change and destination we reviewed.
+      let mergeCommit;
+      if (merged.status !== 0) {
+        const receipt = await execute("merge", "gh", ["pr", "view", number, "--json", "state,headRefOid,baseRefName,mergeCommit", "--repo", target]);
+        if (receipt.status === 0) {
+          let pr;
+          try { pr = JSON.parse(receipt.text); } catch { /* Keep the original merge error. */ }
+          if (pr?.state === "MERGED" && pr.headRefOid === head && pr.baseRefName === flags.base && /^[a-f0-9]{40}$/i.test(pr.mergeCommit?.oid))
+            mergeCommit = pr.mergeCommit.oid;
+        }
+      } else {
         const commit = await execute("merge", "gh", ["pr", "view", number, "--json", "mergeCommit", "--jq", ".mergeCommit.oid"]);
-        const mergeCommit = commit.status === 0 && /^[a-f0-9]{40}$/i.test(commit.text.trim()) ? commit.text.trim() : undefined;
+        if (commit.status === 0 && /^[a-f0-9]{40}$/i.test(commit.text.trim())) mergeCommit = commit.text.trim();
+      }
+      if (merged.status === 0 || mergeCommit) {
         const sha = mergeCommit ?? head;
         ok("merge");
         await recordWaiver();
