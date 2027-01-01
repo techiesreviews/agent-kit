@@ -905,6 +905,10 @@ test("only unconditional PR workflows for this base are expected", async () => {
   assert.equal(expectedWorkflow("name: Checks\non: pull_request\n", "dev"), true);
   assert.equal(expectedWorkflow("name: 'Special'\non: pull_request\n", "dev"), true);
   assert.equal(expectedWorkflow("on: pull_request\n", "dev"), true);
+  assert.equal(expectedWorkflow("on: { pull_request: { paths: [src/**] } }\n", "dev"), false);
+  assert.equal(expectedWorkflow("on:\n  pull_request: { branches: [main] }\n", "dev"), false);
+  assert.equal(expectedWorkflow("on:\n  pull_request:\n    branches: ['!release', dev]\n", "dev"), false);
+  assert.equal(expectedWorkflow("on:\n  pull_request:\n    branches: [main,\n      dev]\n", "dev"), true);
   const header = "name: Plugin\non:\n  pull_request:\n";
   assert.equal(expectedWorkflow(header + "    branches: [main, dev]\n  push:\n", "dev"), true);
   assert.equal(expectedWorkflow(header + "    types: [opened]\n", "dev"), false);
@@ -943,7 +947,15 @@ test("an active check still runs when a disabled workflow has the same name", as
   assert.doesNotMatch(output.stdout, /switched off/);
 });
 
-for (const workflow of ['name: "Plugin"\non: pull_request\n', 'name: Plugin\non:\n  pull_request:\n    branches:\n      - main\n      - dev\n']) {
+for (const workflow of [
+  'name: "Plugin"\non: pull_request\n',
+  'name: Plugin\non:\n  pull_request:\n    branches:\n      - main\n      - dev\n',
+  'on:\n  pull_request: {}\n',
+  'on: { pull_request: {} }\n',
+  'on: { push: {}, pull_request: { branches: [main, dev] } }\n',
+  'on:\n  - push\n  - pull_request\n',
+  'on:\n  "pull_request": { branches: [dev] }\n',
+]) {
   test("a delayed failure still blocks a PR for " + workflow.trim().replaceAll("\n", " "), async t => {
     const { expectedWorkflow } = await import("../pr-workflows.mjs");
     const fixture = fakeGh(t, "register");
