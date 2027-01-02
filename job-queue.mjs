@@ -110,6 +110,16 @@ function blocked(job, active, room, skipBrowser = false) {
   return null;
 }
 
+function validProcess(job) {
+  return Number.isSafeInteger(job?.pid) && job.pid > 0 && typeof job.started === "string" && /^\d+$/.test(job.started);
+}
+
+function validJob(job) {
+  return validProcess(job) && Number.isFinite(job.need) && job.need > 0
+    && [job.children, job.claims].every(list => list === undefined || Array.isArray(list) && list.every(validProcess))
+    && (!job.worker || validProcess(job.worker)) && (!job.browserWait || validProcess(job.browserWait));
+}
+
 function live(job) {
   if (kitJobProcess(job.pid)?.started === job.started) return true;
   if (job.worker && kitJobProcess(job.worker.pid)?.started === job.worker.started) return true;
@@ -141,7 +151,9 @@ export function queueFor(env = process.env, sample = machineRoom) {
   const path = join(dir, "queue.json");
   const read = () => {
     const data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {} };
-    if (!Array.isArray(data?.jobs) || !data.peaks || typeof data.peaks !== "object" || Array.isArray(data.peaks))
+    if (!Array.isArray(data?.jobs) || !data.jobs.every(validJob)
+      || !data.peaks || typeof data.peaks !== "object" || Array.isArray(data.peaks)
+      || Object.values(data.peaks).some(peak => !Number.isFinite(peak) || peak <= 0))
       throw new SyntaxError("the queue file needs a job list and memory readings");
     data.jobs = data.jobs.filter(job => {
       if (job.children) job.children = job.children.filter(live);
