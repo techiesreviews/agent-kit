@@ -2,7 +2,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { kitJobGroup, kitMachineLock } from "./kit-lib.mjs";
+import { kitJobGroup, kitJobProcess, kitMachineLock } from "./kit-lib.mjs";
 
 let lock;
 try {
@@ -10,7 +10,11 @@ try {
   if (lock.missing) console.error("kit: WARNING: no browser lock because flock is missing. Browser runs can overlap.");
   // Exclude the supervisors already in this group. A cancelled suite can leave
   // tests behind after its immediate child exits. They still need both locks.
-  const before = lock.group && kitJobGroup(lock.group);
+  // A read-only check borrows its parent's locks over a socket. Watch the check's
+  // own group locally and keep the connection open. No queue write is needed.
+  const borrowed = process.platform === "linux" && process.env.KIT_QUEUE_JOB && process.env.KIT_BROWSER_SOCKET;
+  const group = lock.group || (borrowed && kitJobProcess(process.pid)?.pgid);
+  const before = group && kitJobGroup(group);
   const child = spawn(process.argv[2], process.argv.slice(3), { stdio: "inherit", env: { ...process.env, ...lock.env }, signal: lock.lost });
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => child.kill(signal));
   process.exitCode = await new Promise((accept, reject) => {
@@ -18,7 +22,7 @@ try {
     child.once("exit", (code, signal) => accept(code ?? 128 + constants.signals[signal]));
   });
   if (before) {
-    const testsRemain = () => kitJobGroup(lock.group).some(m => !before.some(b => b.pid === m.pid && b.started === m.started));
+    const testsRemain = () => kitJobGroup(group).some(m => !before.some(b => b.pid === m.pid && b.started === m.started));
     if (testsRemain()) {
       console.error("kit: waiting for the remaining tests to exit before releasing the browser");
       do { await delay(100); } while (testsRemain());

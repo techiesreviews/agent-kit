@@ -1380,3 +1380,42 @@ linuxTest("a review defers for a shortage or folder conflict while help stays av
   await place.release();
   assert.equal(queue.list().length, 0);
 });
+
+linuxTest("read-only PR checks keep a borrowed browser until the last test exits", async t => {
+  const f = commandFixture(t);
+  const writable = join(f.root, "work");
+  mkdirSync(writable);
+  const sandbox = ["--ro-bind", "/", "/", "--dev-bind", "/dev", "/dev", "--bind", writable, writable];
+  if (spawnSync("bwrap", [...sandbox, "true"], { env: f.env }).status !== 0) return t.skip("needs bubblewrap");
+  // @ts-expect-error The browser request helper has no TypeScript declarations.
+  const { withBrowserRequests } = await import("../browser-requests.mjs");
+  // @ts-expect-error The lock helper has no TypeScript declarations.
+  const { kitMachineLock } = await import("../kit-lib.mjs");
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter({ ...normal, folder: f.root, need: 6, land: "dev" });
+  const env = { ...f.env, ...place.env };
+  const finish = () => writeFileSync(join(writable, "finish"), "");
+  try {
+    await withBrowserRequests((signal: AbortSignal) => kitMachineLock("browser-run", { env, signal }), async (extra: NodeJS.ProcessEnv) => {
+      const suite = `
+        if ( : >> "$XDG_STATE_HOME/agent-kit/queue.json" ) 2>/dev/null; then exit 1; fi
+        (touch ready; for i in {1..100}; do test -e finish && break; sleep .1; done) >/dev/null 2>&1 &
+        kill -KILL $$
+      `;
+      const check = spawn("bwrap", [...sandbox, process.execPath, resolve("browser-command.mjs"), "bash", "-c", suite],
+        { cwd: writable, env: { ...env, ...extra }, detached: true });
+      const exited = once(check, "exit");
+      await until(() => existsSync(join(writable, "ready")));
+      await delay(250);
+      const other = queue.enter({ ...normal, name: "next", browser: true, folder: "/other" }, { log() {}, signal: AbortSignal.timeout(10000) });
+      await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
+      const reason = queue.list()[1].reason;
+      const blocked = spawnSync("flock", ["-n", join(f.state, "browser-run.lock"), "true"]).status;
+      finish();
+      await exited;
+      await (await other).release();
+      assert.match(reason ?? "", /browser/);
+      assert.equal(blocked, 1);
+    });
+  } finally { finish(); await place.release(); }
+});
