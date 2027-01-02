@@ -57,7 +57,10 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   assert.equal(held({}, [{ ...normal, folder: "/p", paused: true }, queued], elsewhere), null);
   assert.match(held({ available: 12, anon: 6 }, [{ ...browserJob, used: 6, outside: 6 }, queued], elsewhere), /release/);
   assert.match(held({ available: 12, anon: 6 }, [{ ...running, used: 6, claims: [{}] }, queued], elsewhere), /release/);
-  assert.match(held({ available: 10, anon: 6 }, [{ ...browserJob, used: 6 }, queued], elsewhere), /release|8 GiB/);
+  // The new job fits now. After the browser returns 4 GiB, the release and job need 9 GiB.
+  const leaving = { ...browserJob, need: 4, used: 4 };
+  assert.match(held({ available: 12, anon: 4 }, [leaving, queued], elsewhere), /release publish goes first/);
+  assert.equal(held({ available: 13, anon: 4 }, [leaving, queued], elsewhere), null);
   assert.match(held({}, [landing], release), /dev|landing/);
   assert.match(held({}, [active], suite), /release|browser/);
   assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
