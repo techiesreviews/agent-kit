@@ -1036,3 +1036,43 @@ linuxTest("a standalone review retries missing readings and defers if they stay 
     assert.equal(queue.list().length, 0);
   }
 });
+
+test("paused memory outside the Kit slice still counts while a conflicting landing runs", () => {
+  const waiting = { ...normal, paused: true, land: "dev", used: 4, need: 6, outside: 4 };
+  const landing = { ...running, land: "dev", need: 3, used: 3 };
+  const other = { ...normal, name: "other", project: "other", folder: "/other" };
+  assert.match(held({ anon: 3 }, [waiting, landing], other), /10 GiB/);
+  assert.equal(held({ anon: 3 }, [waiting, landing], { ...other, need: 2.9 }), null);
+  assert.equal(held({ anon: 3 }, [waiting], { ...other, need: 0.9 }), null);
+});
+
+linuxTest("a nested background job waits for another folder and keeps it until the command exits", async t => {
+  const f = commandFixture(t);
+  const target = mkdtempSync(join(tmpdir(), "kit-queue-target-"));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
+  const queue = queueFor(f.env, () => roomy);
+  const parent = await queue.enter({ ...normal, folder: f.root });
+  const busy = await queue.enter({ ...normal, folder: target, name: "busy" });
+  Object.assign(f.env, parent.env);
+  const result = f.run("bg", "first", "--cwd", target, "--", "sh", "-c", "touch ready; exec sleep 30");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  const log = () => readFileSync(join(f.jobs, "first", "log"), "utf8");
+  await until(() => log().includes("waiting") || existsSync(join(target, "ready")));
+  assert.match(log(), /waiting.*busy.*folder/);
+  assert.ok(!existsSync(join(target, "ready")));
+  assert.match(queue.status()[0], /waiting.*busy.*folder/);
+  // A second script asking for the first one's folder would leave both waiting forever.
+  Object.assign(f.env, busy.env);
+  assert.equal(f.run("bg", "other", "--cwd", f.root, "--", "true").status, 0);
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  assert.match(readFileSync(join(f.jobs, "other", "log"), "utf8"), /would wait for each other's folders/);
+  await busy.release();
+  await until(() => existsSync(join(target, "ready")));
+  await parent.release();
+  const next = queue.enter({ ...normal, folder: target, name: "next" }, { log() {}, signal: AbortSignal.timeout(10000) });
+  await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
+  const reason = queue.list().find((j: { name: string }) => j.name === "next").reason;
+  assert.equal(f.run("bg", "--stop", "first").status, 0);
+  await (await next).release();
+  assert.match(reason, /folder/);
+});

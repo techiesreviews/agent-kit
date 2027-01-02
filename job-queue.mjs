@@ -80,24 +80,35 @@ const emergency = (jobs, room) => {
   return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
 };
 
+// The slice counter omits foreground work outside systemd, even while a job is paused.
+// Count what is already in use once, separately from any future growth.
+function currentUse(room, jobs) {
+  return { ...room, anon: room.anon + jobs.reduce((sum, j) => sum + (j.outside || 0), 0) };
+}
+
+function holdsFolder(job, folder) {
+  return job.folder === folder || job.children?.some(c => c.active && c.folder === folder);
+}
+
 // Paused jobs have put down the browser, so two requests for quiet can drain together.
 export function admission(job, jobs, room) {
   const stop = emergency(jobs, room);
   if (stop) return stop;
+  room = currentUse(room, jobs);
   const active = jobs.filter(j => j !== job && j.running);
   const ahead = jobs.filter(j => !j.running);
   const quiet = active.find(j => j.quiet) || ahead.find(j => j.paused && j.quiet && j.release) || ahead.find(j => j.paused && j.quiet);
   if (quiet && quiet !== job) return `a quiet measurement by ${quiet.name} goes first`;
-  const paused = ahead.find(j => j !== job && j.paused && j.folder === job.folder);
+  const paused = ahead.find(j => j !== job && j.paused && holdsFolder(j, job.folder));
   if (paused) return `${paused.name} is using this folder`;
   const release = ahead.find(j => j.release);
   // A new landing inside a script waits too, unless the release needs the script
   // to finish first. A paused measurement must still be able to drain the queue.
-  if (job.paused && !job.quiet && job.land && release && release !== job && release.folder !== job.folder
+  if (job.paused && !job.quiet && job.land && release && release !== job && !holdsFolder(job, release.folder)
     && (job.release || job.project === release.project)) return `release ${release.name} goes first`;
   if (!job.paused) {
     if (release && release !== job) {
-      const folderBusy = ahead.some(j => j !== release && j.paused && j.folder === release.folder);
+      const folderBusy = ahead.some(j => j !== release && j.paused && holdsFolder(j, release.folder));
       if (job.browser || job.release || job.quiet || job.land && job.project === release.project
         || (!folderBusy && !blocked(release, active, room)) || !leavesRoom(release, job, active, room))
         return `release ${release.name} goes first`;
@@ -127,7 +138,7 @@ function leavesRoom(waiting, newcomer, active, room) {
     const browser = j.browser && (waiting.browser || waiting.release);
     if (!browser && j.folder !== waiting.folder && !sameBranch(waiting, j)) return true;
     after.available += j.used || 0;
-    after.anon = Math.max(0, after.anon - ((j.used || 0) - (j.outside || 0)));
+    after.anon = Math.max(0, after.anon - (j.used || 0));
     return false;
   });
   return !roomProblem([...remaining, newcomer, waiting], after);
@@ -138,7 +149,7 @@ function blocked(job, active, room, skipBrowser = false) {
   const busy = active.find(j => !(job.release && j.browserWait?.target === job.id));
   if (job.quiet && busy) return `a quiet measurement is waiting for ${busy.name} to finish`;
   for (const other of active) {
-    if (other.folder === job.folder) return `${other.name} is using this folder`;
+    if (holdsFolder(other, job.folder)) return `${other.name} is using this folder`;
     if (sameBranch(job, other)) {
       if (other.release) return `release ${other.name} has frozen the landing branch`;
       return `${other.name} is landing on ${other.land}`;
@@ -152,14 +163,10 @@ function blocked(job, active, room, skipBrowser = false) {
 function roomProblem(jobs, room) {
   if (room.some >= MAX_PRESSURE_SOME_AVG60) return `memory pressure is at least ${MAX_PRESSURE_SOME_AVG60}`;
   if (room.load >= queueLoadLimit) return `one-minute load is at least ${queueLoadLimit}`;
-  // Available memory and slice anon already count what each job is using now.
-  let growth = 0, outside = 0;
-  for (const j of jobs) {
-    growth += Math.max(0, j.need - (j.used || 0));
-    outside += j.outside || 0;
-  }
+  let growth = 0;
+  for (const j of jobs) growth += Math.max(0, j.need - (j.used || 0));
   if (room.available - growth < minAvailable) return `less than ${minAvailable} GiB would be left`;
-  if (room.anon + outside + growth >= sharedLimit) return `Kit jobs would use at least ${sharedLimit} GiB of memory`;
+  if (room.anon + growth >= sharedLimit) return `Kit jobs would use at least ${sharedLimit} GiB of memory`;
   return null;
 }
 
@@ -306,20 +313,36 @@ export function queueFor(env = process.env, sample = machineRoom) {
   // shared place at a time. A job never waits on the parents that called it.
   const childTurn = async (id, signal) => {
     const ancestors = (env.KIT_QUEUE_CHILDREN || "").split(",").filter(Boolean);
-    let said = false;
+    let said;
     for (;;) {
       signal?.throwIfAborted();
-      const ready = await update(data => {
+      const reason = await update(data => {
         const job = mine(data);
         const child = job?.children?.find(c => c.id === id);
         if (!child) throw new Error("the nested job left the queue");
-        if (job.children.some(c => c.active && !ancestors.includes(c.id))) return false;
+        delete child.waitingFor;
+        if (job.children.some(c => c.active && !ancestors.includes(c.id))) return "for another nested job to finish";
+        const busy = data.jobs.find(j => j !== job && (j.running || j.paused) && holdsFolder(j, child.folder));
+        if (busy) {
+          // A pair of scripts cannot trade folders while each holds its own.
+          const pending = [busy.id], seen = new Set();
+          while (pending.length) {
+            const target = pending.pop();
+            if (target === job.id) throw new Error("nested jobs would wait for each other's folders");
+            if (seen.has(target)) continue;
+            seen.add(target);
+            const owner = data.jobs.find(j => j.id === target);
+            for (const c of owner?.children ?? []) if (c.waitingFor) pending.push(c.waitingFor);
+          }
+          child.waitingFor = busy.id;
+          child.waitSince ||= Date.now();
+          return `because ${busy.name} is using this folder`;
+        }
         child.active = true;
-        return true;
       });
-      if (ready) return [...ancestors, id].join(",");
-      if (!said) console.error("kit: waiting for another nested job to finish");
-      said = true;
+      if (!reason) return [...ancestors, id].join(",");
+      if (reason !== said) console.error(`kit: waiting ${reason}`);
+      said = reason;
       await delay(500, undefined, { signal });
     }
   };
@@ -358,9 +381,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
     status() {
       const jobs = read().jobs;
       const rows = jobs.map(job => {
-        const since = new Date(job.waitSince || job.since).toLocaleString("en-GB");
-        const detail = [job.quiet && "quiet", job.release && "release", usesBrowser(job) && "browser", job.reason].filter(Boolean).join(", ");
-        return `queue: ${job.running && !job.browserWait ? "running" : "waiting"} ${job.owner} / ${job.project} / ${job.name} since ${since} ${detail}`.trim();
+        const child = job.children?.find(c => c.waitingFor);
+        const busy = child && jobs.find(j => j.id === child.waitingFor);
+        const since = new Date(job.waitSince || child?.waitSince || job.since).toLocaleString("en-GB");
+        const detail = [job.quiet && "quiet", job.release && "release", usesBrowser(job) && "browser", job.reason,
+          busy && `${busy.name} is using the nested job's folder`].filter(Boolean).join(", ");
+        return `queue: ${job.running && !job.browserWait && !busy ? "running" : "waiting"} ${job.owner} / ${job.project} / ${job.name} since ${since} ${detail}`.trim();
       });
       try {
         const notice = emergency(jobs, sample());
@@ -370,7 +396,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
     },
     inherited: () => !!env.KIT_QUEUE_JOB && !!mine(read()),
     // A nested go can outlive the caller. Keep the same reservation through its last process group.
-    async attach(background = true) {
+    async attach(background, folder) {
       // A landing owns its read-only checks. They use the parent's browser connection
       // and cannot write the shared queue.
       if (!background) {
@@ -381,7 +407,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       await update(data => {
         const job = mine(data);
         if (!job) throw new Error("the parent job left the queue");
-        (job.children ??= []).push({ id, pid, started, scope: currentScope(),
+        (job.children ??= []).push({ id, pid, started, folder, scope: currentScope(),
           ...(background && { group: pid, leader: started }) });
       });
       return signal => childTurn(id, signal);
@@ -484,7 +510,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
                 // A missing reading keeps the release waiting. Let existing jobs finish.
                 let room;
                 try { room = sample(); } catch { /* The release reports the missing reading. */ }
-                if (!emergency(data.jobs, room)) next = data.jobs.find(j => !j.running && j.release && !blocked(j, active, room, true));
+                if (!emergency(data.jobs, room)) next = data.jobs.find(j => !j.running && j.release && !blocked(j, active, currentUse(room, data.jobs), true));
               }
             }
             const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));
@@ -532,7 +558,7 @@ async function direct([name, program, ...args]) {
     if (queue) {
       const job = describeJob(name, [program, ...args], process.env, name);
       if (inherited) {
-        const childTurn = await queue.attach(false);
+        const childTurn = await queue.attach(false, job.folder);
         if (childTurn) {
           process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
           register = queue.pinChild;

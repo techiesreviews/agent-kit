@@ -138,7 +138,7 @@ async function wrapper(kind, directory, cwd, command) {
           place = await queue.enter(request, { background: true, signal: controller.signal });
           Object.assign(process.env, place.env);
         } else if (request) {
-          const childTurn = await queue.attach();
+          const childTurn = await queue.attach(true, request.folder);
           process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
           resume = await queue.reserve(request, controller.signal);
         }
