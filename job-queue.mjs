@@ -87,10 +87,17 @@ export function admission(job, jobs, room) {
       // A stream of small starts must not spend the room a waiting release needs.
       // A landing, browser or folder conflict must finish first. Reserve the room
       // the release needs after those jobs finish, leaving the rest for other projects.
-      const remaining = active.filter(j => !usesBrowser(j) && j.folder !== release.folder
-        && !(j.land && j.project === release.project));
+      const after = { ...room };
+      const remaining = active.filter(j => {
+        // A temporary browser claim can end while the rest of the job keeps running.
+        if (!j.browser && j.folder !== release.folder && !(j.land && j.project === release.project)) return true;
+        after.available += j.used || 0;
+        after.anon = Math.max(0, after.anon - ((j.used || 0) - (j.outside || 0)));
+        return false;
+      });
+      const folderBusy = ahead.some(j => j !== release && j.paused && j.folder === release.folder);
       if (job.browser || job.release || job.quiet || job.land && job.project === release.project
-        || !blocked(release, active, room) || roomProblem([...remaining, job, release], room))
+        || (!folderBusy && !blocked(release, active, room)) || roomProblem([...remaining, job, release], after))
         return `release ${release.name} goes first`;
     }
     const next = !release && ahead.find(j => j.quiet);
@@ -183,7 +190,7 @@ function memoryUse(job) {
 function estimate(data, request, path) {
   const key = request.key || request.name;
   const peak = data.peaks[key];
-  if (peak >= 10) throw new Error(`The last run reached the 10 GiB limit. After reducing memory use, stop Kit jobs and clear only peaks.${key} in ${path} to measure again.`);
+  if (peak >= 10) throw new Error(`The last run reached the 10 GiB limit. After reducing memory use, stop Kit jobs and delete only the entry peaks.${key} in ${path} to measure again.`);
   return peak || request.need;
 }
 
