@@ -392,6 +392,10 @@ Lex approved the kit trim on 2026-11-14. Its first release cut three commands an
 - Tickets are moving from markdown files to Orbit cards, one project at a time. Stage 1 is here: the Orbit client and
   `kit ticket` (`kit ticket --help`): create, get, list, update, dates, repeat, note, comment, sub-tasks, members, next-lex and
   clear-next-lex, trash, setup. `--assignee NAME|ID|none` on create and update assigns by member name; `next-lex` also assigns the member called Lex and `clear-next-lex` takes only him off. It reaches every board the token covers, from any project folder or with `--project`.
+- Each command that asks Orbit for its boards (`kit ticket list --project all` or `--project KEY`) saves their keys in
+  `~/.local/state/agent-kit/orbit-boards.json`, so Kit knows a card when a branch or PR names one. A card of another
+  project's board counts in capitals only (CHAT-2, not chat-2). A project's own board, read in any case, is its `orbit.project`
+  setting, else the board with the same name as its main folder.
 - A project's `scripts/agents/kit.json` says which store it uses: `"tickets": "files"` (the default) or `"orbit"`, and
   `"orbit": { "project": "TOOLS", "parent": "TOOLS-10" }` names its board and the card new tickets go under (parent is
   optional). Stage 2: with `"orbit"`, `kit brief`, `kit pr` and `kit init --issues` read and

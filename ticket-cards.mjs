@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { OrbitError, OrbitSetupProblem, orbitCardKey, orbitCardRedactor, orbitClient, orbitLogPath, orbitRedactor, orbitSecrets, readOrbitConfig } from "./orbit-client.mjs";
 import { cardFree, orbitStore, ticketSettings } from "./ticket-store.mjs";
-import { kitSliceBranch } from "./kit-lib.mjs";
+import { kitSliceBranch, saveOrbitBoards } from "./kit-lib.mjs";
 import { fencedLines } from "./tickets.mjs";
 
 const keyShape = /^[A-Za-z][A-Za-z0-9_]*-[0-9]+$/;
@@ -30,7 +30,13 @@ export function openOrbitTickets({ settings, who, env = process.env, role = env.
   const config = readOrbitConfig(env), secrets = orbitSecrets(config), redact = orbitRedactor(secrets);
   const own = ticketSettings(settings);
   const board = { project: project === undefined ? own.project : project, parent: parent === undefined ? own.parent : parent };
-  const store = orbitStore({ client: orbitClient(config), role, who, logPath: orbitLogPath(env), redact, secrets, dryRun, defaults: { ...board, problem } });
+  const client = orbitClient(config);
+  const boards = async () => {
+    const projects = await client.projects();
+    saveOrbitBoards(projects, env);
+    return projects;
+  };
+  const store = orbitStore({ client: { ...client, projects: boards }, role, who, logPath: orbitLogPath(env), redact, secrets, dryRun, defaults: { ...board, problem } });
   return { store, redact, redactCard: orbitCardRedactor(secrets), secrets, ...board };
 }
 

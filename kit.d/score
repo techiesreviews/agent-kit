@@ -8,7 +8,7 @@ import { writeAtomic } from "../atomic-write.mjs";
 import { allProjectsPage, scorePage } from "../score-page.mjs";
 import { feedbackKinds, loadFeedback, loadTickets } from "../tickets.mjs";
 
-const { kitRoot, kitMainRoot, kitMaps, kitProjects, kitResult, kitSettings, kitStateDir, scoreFiles, costTotal } = await import(
+const { kitRoot, kitMainRoot, kitMaps, kitProjects, kitResult, kitSettings, kitStateDir, orbitBoards, scoreFiles, costTotal } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 const usage = "Usage: kit score [map] [--json] [--snapshot] [--html [--out FILE]]\n       kit score --all [--json] [--html [--out FILE]]\n" +
@@ -185,7 +185,7 @@ function projectData(project, entry) {
   try { if (!statSync(root).isDirectory()) return { project, root, problem: `${root} is not a folder` }; }
   catch { return { project, root, problem: `no folder ${root}` }; }
   try {
-    const pieces = mapData(null, root, root, null, scoreFiles(root)).pieces;
+    const pieces = mapData(null, root, root, null, scoreFiles(root, orbitBoards(root, root))).pieces;
     const { logs, problem } = feedbackLogs(project, root);
     const corrections = logs ? logs.entries.filter(entry => Object.hasOwn(feedbackKinds, entry.kind)).length : null;
     const group = items => ({ pieces: items.length, rounds: items.reduce((sum, item) => sum + (item.rounds ?? 0), 0),
@@ -234,13 +234,10 @@ function score(args) {
     if (flags.all) return scoreAll(flags);
     const main = resolve(kitMainRoot()), root = resolve(kitRoot());
     // Only --snapshot and --html need a maps folder; listing records works without one.
-    let mapsDir = null, own;
-    try {
-      const settings = kitSettings(root);
-      own = settings.orbit?.project;
-      mapsDir = kitMaps(settings);
-    } catch (error) { if (flags.snapshot || flags.html) throw error; }
-    const files = Map.groupBy(scoreFiles(main, own), file => file.map);
+    let mapsDir = null;
+    try { mapsDir = kitMaps(kitSettings(root)); }
+    catch (error) { if (flags.snapshot || flags.html) throw error; }
+    const files = Map.groupBy(scoreFiles(main, orbitBoards(root, main)), file => file.map);
     const maps = flags.map ? [flags.map] : [...files.keys()].sort();
     const data = maps.map(map => mapData(map, main, root, mapsDir, files.get(map) ?? [])).filter(item => flags.map || item.pieces.length);
     if (flags.snapshot) {

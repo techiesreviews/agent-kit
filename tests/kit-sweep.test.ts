@@ -23,7 +23,7 @@ type Sweep = {
   codeSections(now: Map<string, string>, then: Map<string, string>, sharedFile: string | null): Section[];
   sweepPaths(value: unknown): { paths: string[]; problem: string | null };
   cssText(file: string, text: string): string | null;
-  reviewSection(main: string, start: Date, own?: string): Section;
+  reviewSection(main: string, start: Date, boards?: { own?: string; keys?: string[] }): Section;
   correctionsSection(root: string, then: string, head: string, maps: string | null): Section;
   staleDebtSection(root: string, now: number, techDebt: string | null): Section;
   grokSection(env: NodeJS.ProcessEnv, now: number, main: string | null, project: string | null): Section;
@@ -608,7 +608,7 @@ test("weekly reviews recognise cards on legacy records and keep ambiguous names 
   const { repo } = repository(t), old = join(repo, ".scratch/scoreboard/_untracked");
   for (const name of ["chore%2Fsweep-paths-tools-646", "TOOLS-650", "build%2Fown-12", "tools-4-vid-5", "other"])
     write(join(old, name + ".json"), JSON.stringify({ reviews: [{ dir: "20261224T110155Z", counts: { kind: { gap: 1 } } }] }));
-  const lines = sweep.reviewSection(repo, new Date("2026-12-21"), "OWN").lines.join("\n");
+  const lines = sweep.reviewSection(repo, new Date("2026-12-21"), { own: "OWN" }).lines.join("\n");
   assert.match(lines, /5 reviews of 5 pieces/);
   for (const name of ["TOOLS-646/chore%2Fsweep-paths-tools-646", "TOOLS-650/TOOLS-650", "OWN-12/build%2Fown-12",
     "_untracked/tools-4-vid-5", "_untracked/other"]) assert.ok(lines.includes("- " + name + ":"), lines);

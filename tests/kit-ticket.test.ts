@@ -1416,12 +1416,14 @@ test("the ticket setting defaults to files and names the Orbit board", async () 
   assert.deepEqual(ticketSettings({ orbit: { project: "TOOLS" } }), { backend: "files", project: "TOOLS", parent: null });
 });
 
-test("list --project all covers every board the token reaches; a status name then needs one board", async t => {
-  const { orbit, run } = await fixture(t);
+test("list --project all covers every board the token reaches and saves their keys; a status name then needs one board", async t => {
+  const { home, orbit, run } = await fixture(t);
   orbit.addTask(orbit.tools);
   orbit.addTask(orbit.video);
   const all = ok(await run(["list", "--project", "all"]));
   assert.ok(all.stdout.includes("TOOLS-1") && all.stdout.includes("VID-1"));
+  const saved = JSON.parse(readFileSync(join(home, "state/agent-kit/orbit-boards.json"), "utf8"));
+  assert.deepEqual(saved, [{ key: "TOOLS", name: "Tools and Builds" }, { key: "VID", name: "Video Production" }]);
   refused(await run(["list", "--project", "all", "--status", "Idea"]), /one --project/);
 });
 
