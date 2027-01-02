@@ -1427,7 +1427,8 @@ linuxTest("a review defers for a shortage or folder conflict while help stays av
   assert.equal(queue.list().length, 0);
 });
 
-linuxTest("read-only PR checks keep a borrowed browser until the last test exits", async t => {
+for (const mode of ["socket", "holder", "siblings"] as const)
+linuxTest(`read-only PR checks hand over the browser after the suite exits (${mode})`, async t => {
   const f = commandFixture(t);
   const writable = join(f.root, "work");
   mkdirSync(writable);
@@ -1441,27 +1442,62 @@ linuxTest("read-only PR checks keep a borrowed browser until the last test exits
   const place = await queue.enter({ ...normal, folder: f.root, need: 6, land: "dev" });
   const env = { ...f.env, ...place.env };
   const finish = () => writeFileSync(join(writable, "finish"), "");
-  try {
-    await withBrowserRequests((signal: AbortSignal) => kitMachineLock("browser-run", { env, signal }), async (extra: NodeJS.ProcessEnv) => {
-      const suite = `
-        if ( : >> "$XDG_STATE_HOME/agent-kit/queue.json" ) 2>/dev/null; then exit 1; fi
-        (touch ready; for i in {1..100}; do test -e finish && break; sleep .1; done) >/dev/null 2>&1 &
-        kill -KILL $$
-      `;
-      const check = spawn("bwrap", [...sandbox, process.execPath, resolve("browser-command.mjs"), "bash", "-c", suite],
-        { cwd: writable, env: { ...env, ...extra }, detached: true });
-      const exited = once(check, "exit");
+  let requests = 0;
+  const take = (signal?: AbortSignal) => {
+    requests++;
+    return kitMachineLock("browser-run", { env, signal });
+  };
+  const suite = `
+    if ( : >> "$XDG_STATE_HOME/agent-kit/queue.json" ) 2>/dev/null; then exit 1; fi
+    (touch ready; for i in {1..100}; do test -e finish && break; sleep .1; done; echo first >> order) >/dev/null 2>&1 &
+    kill -KILL $$
+  `;
+  // Both siblings share the check's process group. Only the first one's tests
+  // should delay the second request. Neither step can write to the queue.
+  const siblings = `
+    "$1" "$2" bash -c "$3" &
+    first=$!
+    for i in {1..200}; do test -e ready && break; sleep .02; done
+    "$1" "$2" bash -c 'if ( : >> "$XDG_STATE_HOME/agent-kit/queue.json" ) 2>/dev/null; then exit 1; fi; echo second >> order'
+    wait "$first"
+  `;
+  const run = async (extra: NodeJS.ProcessEnv, release?: () => Promise<void>) => {
+    const command = [process.execPath, resolve("browser-command.mjs")];
+    const args = mode === "siblings" ? ["bash", "-c", siblings, "check", ...command, suite] : [...command, "bash", "-c", suite];
+    const check = spawn("bwrap", [...sandbox, ...args], { cwd: writable, env: { ...env, ...extra }, detached: true });
+    const exited = once(check, "exit").then(async () => { await release?.(); });
+    try {
       await until(() => existsSync(join(writable, "ready")));
-      await delay(250);
-      const other = queue.enter({ ...normal, name: "next", browser: true, folder: "/other" }, { log() {}, signal: AbortSignal.timeout(10000) });
-      await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
-      const reason = queue.list()[1].reason;
-      const blocked = spawnSync("flock", ["-n", join(f.state, "browser-run.lock"), "true"]).status;
+      if (mode === "siblings") {
+        await until(() => requests === 2);
+        finish();
+        await until(() => check.exitCode !== null);
+        assert.equal(readFileSync(join(writable, "order"), "utf8"), "first\nsecond\n");
+      } else {
+        await delay(250);
+        const other = queue.enter({ ...normal, name: "next", browser: true, folder: "/other" }, { log() {}, signal: AbortSignal.timeout(10000) });
+        await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
+        const reason = queue.list()[1].reason;
+        const blocked = spawnSync("flock", ["-n", join(f.state, "browser-run.lock"), "true"]).status;
+        finish();
+        await (await other).release();
+        assert.match(reason ?? "", /browser/);
+        assert.equal(blocked, 1);
+      }
+    } finally {
       finish();
+      if (check.exitCode === null && check.signalCode === null) {
+        try { process.kill(-check.pid!, "SIGKILL"); } catch { /* The check just exited. */ }
+      }
       await exited;
-      await (await other).release();
-      assert.match(reason ?? "", /browser/);
-      assert.equal(blocked, 1);
-    });
-  } finally { finish(); await place.release(); }
+    }
+  };
+  try {
+    if (mode === "holder") {
+      const slot = await take();
+      await run(slot.env, () => slot.release());
+    } else await withBrowserRequests(take, run);
+    assert.equal(queue.list()[0].claims.length, 0);
+    assert.equal(spawnSync("flock", ["-n", join(f.state, "browser-run.lock"), "true"]).status, 0);
+  } finally { await place.release(); }
 });

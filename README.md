@@ -190,8 +190,10 @@ its place and waits for every process in its group to exit so that Stop can stil
 To stop all the tests in a queued unit run, use Ctrl-C in the foreground or `kit bg --stop`
 for a background job. Stopping only the inner `kit unit` process can leave tests running.
 A server left running in that group will keep the command open. A program that starts a separate session outside Kit
-leaves that group. Queued foreground commands keep standard input but have no controlling
-terminal. A program that needs to open `/dev/tty` for a password or PIN may fail.
+leaves that group. To keep the browser reserved after a suite crashes, Kit checks for
+surviving tests in the same group that inherited the suite's environment marker.
+It cannot identify tests that clear the marker or hide their environment. Queued
+foreground commands keep standard input but have no controlling terminal. A program that needs to open `/dev/tty` for a password or PIN may fail.
 Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
 `kit ux`, `kit build`, `kit test`, `kit e2e` and `kit check` join the queue too. A standalone
 `kit review` reserves space or asks GM to retry. Its usual checks still run before each review.
