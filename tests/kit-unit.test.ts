@@ -483,6 +483,7 @@ for i in {1..150}; do test -e finish && break; sleep .1; done`);
     const unit = job.children[0].worker.pid;
     assert.ok(Number.isSafeInteger(unit) && unit > 1);
     process.kill(unit, signal);
+    await until(() => !kitJobProcess(unit));
     run("go", "other", "--", "touch", "ran");
     const log = () => readFileSync(join(f.root, ".scratch/kit-jobs/other/log"), "utf8");
     await until(() => log().includes("waiting") || existsSync(join(f.root, "ran")));
