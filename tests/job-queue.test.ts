@@ -25,6 +25,8 @@ test("fit uses available memory after the peak, both pressures, load and slice a
   assert.match(held({ available: 13 }, [running]), /8 GiB/);
   assert.equal(held({ available: 11, anon: 3 }, [{ ...running, used: 3 }]), null);
   assert.match(held({ anon: 4 }, [running]), /10 GiB/);
+  assert.match(held({ anon: 4 }, [{ ...running, used: 3, outside: 3 }]), /10 GiB/);
+  assert.equal(held({ anon: 4 }, [{ ...running, used: 3, outside: 0 }]), null);
   assert.equal(held({}, [running]), null, "two small jobs can fit");
   for (const room of [{ available: 4.99 }, { full: 5.01 }]) {
     const newest = { ...running, name: "videos", since: 2, id: "v" };
@@ -46,6 +48,9 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   const queued = { ...release, need: 6, id: "p", folder: "/p" };
   assert.match(held({ available: 15 }, [running, queued]), /release publish goes first/);
   assert.match(held({ available: 15 }, [running, queued], { ...normal, land: "dev" }), /release publish goes first/);
+  assert.equal(held({}, [landing, queued], { ...normal, project: "elsewhere" }), null);
+  const browserJob = { ...running, folder: "/browser", id: "browser", browser: true, need: 6 };
+  assert.match(held({ available: 15 }, [browserJob, running, queued]), /release publish goes first/);
   assert.match(held({}, [landing], release), /dev|landing/);
   assert.match(held({}, [active], suite), /release|browser/);
   assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
@@ -763,8 +768,16 @@ linuxTest("an old cache-heavy peak cannot leave a job waiting forever", async t 
   const place = await queue.enter(normal, { signal: AbortSignal.timeout(2000) });
   assert.equal(queue.list()[0].need, normal.need);
   await place.release(11);
-  await assert.rejects(queue.enter(normal, { signal: AbortSignal.timeout(2000) }), /10 GiB.*smaller/);
+  await assert.rejects(queue.enter(normal, { signal: AbortSignal.timeout(2000) }), /10 GiB.*peaks[.]tests in .*queue.json/);
   assert.equal(queue.list().length, 0);
+  const path = join(f.state, "queue.json");
+  const saved = JSON.parse(readFileSync(path, "utf8"));
+  assert.equal(saved.peaks.tests, 11);
+  delete saved.peaks.tests;
+  writeFileSync(path, JSON.stringify(saved));
+  const retry = await queue.enter(normal, { signal: AbortSignal.timeout(2000) });
+  assert.equal(queue.list()[0].need, normal.need);
+  await retry.release();
 });
 
 linuxTest("a damaged queue stops a direct command with a recovery message", t => {
