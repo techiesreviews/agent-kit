@@ -198,7 +198,7 @@ if [[ $OSTYPE == linux* && -f $state/agent-kit/queue.enabled && $enforce_result 
   case "$command" in
     go|bg) queued=launcher ;;
     specs|unit) [[ " $* " == *" --list "* ]] || queued=true ;;
-    pr|shots|ux|build|test|e2e|check) queued=true ;;
+    pr|review|shots|ux|build|test|e2e|check) queued=true ;;
   esac
 fi
 # While kit pr runs spec files alone, keep status and stop available without starting new work.

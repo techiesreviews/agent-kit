@@ -43,7 +43,7 @@ export function describeJob(name, command, env = process.env, direct = "") {
   const kind = direct || (index >= 0 ? command[index + 1] : "");
   const args = direct ? command.slice(1) : index >= 0 ? command.slice(index + 2) : command;
   if (env.KIT_GO_QUIET !== "1" && env.KIT_GO_BROWSER !== "1" &&
-      (["review", "wait", "score", "doctor", "version", "rulebook"].includes(kind) || ["specs", "unit"].includes(kind) && args.includes("--list"))) return null;
+      (["wait", "score", "doctor", "version", "rulebook"].includes(kind) || ["specs", "unit"].includes(kind) && args.includes("--list"))) return null;
   const folder = realpathSync(env.KIT_ROOT || kitRoot());
   let settings;
   try { settings = kitSettings(folder); } catch { /* A standalone command needs no kit settings. */ }
@@ -54,12 +54,15 @@ export function describeJob(name, command, env = process.env, direct = "") {
   const full = land || browser || kind === "specs" || (kind === "unit" && !args.length) || kind === "test" || kind === "e2e" || command.includes("test");
   const identity = land ? [land, args.includes("--full"), args.includes("--release"), args.includes("--sync-main")] : command;
   const key = createHash("sha256").update(JSON.stringify([project, kind, identity])).digest("hex");
-  return { name, project, folder, key, land, release: !!land && args.includes("--release"),
+  return { name, project, folder, key, land, review: kind === "review", release: !!land && args.includes("--release"),
     browser, quiet: env.KIT_GO_QUIET === "1", need: full ? 6 : 3 };
 }
 
 const usesBrowser = job => job.browser || !!job.claims?.length;
 const emergency = (jobs, room) => {
+  for (const field of ["available", "full", "some", "load", "anon"]) {
+    if (!Number.isFinite(room?.[field]) || room[field] < 0) return `cannot measure room: invalid ${field}`;
+  }
   if (room.available >= 5 && room.full <= 5) return null;
   const last = jobs.filter(j => j.running).sort((a, b) => b.since - a.since)[0];
   return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
@@ -154,7 +157,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
   };
   const mine = data => data.jobs.find(j => j.id === env.KIT_QUEUE_JOB);
   const wait = async (id, { signal, log = console.error } = {}) => {
-    let said;
+    let said, unreadable = 0;
     for (;;) {
       signal?.throwIfAborted();
       const why = await update(data => {
@@ -163,6 +166,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
         let reason;
         try { reason = admission(job, data.jobs, sample()); }
         catch (error) { reason = `cannot measure room: ${error.message}`; }
+        // A standalone review already has a retry protocol. Return it to GM without starting a provider.
+        if (reason && job.review) throw new Error(`review deferred for GM: ${reason}. Retry when resources recover.`);
         job.reason = reason;
         if (!reason) {
           if (!job.paused) job.since = Date.now();
@@ -171,6 +176,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
         return reason;
       });
       if (!why) return;
+      unreadable = why.startsWith("cannot measure room:") ? unreadable + 1 : 0;
+      if (unreadable >= 3) throw new Error(why);
       if (why !== said) log(`kit: waiting because ${why}`);
       said = why;
       await delay(500, undefined, { signal });
@@ -185,7 +192,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       if (!job) throw new Error("this job left the queue");
       if (request.quiet ? job.quiet : job.land === request.land && job.project === request.project && job.release === request.release) return;
       if (job.claims?.length || env.KIT_BROWSER_HOLDER)
-        throw new Error("request a landing or quiet before taking the browser, or start with --quiet --browser");
+        throw new Error("This job already holds the browser. Start the landing first or request --quiet --browser together.");
       const before = Object.fromEntries(Object.keys(request).map(key => [key, job[key] ?? null]));
       job.request = { pid, started, before, previous: job.request };
       Object.assign(job, request, { running: false, paused: true, waitSince: Date.now() });
@@ -283,8 +290,13 @@ export function queueFor(env = process.env, sample = machineRoom) {
             // Give a ready release first choice. A landing it needs to finish must still get the browser.
             const active = data.jobs.filter(j => j.running);
             const release = active.find(j => j.release && !j.checked);
-            const next = !release && !job.quiet && !usesBrowser(job) && data.jobs.find(j =>
-              !j.running && j.release && (j.paused && j.quiet || !blocked(j, active, sample(), true)));
+            // A paused timing step has priority over new starts. Existing jobs must be able to
+            // finish before that step, even if a new release is waiting for the same browser.
+            const draining = data.jobs.find(j => j.paused && j.quiet && j.release)
+              || data.jobs.find(j => j.paused && j.quiet);
+            const next = !release && !job.quiet && !usesBrowser(job) && (draining
+              ? draining.release && draining
+              : data.jobs.find(j => !j.running && j.release && !blocked(j, active, sample(), true)));
             const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));
             if (other) {
               job.browserWait = other.id;

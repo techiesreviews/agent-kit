@@ -62,7 +62,7 @@ function parse(args) {
   if (max !== undefined && !command.length) throw new Error("--max needs a command to start");
   if (browser && !command.length) throw new Error("--browser needs a command to start");
   if (quiet && !command.length) throw new Error("--quiet needs a command to start");
-  if (quiet && !queueFor()) throw new Error("the machine queue is disabled. Enable it before requesting --quiet");
+  if (quiet && !queueFor()) throw new Error("the job queue is disabled. On Linux, create queue.enabled in the Agent Kit state folder to use --quiet");
   return { name, directory, max, command, browser, quiet };
 }
 

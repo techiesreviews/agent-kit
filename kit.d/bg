@@ -132,7 +132,10 @@ async function wrapper(kind, directory, cwd, command) {
           Object.assign(process.env, place.env);
         } else if (request.quiet) resume = await queue.quiet(controller.signal);
       } catch (error) {
-        if (!terminated) throw error;
+        if (!terminated) {
+          console.error(`kit bg: ${error.message}`);
+          return recordExit(directory, 1);
+        }
       } finally { process.off("SIGTERM", cancel); }
       if (terminated) {
         await place?.release(0);

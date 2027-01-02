@@ -31,6 +31,7 @@ test("fit uses available memory after the peak, both pressures, load and slice a
     assert.ok(newest.running);
   }
   assert.equal(held({ full: 5 }), null);
+  for (const field of Object.keys(roomy)) assert.match(held({ [field]: NaN }), /measure/);
 });
 
 test("releases go first, freeze dev, and reserve the browser without blocking unrelated work", () => {
@@ -73,7 +74,7 @@ test("measured jobs replace the defaults and a wrapped landing keeps its real de
   assert.equal(describeJob("shots", ["kit", "shots"], {}).browser, true);
   assert.equal(describeJob("build", ["kit", "build"], {}).need, 3);
   assert.equal(describeJob("suite", ["pnpm", "test"], { KIT_GO_BROWSER: "1" }).browser, true);
-  assert.equal(describeJob("review", ["nice", "kit", "review", "--base", "origin/dev"], {}), null);
+  assert.equal(describeJob("review", ["nice", "kit", "review", "--base", "origin/dev"], {}).need, 3);
   assert.equal(describeJob("run", ["kit", "pr", "--title", "A"], {}).key,
     describeJob("other", ["kit", "pr", "--title", "B"], {}).key);
 });
@@ -300,12 +301,20 @@ linuxTest("a nested quiet request waits for the other job and hands its parent b
 linuxTest("a direct build participates in the same machine queue as a job from a different folder", async t => {
   const f = commandFixture(t);
   const commands = join(f.root, "commands"), other = join(f.root, "other");
+  for (const repo of [f.root, other]) {
+    const init = spawnSync("git", ["init", "-q", repo], { env: f.env });
+    assert.equal(init.status, 0);
+  }
   mkdirSync(commands);
-  mkdirSync(other);
+
   writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build the app\necho "RESULT: ok build $KIT_QUEUE_JOB"\n', { mode: 0o755 });
+  writeFileSync(join(commands, "review"), '#!/bin/sh\n# kit: review the app\necho "RESULT: ok started"\n', { mode: 0o755 });
   const active = f.run("go", "speed", "--quiet", "--", "bash", "-c", "echo ready; exec sleep 30");
   assert.equal(active.status, 75, active.stdout + active.stderr);
   await until(() => readFileSync(join(f.jobs, "speed", "log"), "utf8").includes("ready"));
+  const review = spawnSync(kit, ["review"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands }, encoding: "utf8", timeout: 5000 });
+  assert.equal(review.status, 1, review.stdout + review.stderr);
+  assert.match(review.stdout + review.stderr, /review deferred.*quiet/);
   const build = spawn(kit, ["build"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands } });
   t.after(() => { build.kill(); });
   const exited = once(build, "exit");
@@ -531,4 +540,43 @@ linuxTest("stopping an unstarted job leaves a stop result without claiming it ti
   assert.equal(stopped.status, 143, stopped.stdout + stopped.stderr);
   assert.doesNotMatch(stopped.stdout, /time limit/);
   await place.release();
+});
+
+linuxTest("an existing browser step can finish while a quiet run and a later release both wait", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "measure", folder: "/speed" });
+  const active = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const timing = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const abort = new AbortController();
+  const quiet = timing.quiet(abort.signal);
+  await until(() => queue.list().some((job: { paused: boolean }) => job.paused));
+  const pending = queue.enter({ ...normal, name: "release", folder: "/r", release: true, land: "main" }, { signal: abort.signal });
+  await until(() => queue.list().length === 3);
+  try {
+    const done = await active.browser(AbortSignal.timeout(2000));
+    await done();
+  } finally {
+    const settled = Promise.allSettled([pending, quiet]);
+    abort.abort();
+    await settled;
+    await a.release();
+    await b.release();
+  }
+});
+
+linuxTest("missing readings stop the job after a bounded retry and free its place", async t => {
+  const f = fixture(t);
+  f.enable();
+  let attempts = 0;
+  const queue = queueFor(f.env, () => {
+    if (++attempts <= 3) throw new Error("missing memory.stat");
+    return roomy;
+  });
+  await assert.rejects(queue.enter(normal, { log() {} }), /cannot measure room: missing memory.stat/);
+  assert.equal(queue.list().length, 0);
+  const next = await queue.enter(normal);
+  await next.release();
 });
