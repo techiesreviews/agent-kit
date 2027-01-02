@@ -191,13 +191,16 @@ function scopeUsage(scope) {
   catch { return 0; } // A scope can disappear while it is being read.
 }
 
+function familyScopes(job) {
+  return new Set([job, ...job.children ?? []].map(j => j.scope).filter(Boolean));
+}
+
 function memoryUse(job) {
-  if (job.scope) return { used: scopeUsage(job.scope), outside: 0 };
-  // Foreground commands and jobs without a user scope still count against available memory.
-  // Count memory outside the Kit slice against the shared budget too.
-  const group = job.worker?.group || job.group;
   let used = 0, outside = 0;
-  if (group && job.running) for (const { pid } of kitJobGroup(group)) {
+  // A nested background job has its own scope. Foreground children share the caller's.
+  for (const scope of familyScopes(job)) used += scopeUsage(scope);
+  const groups = new Set([job, ...job.children ?? []].filter(j => !j.scope).map(j => j.worker?.group || j.group).filter(Boolean));
+  for (const group of groups) for (const { pid } of kitJobGroup(group)) {
     try {
       const inSlice = text(`/proc/${pid}/cgroup`).includes("/app-kitjobs.slice/");
       const anon = number(`/proc/${pid}/status`, /^RssAnon:\s+(\d+)/m) / 2 ** 20;
@@ -257,6 +260,16 @@ export function queueFor(env = process.env, sample = machineRoom) {
     } finally { await lock.release(); }
   };
   const mine = data => data.jobs.find(j => j.id === env.KIT_QUEUE_JOB);
+  // A foreground worker waits on a pipe until both its place and any larger reservation
+  // point at its process group. If this caller dies, the pipe closes without permission.
+  const pin = (id, pid, nested = false) => update(data => {
+    const job = data.jobs.find(j => j.id === id);
+    const owner = nested ? job?.children?.find(c => c.pid === process.pid) : job;
+    const started = pid && kitJobProcess(pid)?.started;
+    if (!owner || !started) throw new Error("the foreground command lost its place before it could start");
+    owner.worker = { pid, started, group: pid, leader: started };
+    if (job.request?.pid === owner.pid) job.request.worker = owner.worker;
+  });
   const wait = async (id, { signal, log = console.error } = {}) => {
     let said, unreadable = 0;
     for (;;) {
@@ -336,6 +349,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
   };
   return {
     list: () => read().jobs,
+    pinChild: pid => pin(env.KIT_QUEUE_JOB, pid, true),
     status() {
       const jobs = read().jobs;
       const rows = jobs.map(job => {
@@ -362,7 +376,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
       await update(data => {
         const job = mine(data);
         if (!job) throw new Error("the parent job left the queue");
-        (job.children ??= []).push({ id, pid, started, ...(background && { group: pid, leader: started }) });
+        (job.children ??= []).push({ id, pid, started, scope: currentScope(),
+          ...(background && { group: pid, leader: started }) });
       });
       return signal => childTurn(id, signal);
     },
@@ -378,10 +393,25 @@ export function queueFor(env = process.env, sample = machineRoom) {
     // Sample the timed scope before systemd removes it. Nested jobs keep the same place.
     async trackScope(group) {
       const scope = currentScope();
-      if (!scope || mine(read())?.pid !== group) return;
-      await update(data => { mine(data).scope = scope; });
+      if (!scope) return;
+      const root = await update(data => {
+        const job = mine(data);
+        const owner = job?.pid === group ? job : job?.children?.find(child => child.group === group);
+        if (!owner) throw new Error("the command lost its place before measuring memory");
+        owner.scope = scope;
+        return owner === job;
+      });
+      if (!root) return;
       let peak = scopeUsage(scope);
-      const samplePeak = () => { peak = Math.max(peak, scopeUsage(scope)); };
+      const samplePeak = () => {
+        // Read only the scope names here. The queue lock and process scans belong to admission.
+        let job;
+        try { job = mine(JSON.parse(text(path))); } catch { return; }
+        if (!job) return;
+        let used = 0;
+        for (const name of familyScopes(job)) used += scopeUsage(name);
+        peak = Math.max(peak, used);
+      };
       const timer = setInterval(samplePeak, 100);
       timer.unref();
       return () => {
@@ -410,15 +440,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       });
       try { await wait(id, options); }
       catch (error) { await release(0); throw error; }
-      // Keep the command group pinned even if its queue wrapper dies first.
-      const pin = pid => {
-        const worker = pid && kitJobProcess(pid);
-        if (worker) return update(data => {
-          const job = data.jobs.find(j => j.id === id);
-          if (job) job.worker = { pid, started: worker.started, group: pid, leader: worker.started };
-        });
-      };
-      return { env: { KIT_QUEUE_JOB: id }, release, pin };
+      return { env: { KIT_QUEUE_JOB: id }, release, pin: pid => pin(id, pid) };
     },
     async checked() {
       await update(data => { const job = mine(data); if (job?.release) job.checked = true; });
@@ -482,11 +504,11 @@ export function queueFor(env = process.env, sample = machineRoom) {
 // A foreground Kit command uses the same queue as a job started by kit go.
 async function direct([name, program, ...args]) {
   const queue = queueFor(), controller = new AbortController();
-  let child, place, resume, stopped;
+  let child, place, resume, stopped, register;
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
     stopped = 128 + constants.signals[signal];
     controller.abort();
-    if (place && child?.pid) {
+    if (register && child?.pid) {
       try { process.kill(-child.pid, signal); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
     } else child?.kill(signal);
@@ -498,22 +520,35 @@ async function direct([name, program, ...args]) {
       const job = describeJob(name, [program, ...args], process.env, name);
       if (inherited) {
         const childTurn = await queue.attach(false);
-        if (childTurn) process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
+        if (childTurn) {
+          process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
+          register = queue.pinChild;
+        }
         resume = name === "pr" ? await queue.landing(job, controller.signal) : await queue.reserve(job, controller.signal);
-      } else place = await queue.enter(job, { signal: controller.signal });
+      } else {
+        place = await queue.enter(job, { signal: controller.signal });
+        register = place.pin;
+      }
     }
     if (stopped) return stopped;
-    // A nested command stays in its caller's group. Give a top-level command a group that
-    // we can signal and wait for even when its immediate child exits before the tests.
-    child = spawn(program, args, { detached: !!place, stdio: "inherit", env: { ...process.env, ...place?.env } });
+    // Read-only checks stay in the landing's group. All other foreground commands
+    // have a group we can signal and wait for after the immediate program exits.
+    const options = { env: { ...process.env, ...place?.env }, stdio: "inherit" };
+    child = register ? spawn("/bin/sh", ["-c", 'read -r go <&3 && [ "$go" = launch ] || exit 1; exec 3<&-; exec "$@"', "kit", program, ...args],
+      { ...options, detached: true, stdio: ["inherit", "inherit", "inherit", "pipe"] }) : spawn(program, args, options);
     const finished = new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", (status, signal) => resolve(status ?? 128 + constants.signals[signal]));
     });
-    try { await place?.pin(child.pid); }
-    catch (error) { console.error(`kit: could not record the foreground command: ${error.message}`); }
+    if (register && child.pid) {
+      const gate = child.stdio[3];
+      gate.on("error", () => {});
+      try { await register(child.pid); }
+      catch (error) { gate.destroy(); await finished; throw error; }
+      gate.end(stopped ? "" : "launch\n");
+    }
     code = await finished;
-    if (place) while (kitJobGroup(child.pid).length) await delay(100);
+    if (register) while (kitJobGroup(child.pid).length) await delay(100);
     return stopped || code;
   } catch (error) {
     if (!stopped) kitResult("fail", error.message);

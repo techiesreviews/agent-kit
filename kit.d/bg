@@ -397,17 +397,29 @@ async function stop(name, directory) {
   if (windows) return stopTree(name, job);
   // Keep the original start-time proofs through grace and escalation.
   // Never escalate against a reused process group.
-  const members = kitJobMembers(job);
-  const alive = () => members.some(({ pid, started }) => kitJobSame(kitJobProcess(pid), job, started));
-  const signal = value => {
-    if (!alive()) return false;
-    try { process.kill(-job.pgid, value); return true; }
+  const groups = [{ pgid: job.pgid, members: kitJobMembers(job) }];
+  // A nested foreground command has its own group. Follow only a live wrapper
+  // in a group we already own and a worker with its original start time.
+  try {
+    for (const queued of queueFor()?.list() ?? []) for (const child of queued.children ?? []) {
+      const worker = child.worker;
+      if (!worker || !groups.some(g => g.members.some(m => m.pid === child.pid && m.started === child.started))) continue;
+      const pgid = worker.pid;
+      if (pgid > 1 && kitJobSame(kitJobProcess(pgid), { pgid }, worker.started))
+        groups.push({ pgid, members: kitJobGroup(pgid) });
+    }
+  } catch (error) { console.error(`kit bg: could not check for nested commands: ${error.message}`); }
+  const alive = group => group.members.some(({ pid, started }) => kitJobSame(kitJobProcess(pid), group, started));
+  const signal = (group, value) => {
+    if (!alive(group)) return false;
+    try { process.kill(-group.pgid, value); return true; }
     catch (error) { if (error.code === "ESRCH") return false; throw error; }
   };
-  signal("SIGTERM");
+  // Each foreground wrapper forwards TERM to its own group.
+  signal(groups[0], "SIGTERM");
   const deadline = Date.now() + 2000;
-  while (alive() && Date.now() < deadline) await delay(25);
-  const escalated = signal("SIGKILL");
+  while (groups.some(alive) && Date.now() < deadline) await delay(25);
+  const escalated = groups.map(group => signal(group, "SIGKILL")).some(Boolean);
   console.log(`${name}: stopped pid ${job.pid}, process group ${job.pgid} (${escalated ? "SIGTERM, SIGKILL" : "SIGTERM"})`);
   kitResult("ok", `bg stop ${name} pgid ${job.pgid}`);
 }
