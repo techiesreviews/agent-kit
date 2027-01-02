@@ -100,8 +100,9 @@ export function admission(job, jobs, room) {
     }
     // Each paused suite must fit on its turn. They need not all fit at once.
     if (!job.release) for (const waiting of ahead) {
-      if (waiting.paused && !waiting.release && (sameBranch(waiting, job) || !leavesRoom(waiting, job, active, room)))
-        return `${waiting.name} is waiting for room to continue`;
+      if (!waiting.paused || waiting.release) continue;
+      if (sameBranch(waiting, job)) return `${waiting.name} is waiting to land on ${waiting.land} first`;
+      if (!leavesRoom(waiting, job, active, room)) return `${waiting.name} is waiting for room to continue`;
     }
     const next = !release && ahead.find(j => j.quiet);
     if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;

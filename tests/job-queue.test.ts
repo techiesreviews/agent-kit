@@ -92,16 +92,17 @@ test("a paused suite gets room before new jobs can spend it", () => {
 test("leave room for each paused suite after the landing it needs has finished", () => {
   const paused = { ...normal, paused: true, land: "dev", need: 6, used: 1 };
   const landing = { ...running, land: "dev", need: 6, used: 4 };
-  const newcomer = { ...normal, folder: "/other", project: "other", need: 2.9 };
+  const newcomer = { ...normal, name: "other", folder: "/other", project: "other", need: 2.9 };
+  assert.equal(held({}, [paused], { ...newcomer, project: paused.project, land: "dev" }), "tests is waiting to land on dev first");
   const room = { available: 15, anon: 5 };
   // At 3 GiB the new job would hit 10 GiB now, even though it fits after the landing.
   assert.match(held(room, [paused, landing], { ...newcomer, need: 3 }), /10 GiB/);
   assert.equal(held(room, [paused, landing], newcomer), null);
   assert.equal(held(room, [paused, { ...landing, release: true, land: "main" }], newcomer), null);
-  assert.match(held(room, [paused, { ...landing, project: "elsewhere" }], newcomer), /tests/);
-  assert.match(held(room, [paused, { ...landing, land: "other" }], newcomer), /tests/);
+  assert.match(held(room, [paused, { ...landing, project: "elsewhere" }], newcomer), /tests is waiting for room to continue/);
+  assert.match(held(room, [paused, { ...landing, land: "other" }], newcomer), /tests is waiting for room to continue/);
   const small = { ...normal, paused: true, folder: "/small", name: "small" };
-  assert.match(held({ available: 14 }, [small, paused], newcomer), /tests/);
+  assert.match(held({ available: 14 }, [small, paused], newcomer), /tests is waiting for room to continue/);
 });
 
 test("dry runs still need room for checks but never lock a branch or jump ahead", () => {
