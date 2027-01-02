@@ -913,3 +913,114 @@ linuxTest("a damaged queue stops a direct command with a recovery message", t =>
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /RESULT: fail .*queue[.]json.*repair/i);
 });
+
+linuxTest("nested foreground cancellation keeps the larger place and holds a sibling until grandchildren exit", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), `#!/bin/bash
+# kit: run a suite
+trap 'exit 143' TERM
+bash -c 'trap "echo stopping > stopping" TERM; touch ready; for i in {1..150}; do [[ -f finish ]] && exit; sleep .1; done' &
+wait
+`, { mode: 0o755 });
+  const queue = queueFor(f.env, () => roomy);
+  const parent = await queue.enter(normal);
+  Object.assign(f.env, parent.env);
+  const build = spawn(kit, ["unit"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  const exited = once(build, "exit");
+  try {
+    await until(() => existsSync(join(f.root, "ready")));
+    build.kill("SIGTERM");
+    await until(() => existsSync(join(f.root, "stopping")) || queue.list()[0].need === 3);
+    f.run("go", "other", "--", "touch", "ran");
+    const log = () => readFileSync(join(f.jobs, "other", "log"), "utf8");
+    await until(() => log().includes("waiting") || existsSync(join(f.root, "ran")));
+    assert.equal(queue.list()[0].need, 6);
+    assert.ok(existsSync(join(f.root, "stopping")));
+    assert.match(log(), /waiting for another nested job/);
+    assert.ok(!existsSync(join(f.root, "ran")));
+  } finally { writeFileSync(join(f.root, "finish"), ""); build.kill("SIGTERM"); await parent.release(); }
+  assert.deepEqual(await exited, [143, null]);
+  await until(() => existsSync(join(f.root, "ran")));
+});
+
+linuxTest("a nested scope using 5 GiB counts once while it asks for quiet", async t => {
+  const f = commandFixture(t);
+  const probe = join(f.root, "room.mjs");
+  writeFileSync(probe, `
+    const previous = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/self/cgroup") return "0::/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/app.slice/app-kitjobs.slice/run-nested.scope";
+      if (/\\/(run-nested.scope|app-kitjobs.slice)\\/memory.stat$/.test(path)) return "anon ${5 * 2 ** 30}";
+      return previous(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const queue = queueFor(f.env, () => roomy);
+  const parent = await queue.enter({ ...normal, need: 6 });
+  Object.assign(f.env, parent.env);
+  const action = `
+    import { queueFor } from "${resolve("job-queue.mjs")}";
+    const queue = queueFor();
+    const resume = await queue.quiet(AbortSignal.timeout(2000));
+    console.log("quiet at", queue.list()[0].used);
+    await resume();`;
+  f.run("go", "first", "--", process.execPath, "--input-type=module", "-e", action);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  const log = readFileSync(join(f.jobs, "first", "log"), "utf8");
+  assert.match(log, /quiet at 5\b/);
+  await parent.release();
+});
+
+linuxTest("a killed foreground wrapper cannot start work before it saves the worker", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), "#!/bin/sh\n# kit: build a project\ntouch ran; exec sleep 4\n", { mode: 0o755 });
+  const lock = join(f.root, "take-lock");
+  // The third lock saves the new group, after entering the queue and checking room.
+  writeFileSync(lock, `#!/bin/sh
+echo take >> count
+if [ "$(wc -l < count)" = 3 ]; then
+  exec flock -x "$4" sh -c 'touch locked; for i in $(seq 1 50); do test -e finish && break; sleep .1; done'
+fi
+exec flock "$@"
+`, { mode: 0o755 });
+  const build = spawn(kit, ["build"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands, KIT_FLOCK: lock } });
+  const queue = queueFor(f.env, () => roomy);
+  try {
+    await until(() => existsSync(join(f.root, "locked")));
+    const [job] = queue.list();
+    assert.ok(Number.isSafeInteger(job.pid) && job.pid > 1);
+    assert.equal(job.worker, undefined);
+    process.kill(job.pid, "SIGKILL");
+    await until(() => !queue.list().length);
+    writeFileSync(join(f.root, "finish"), "");
+    const next = await queue.enter({ ...normal, folder: f.root }, { signal: AbortSignal.timeout(2000) });
+    assert.ok(!existsSync(join(f.root, "ran")));
+    await next.release();
+  } finally { writeFileSync(join(f.root, "finish"), ""); build.kill("SIGTERM"); }
+});
+
+linuxTest("stopping a background job also stops a nested foreground group that ignores TERM", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), `#!/bin/bash
+# kit: run a suite
+trap "" TERM
+echo $$ > ready
+for i in {1..100}; do test -e finish && break; sleep .1; done
+`, { mode: 0o755 });
+  f.run("go", "first", "--", "bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" unit`);
+  try {
+    await until(() => existsSync(join(f.root, "ready")));
+    const pid = Number(readFileSync(join(f.root, "ready"), "utf8"));
+    assert.ok(kitJobProcess(pid));
+    const stopped = f.run("bg", "--stop", "first");
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    await delay(100);
+    assert.equal(kitJobProcess(pid), null);
+  } finally { writeFileSync(join(f.root, "finish"), ""); }
+});
