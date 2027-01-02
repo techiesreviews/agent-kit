@@ -83,6 +83,26 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   assert.match(held({}, [{ ...running, browser: true }], suite), /browser/);
 });
 
+test("after two minutes smaller arrivals leave the oldest waiting job room to start", () => {
+  const now = Date.now();
+  const landing = { ...normal, id: "w", name: "landing", folder: "/w", land: "dev", need: 6, since: now - 180000 };
+  const small = { ...normal, folder: "/new", since: now };
+  const busy = { ...running, used: 3 };
+  assert.equal(held({ anon: 3 }, [busy], small), null);
+  assert.equal(held({ anon: 3 }, [busy, { ...landing, since: now }], small), null);
+  assert.match(held({ anon: 3 }, [busy, landing], small), /landing/);
+  assert.equal(held({}, [landing], small), null, "both can start together");
+  assert.match(held({}, [landing], { ...small, land: "dev" }), /landing/);
+  assert.match(held({}, [landing], { ...small, folder: landing.folder }), /landing/);
+  assert.match(held({}, [{ ...landing, browser: true }], { ...small, browser: true }), /landing/);
+  assert.equal(held({}, [landing], { ...small, release: true, land: "main", need: 6 }), null);
+  assert.equal(held({}, [landing], { ...small, quiet: true, need: 6 }), null);
+  assert.equal(held({}, [landing], { ...small, paused: true, need: 6 }), null);
+  const later = { ...small, need: 6, since: landing.since };
+  assert.equal(admission(landing, [landing, later], roomy), null, "two old jobs never wait for each other");
+  assert.match(admission(later, [landing, later], roomy), /landing/);
+});
+
 test("a paused suite gets room before new jobs can spend it", () => {
   const paused = { ...normal, paused: true, need: 6 };
   const newcomer = { ...normal, folder: "/other", project: "other" };

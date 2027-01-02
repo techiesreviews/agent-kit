@@ -16,6 +16,7 @@ const minAvailable = MIN_AVAILABLE_MEMORY_BYTES / GiB;
 // The queue uses a fixed load limit of 12. Only review checks scale it with CPU count.
 const queueLoadLimit = MAX_LOAD_PER_16_CPUS;
 const sharedLimit = DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES / GiB;
+const protectAfterMs = 2 * 60 * 1000;
 const text = path => readFileSync(path, "utf8");
 const number = (path, pattern) => {
   const value = Number(pattern.exec(text(path))?.[1]);
@@ -122,6 +123,14 @@ export function admission(job, jobs, room, skipBrowser = false) {
     }
     const next = !release && ahead.find(j => j.quiet);
     if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;
+    // A stream of small jobs must eventually leave space for a full suite.
+    // Use queue order to break ties, so two old jobs never wait for each other.
+    if (!job.release && !job.quiet) {
+      const oldest = ahead.find(j => !j.paused && !j.release && !j.quiet);
+      if (oldest && oldest !== job && Date.now() - oldest.since >= protectAfterMs
+        && (holdsFolder(oldest, job.folder) || sameBranch(oldest, job) || oldest.browser && job.browser
+          || !leavesRoom(oldest, job, active, room))) return `${oldest.name} has waited two minutes and goes first`;
+    }
   }
   return blocked(job, active, room, skipBrowser);
 }
