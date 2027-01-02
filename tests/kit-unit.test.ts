@@ -452,3 +452,43 @@ function check(want) { assert.equal(spawnSync("flock", ["-n", folder + "/browser
   f.put("tests/simple.test.ts", probe + 'test("plain", () => check(0));');
   for (const file of ["simple", "chrome"]) result(f.runWith({ NODE_OPTIONS: "" }, `tests/${file}.test.ts`), 0, /RESULT: ok unit 1\/1/);
 });
+
+test("queued unit tests keep the folder after their command dies and stop with the job", { skip: process.platform !== "linux" }, async t => {
+  const f = fixture(t);
+  // @ts-expect-error The process helper has no TypeScript declarations.
+  const { kitJobProcess } = await import("../kit-lib.mjs");
+  const { queueHost } = await import("./support/queue-host.ts");
+  const { setTimeout: delay } = await import("node:timers/promises");
+  const env = { ...kitEnv(), KIT_ROOT: f.root, XDG_STATE_HOME: f.root, NODE_OPTIONS: queueHost(f.root), KIT_GO_WAIT_MS: "100" };
+  const run = (...args: string[]) => spawnSync(kit, args, { cwd: f.root, env, encoding: "utf8", timeout: 10000 });
+  f.put("agent-kit/queue.enabled", "");
+  f.put("scripts/agents/kit.json", JSON.stringify({ project: "kit-unit", branches: { land: "dev" },
+    unit: { run: "bash runner.sh", files: "tests/*.test.ts" } }));
+  f.put("runner.sh", `trap "" TERM
+echo $$ > runner
+for i in {1..150}; do test -e finish && break; sleep .1; done`);
+  async function until(check: () => boolean) {
+    for (let i = 0; i < 250; i++) {
+      if (check()) return;
+      await delay(20);
+    }
+    assert.fail("unit job did not reach the expected state");
+  }
+  try {
+    assert.equal(run("go", "first", "--", kit, "unit", "tests/direct.test.ts").status, 75);
+    await until(() => existsSync(join(f.root, "runner")));
+    const runner = Number(readFileSync(join(f.root, "runner"), "utf8"));
+    const [job] = JSON.parse(readFileSync(join(f.root, "agent-kit/queue.json"), "utf8")).jobs;
+    const unit = job.children[0].worker.pid;
+    assert.ok(Number.isSafeInteger(unit) && unit > 1);
+    process.kill(unit, "SIGKILL");
+    run("go", "other", "--", "touch", "ran");
+    const log = () => readFileSync(join(f.root, ".scratch/kit-jobs/other/log"), "utf8");
+    await until(() => log().includes("waiting") || existsSync(join(f.root, "ran")));
+    assert.match(log(), /using this folder/);
+    const stop = run("bg", "--stop", "first");
+    assert.equal(stop.status, 0, stop.stdout + stop.stderr);
+    await until(() => !kitJobProcess(runner));
+    await until(() => existsSync(join(f.root, "ran")));
+  } finally { f.put("finish", ""); run("bg", "--stop", "first"); run("bg", "--stop", "other"); }
+});

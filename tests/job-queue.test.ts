@@ -1204,3 +1204,34 @@ linuxTest("a nested list command in its own scope needs no heavy job reservation
   assert.equal(readFileSync(join(f.jobs, "other", "exit"), "utf8").trim(), "0");
   assert.equal(queueFor(f.env, () => roomy).list().length, 0);
 });
+
+linuxTest("nested specs keep both browser locks until the last surviving test exits", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "specs"), `#!/bin/bash
+# kit: run the browser tests
+trap 'exit 143' TERM
+bash -c 'trap "touch stopping" TERM; touch ready; for i in {1..150}; do test -e finish && exit; sleep .1; done' &
+wait
+`, { mode: 0o755 });
+  const queue = queueFor(f.env, () => roomy);
+  const parent = await queue.enter({ ...normal, need: 6, folder: f.root });
+  const specs = spawn(kit, ["specs"], { cwd: f.root, env: { ...f.env, ...parent.env, KIT_COMMANDS_DIR: commands } });
+  const exited = once(specs, "exit");
+  try {
+    await until(() => existsSync(join(f.root, "ready")));
+    specs.kill("SIGTERM");
+    await until(() => existsSync(join(f.root, "stopping")));
+    const next = queue.enter({ ...normal, folder: "/other", browser: true, name: "next" }, { log() {}, signal: AbortSignal.timeout(10000) });
+    await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
+    const reason = queue.list()[1].reason;
+    const lock = join(f.state, "browser-run.lock");
+    const blocked = spawnSync("flock", ["-n", lock, "true"]).status;
+    writeFileSync(join(f.root, "finish"), "");
+    await (await next).release();
+    assert.match(reason ?? "", /browser/);
+    assert.equal(blocked, 1);
+    assert.equal(spawnSync("flock", ["-n", lock, "true"]).status, 0);
+  } finally { writeFileSync(join(f.root, "finish"), ""); specs.kill("SIGTERM"); await exited; await parent.release(); }
+});

@@ -300,7 +300,7 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   try {
     const slot = await holdMachineLock(name, lock, mine, env, signal, onWait, done?.group);
     if (!done) return slot;
-    return { ...slot, async release() { try { await slot.release(); } finally { await done(); } } };
+    return { ...slot, group: done.group?.group, async release() { try { await slot.release(); } finally { await done(); } } };
   } catch (error) { if (done) await done(); throw error; }
 }
 

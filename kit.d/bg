@@ -411,14 +411,17 @@ async function stop(name, directory) {
   // Never escalate against a reused process group.
   const groups = [{ pgid: job.pgid, members: kitJobMembers(job) }];
   // A nested foreground command has its own group. Follow only a live wrapper
-  // in a group we already own and a worker with its original start time.
+  // in a group we already own. Its worker can exit before the tests. Reject
+  // a reused group leader and pin the remaining members before sending TERM.
   try {
     for (const queued of queueFor()?.list() ?? []) for (const child of queued.children ?? []) {
       const worker = child.worker;
       if (!worker || !groups.some(g => g.members.some(m => m.pid === child.pid && m.started === child.started))) continue;
       const pgid = worker.pid;
-      if (pgid > 1 && kitJobSame(kitJobProcess(pgid), { pgid }, worker.started))
-        groups.push({ pgid, members: kitJobGroup(pgid) });
+      if (!Number.isSafeInteger(pgid) || pgid <= 1 || pgid !== worker.group) continue;
+      const leader = kitJobProcess(pgid);
+      if (leader && !kitJobSame(leader, { pgid }, worker.started)) continue;
+      groups.push({ pgid, members: kitJobGroup(pgid) });
     }
   } catch (error) { console.error(`kit bg: could not check for nested commands: ${error.message}`); }
   const alive = group => group.members.some(({ pid, started }) => kitJobSame(kitJobProcess(pid), group, started));

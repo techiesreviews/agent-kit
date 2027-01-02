@@ -157,10 +157,13 @@ async function main(args) {
     const command = ["bash", resolve(import.meta.dirname, "../unit.sh"), ...files];
     if (process.platform !== "win32" && files.some(file => browserTest.test(readFileSync(resolve(root, file), "utf8"))))
       command.unshift(process.execPath, resolve(import.meta.dirname, "../browser-command.mjs"));
-    const child = spawn(command[0], command.slice(1), { cwd: root, env, detached: true, stdio: ["ignore", "pipe", "pipe"] });
+    // The queue already gave this command a group. Keep its runner there so a
+    // crash cannot leave tests outside the reservation or beyond a background stop.
+    const queued = process.env.KIT_QUEUE_JOB && (await import("../job-queue.mjs")).queueFor()?.inherited();
+    const child = spawn(command[0], command.slice(1), { cwd: root, env, detached: !queued, stdio: ["ignore", "pipe", "pipe"] });
     const forward = signal => {
       if (!child.pid) return;
-      try { process.kill(-child.pid, signal); }
+      try { process.kill(queued ? child.pid : -child.pid, signal); }
       catch (error) { if (error.code !== "ESRCH") throw error; }
     };
     const handlers = ["SIGINT", "SIGTERM", "SIGHUP"].map(signal => [signal, () => forward(signal)]);
