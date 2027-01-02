@@ -396,6 +396,11 @@ export function queueFor(env = process.env, sample = machineRoom) {
   };
   return {
     list: () => read().jobs,
+    workersOf(pid, started) {
+      return read().jobs.flatMap(j => j.children ?? [])
+        .filter(c => c.origin?.pid === pid && c.origin.started === started && c.worker && live(c.worker))
+        .map(c => c.worker);
+    },
     pinChild: pid => pin(env.KIT_QUEUE_JOB, pid, true),
     status() {
       const jobs = read().jobs;
@@ -426,8 +431,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
       await update(data => {
         const job = mine(data);
         if (!job) throw new Error("the parent job left the queue");
+        // Remember the enclosing background job even if a foreground supervisor dies.
+        const ancestors = (env.KIT_QUEUE_CHILDREN || "").split(",");
+        const owner = job.children?.findLast(c => c.group && ancestors.includes(c.id)) || job;
+        const origin = owner.group && { pid: owner.group, started: owner.leader };
         (job.children ??= []).push({ id, pid, started, folder, scope: currentScope(),
-          ...(background && { group: pid, leader: started }) });
+          ...(background ? { group: pid, leader: started } : { origin }) });
       });
       return signal => childTurn(id, signal);
     },
@@ -525,12 +534,15 @@ export function queueFor(env = process.env, sample = machineRoom) {
               || data.jobs.find(j => j.paused && j.quiet);
             let next;
             if (!release && !job.quiet && !usesBrowser(job)) {
-              if (draining) next = draining.release && draining;
-              else if (data.jobs.some(j => !j.running && j.release)) {
+              if (data.jobs.some(j => !j.running && j.release)) {
                 // A missing reading keeps the release waiting. Let existing jobs finish.
                 let room;
                 try { room = sample(); } catch { /* The release reports the missing reading. */ }
-                next = data.jobs.find(j => !j.running && j.release && !admission(j, data.jobs, room, true));
+                if (draining) {
+                  // A browser waiter can yield to a quiet release only if both still fit.
+                  if (draining.release && !emergency(data.jobs, room)
+                    && !roomProblem([...active, draining], currentUse(room, data.jobs))) next = draining;
+                } else next = data.jobs.find(j => !j.running && j.release && !admission(j, data.jobs, room, true));
               }
             }
             const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));

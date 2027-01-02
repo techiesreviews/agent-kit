@@ -1267,3 +1267,25 @@ echo "RESULT: ok build"
   await until(() => existsSync(join(f.jobs, "other", "exit")));
   assert.equal(queueFor(f.env, () => roomy).list().length, 0);
 });
+
+linuxTest("an existing browser step can finish if a quiet release no longer fits", async t => {
+  const f = fixture(t);
+  f.enable();
+  let room = roomy;
+  const queue = queueFor(f.env, () => room);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, folder: "/r", name: "publish", release: true, land: "main", need: 6 });
+  const active = queueFor({ ...f.env, ...a.env }, () => room);
+  const release = queueFor({ ...f.env, ...b.env }, () => room);
+  room = { ...roomy, available: 16 };
+  const quiet = release.quiet(AbortSignal.timeout(6000));
+  try {
+    await until(() => queue.list()[1].paused);
+    const done = await active.browser(AbortSignal.timeout(2000));
+    await done();
+  } finally {
+    await a.release();
+    await (await quiet)();
+    await b.release();
+  }
+});

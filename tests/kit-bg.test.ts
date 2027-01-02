@@ -674,3 +674,30 @@ test("bg --cwd shares estimates across Git folders without Kit settings", { skip
   assert.equal(job.folder, target);
   assert.equal(job.project, project);
 });
+
+test("Stop reaches a nested worker after its queue supervisor dies", { skip: process.platform !== "linux" }, async t => {
+  const f = queueFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), `#!/bin/bash
+# kit: build a project
+trap "" TERM
+echo "$$ $PPID" > ready
+for i in {1..150}; do test -e finish && break; sleep .1; done
+`, { mode: 0o755 });
+  ok(f.run("first", "--cwd", f.root, "--", "env", `KIT_COMMANDS_DIR=${commands}`, kit, "build"));
+  try {
+    const ready = join(f.root, "ready");
+    await until(() => existsSync(ready) && !!readFileSync(ready, "utf8").trim());
+    const [pid, supervisor] = readFileSync(ready, "utf8").trim().split(" ").map(Number);
+    const [job] = JSON.parse(readFileSync(join(f.root, "agent-kit/queue.json"), "utf8")).jobs;
+    assert.equal(job.children[0].pid, supervisor);
+    assert.ok(supervisor > 1);
+    process.kill(supervisor, "SIGKILL");
+    await until(() => !live(supervisor));
+    ok(f.run("other", "--cwd", f.root, "--", "touch", "ran"));
+    await until(() => readFileSync(join(f.directory("other"), "log"), "utf8").includes("using this folder"));
+    ok(f.run("--stop", "first"));
+    await until(() => !live(pid) && existsSync(join(f.root, "ran")));
+  } finally { writeFileSync(join(f.root, "finish"), ""); }
+});
