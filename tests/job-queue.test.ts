@@ -314,7 +314,7 @@ linuxTest("a direct build participates in the same machine queue as a job from a
   await until(() => readFileSync(join(f.jobs, "speed", "log"), "utf8").includes("ready"));
   const review = spawnSync(kit, ["review"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands }, encoding: "utf8", timeout: 5000 });
   assert.equal(review.status, 1, review.stdout + review.stderr);
-  assert.match(review.stdout + review.stderr, /review deferred.*quiet/);
+  assert.match(review.stdout.trim().split("\n").at(-1)!, /^RESULT: fail review deferred for GM: .*quiet.* evidence none$/);
   const build = spawn(kit, ["build"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands } });
   t.after(() => { build.kill(); });
   const exited = once(build, "exit");
@@ -419,6 +419,9 @@ linuxTest("a release waits for an existing browser and an interrupted request ca
   const a = await queue.enter(normal);
   const parent = queueFor({ ...f.env, ...a.env }, () => roomy);
   const putDown = await parent.browser();
+  await assert.rejects(parent.quiet(), /already holds the browser/);
+  assert.equal(queue.list()[0].claims.length, 1);
+  assert.ok(queue.list()[0].running);
   const abort = new AbortController();
   t.after(() => abort.abort());
   const release = queue.enter({ ...normal, folder: "/release", name: "publish", release: true, land: "main" }, { signal: abort.signal });
@@ -514,7 +517,8 @@ linuxTest("waiting for admission does not consume a scoped job's two-second allo
   Object.assign(f.env, { KIT_BG_SCOPE: undefined });
   const queue = queueFor(f.env, () => roomy);
   const a = await queue.enter({ ...normal, folder: f.root });
-  const result = f.run("go", "speed", "--max", "2", "--", "bash", "-c", "echo started; sleep 0.2; echo finished");
+  const command = ["bash", "-c", "echo started; cat /proc/self/cgroup > group; sleep 0.2; echo finished"];
+  const result = f.run("go", "speed", "--max", "2", "--", ...command);
   assert.equal(result.status, 75, result.stdout + result.stderr);
   const log = () => readFileSync(join(f.jobs, "speed", "log"), "utf8");
   await until(() => log().includes("waiting"));
@@ -523,6 +527,21 @@ linuxTest("waiting for admission does not consume a scoped job's two-second allo
   await until(() => existsSync(join(f.jobs, "speed", "exit")));
   assert.match(log(), /started\nfinished/, log());
   assert.equal(readFileSync(join(f.jobs, "speed", "exit"), "utf8").trim(), "0");
+  const group = readFileSync(join(f.root, "group"), "utf8");
+  assert.match(group, /app-kitjobs[.]slice\/run-.*[.]scope/);
+  const request = describeJob("speed", command, f.env);
+  const peak = JSON.parse(readFileSync(join(f.state, "queue.json"), "utf8")).peaks[request.key];
+  assert.ok(peak > 0, "the timed scope saved a memory peak");
+  const repeat = await queue.enter(request);
+  assert.equal(queue.list()[0].need, peak);
+  await repeat.release();
+  const events = join(f.root, "events");
+  writeFileSync(events, "oom_kill 1\n");
+  Object.assign(f.env, { KIT_BG_MEMORY_EVENTS: events });
+  f.run("go", "first", "--max", "10", "--", "bash", "-c", "exit 137");
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  assert.match(readFileSync(join(f.jobs, "first", "log"), "utf8"), /memory cap stopped this job/);
+  Object.assign(f.env, { KIT_BG_MEMORY_EVENTS: undefined });
   assert.equal(f.run("go", "other", "--max", "2", "--", "sleep", "30").status, 75);
   await until(() => existsSync(join(f.jobs, "other", "exit")));
   assert.equal(readFileSync(join(f.jobs, "other", "exit"), "utf8").trim(), "143");
@@ -579,4 +598,34 @@ linuxTest("missing readings stop the job after a bounded retry and free its plac
   assert.equal(queue.list().length, 0);
   const next = await queue.enter(normal);
   await next.release();
+});
+
+linuxTest("status still shows local jobs when the shared queue cannot be read", t => {
+  const f = commandFixture(t);
+  writeFileSync(join(f.state, "queue.json"), "{");
+  const result = f.run("bg", "--list");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /queue: cannot read/);
+  assert.match(result.stdout, /RESULT: ok bg list/);
+});
+
+linuxTest("stopping a direct command while it waits frees its place and prints one result", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter({ ...normal, folder: f.root });
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build a project\nexit 42\n', { mode: 0o755 });
+  const child = spawn(kit, ["build"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  t.after(() => { child.kill(); });
+  const exited = once(child, "exit");
+  let out = "", err = "";
+  child.stdout.on("data", chunk => { out += chunk; });
+  child.stderr.on("data", chunk => { err += chunk; });
+  await until(() => err.includes("waiting"));
+  child.kill("SIGTERM");
+  assert.deepEqual(await exited, [143, null]);
+  assert.equal(out.match(/^RESULT: /gm)?.length, 1, out);
+  await place.release();
+  await until(() => queue.list().length === 0);
 });

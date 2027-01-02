@@ -133,7 +133,7 @@ async function wrapper(kind, directory, cwd, command) {
         } else if (request.quiet) resume = await queue.quiet(controller.signal);
       } catch (error) {
         if (!terminated) {
-          console.error(`kit bg: ${error.message}`);
+          kitResult("fail", error.message);
           return recordExit(directory, 1);
         }
       } finally { process.off("SIGTERM", cancel); }
@@ -148,7 +148,7 @@ async function wrapper(kind, directory, cwd, command) {
     if (deferred) {
       writeFileSync(join(directory, "admitted"), `${new Date().toISOString()}\n`);
       const memory = existsSync(join(directory, "memory")) ? memoryCap(process.env) : [];
-      run.unshift("systemd-run", "--user", "--scope", "--quiet", "--collect", "-p", `RuntimeMaxSec=${max}`, ...memory);
+      run.unshift(...scopeCommand(), "-p", `RuntimeMaxSec=${max}`, ...memory);
     }
     child = gatedSpawn(run[0], run.slice(1), ["ignore", "inherit", "inherit"], member => {
       writeFileSync(join(directory, "members"), JSON.stringify({ started, members: [member] }));
@@ -267,17 +267,28 @@ function parse() {
   return { kind: "start", name, cwd: realpathSync(resolve(cwd)), max, memory: memoryCap(process.env), command: args.slice(index + 1) };
 }
 
+// The outer job and its timed command must share the same memory budget, even without a user drop-in.
+function scopeCommand() {
+  const command = ["systemd-run", "--user", "--scope", "--quiet", "--collect"];
+  if (queueFor()) command.push("--slice=app-kitjobs.slice");
+  return command;
+}
+
 // Whether a user systemd can start a scope here, and with which memory options: probed once per start, with a short
 // time limit. A user manager that refuses the memory options (no memory controller) still gets a scope, uncapped.
 function scopeWorks(memory) {
   if (process.env.KIT_BG_SCOPE === "off" || windows) return null;
-  const probe = options => spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", ...options, "true"], { stdio: "ignore", timeout: 5000 }).status === 0;
+  const [program, ...args] = scopeCommand();
+  const probe = options => spawnSync(program, [...args, ...options, "true"], { stdio: "ignore", timeout: 5000 }).status === 0;
   if (probe(memory)) return { memory };
   return memory.length && probe([]) ? { memory: [] } : null;
 }
 
 function list() {
-  if (!windows) for (const row of queueFor()?.status() ?? []) console.log(row);
+  if (!windows) {
+    try { for (const row of queueFor()?.status() ?? []) console.log(row); }
+    catch { console.log("queue: cannot read the shared queue. Showing local jobs."); }
+  }
   const browser = !windows && bgLockKind() === "flock" && kitBrowserStatus();
   if (browser) console.log(`browser: ${browser.owner} since ${browser.since}`);
   const root = dirname(kitJobDirectory("unused"));
@@ -328,7 +339,7 @@ async function start(config, directory) {
   const wrapper = [process.execPath, process.argv[1], "--wrapper", directory, config.cwd, ...config.command];
   // Windows: a detached, hidden process stands in for setsid and nohup (and stdin stays closed).
   const launcher = windows ? wrapper : ["setsid", "nohup", ...wrapper];
-  const [program, ...argv] = scope ? ["systemd-run", "--user", "--scope", "--quiet", "--collect", "--description", `kit bg ${config.name} (${resolve(kitRoot())})`,
+  const [program, ...argv] = scope ? [...scopeCommand(), "--description", `kit bg ${config.name} (${resolve(kitRoot())})`,
     ...(config.max && !deferred ? ["-p", `RuntimeMaxSec=${config.max}`] : []), ...scope.memory, ...launcher] : launcher;
   // The wrapper reads this to know its scope is capped, so it is written before the job starts.
   if (scope?.memory.length) writeFileSync(join(directory, "memory"), `${scope.memory[1]}\n`);

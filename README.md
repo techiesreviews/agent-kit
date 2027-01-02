@@ -191,8 +191,9 @@ Other jobs wait and check again. If Kit cannot read the counters three times in 
 stops and the log names the missing reading.
 
 Kit cannot schedule programs started outside Kit, unrecognised project commands run directly,
-or jobs under another user or state folder. It can measure a job's peak only in its own
-systemd scope under `app-kitjobs.slice`. Other jobs use the estimates below.
+or jobs under another user or state folder. For background jobs, Kit asks systemd to put each job in its own scope
+under `app-kitjobs.slice`. Kit saves the peak after a successful run when that scope reports it.
+Without a reading, Kit uses the estimates below.
 
 Only one job can use a worktree, land on a given branch or run a browser suite at a time.
 A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.
