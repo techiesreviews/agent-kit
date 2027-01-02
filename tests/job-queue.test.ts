@@ -236,6 +236,8 @@ function commandFixture(t: TestContext) {
     import { syncBuiltinESMExports } from "node:module";
     const read = fs.readFileSync;
     fs.readFileSync = function(path, ...args) {
+      // Only the timed command sees the memory kill. Its parent must use the saved marker.
+      if (path === process.env.KIT_BG_MEMORY_EVENTS && process.argv[2] === "--wrapper") return "oom_kill 0";
       if (path === "/proc/loadavg") return "1.0 0 0 1/100 10";
       if (path === "/proc/meminfo") return "MemAvailable: 31457280 kB";
       if (path === "/proc/pressure/memory") return "some avg10=0 avg60=0 avg300=0\\nfull avg10=0 avg60=0 avg300=0";
@@ -540,6 +542,7 @@ linuxTest("waiting for admission does not consume a scoped job's two-second allo
   Object.assign(f.env, { KIT_BG_MEMORY_EVENTS: events });
   f.run("go", "first", "--max", "10", "--", "bash", "-c", "exit 137");
   await until(() => existsSync(join(f.jobs, "first", "exit")));
+  assert.ok(existsSync(join(f.jobs, "first", "oom")));
   assert.match(readFileSync(join(f.jobs, "first", "log"), "utf8"), /memory cap stopped this job/);
   Object.assign(f.env, { KIT_BG_MEMORY_EVENTS: undefined });
   assert.equal(f.run("go", "other", "--max", "2", "--", "sleep", "30").status, 75);
@@ -605,7 +608,7 @@ linuxTest("status still shows local jobs when the shared queue cannot be read", 
   writeFileSync(join(f.state, "queue.json"), "{");
   const result = f.run("bg", "--list");
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /queue: cannot read/);
+  assert.match(result.stdout, /queue: cannot read.*damaged/);
   assert.match(result.stdout, /RESULT: ok bg list/);
 });
 
@@ -628,4 +631,46 @@ linuxTest("stopping a direct command while it waits frees its place and prints o
   assert.equal(out.match(/^RESULT: /gm)?.length, 1, out);
   await place.release();
   await until(() => queue.list().length === 0);
+});
+
+linuxTest("a queued release with missing or low readings lets an existing browser step finish", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const abort = new AbortController();
+  const release = queueFor(f.env, () => ({ ...roomy, available: 3 }))
+    .enter({ ...normal, name: "release", folder: "/r", release: true, land: "main" }, { signal: abort.signal, log() {} });
+  try {
+    await until(() => queue.list().some((job: { reason?: string }) => job.reason?.includes("memory is low")));
+    for (const sample of [() => { throw new Error("no load reading"); }, () => ({ ...roomy, available: 3 })]) {
+      const parent = queueFor({ ...f.env, ...a.env }, sample);
+      const putDown = await parent.browser(AbortSignal.timeout(2000));
+      await putDown();
+    }
+  } finally {
+    abort.abort();
+    await assert.rejects(release, /aborted/);
+    await a.release();
+  }
+});
+
+linuxTest("a dead browser waiter no longer makes its parent look idle", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const release = await queue.enter({ ...normal, folder: "/r", name: "publish", release: true, land: "main" });
+  const child = spawn(process.execPath, ["--input-type=module", "-e", `
+    import { queueFor } from "./job-queue.mjs";
+    await queueFor(process.env, () => (${JSON.stringify(roomy)})).browser();`], { env: { ...f.env, ...a.env } });
+  t.after(() => { child.kill(); });
+  const exit = once(child, "exit");
+  await until(() => queue.status().some((line: string) => /waiting.*tests.*release/.test(line)));
+  child.kill("SIGKILL");
+  await exit;
+  assert.equal(queue.list()[0].browserWait, null);
+  assert.match(queue.status()[0], /running.*tests/);
+  await release.release();
+  await a.release();
 });

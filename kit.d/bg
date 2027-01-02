@@ -287,7 +287,10 @@ function scopeWorks(memory) {
 function list() {
   if (!windows) {
     try { for (const row of queueFor()?.status() ?? []) console.log(row); }
-    catch { console.log("queue: cannot read the shared queue. Showing local jobs."); }
+    catch (error) {
+      const why = error instanceof SyntaxError ? "the file is damaged" : error.code || "unknown error";
+      console.log(`queue: cannot read the shared queue (${why}). Showing local jobs.`);
+    }
   }
   const browser = !windows && bgLockKind() === "flock" && kitBrowserStatus();
   if (browser) console.log(`browser: ${browser.owner} since ${browser.since}`);

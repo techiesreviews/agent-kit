@@ -78,12 +78,12 @@ export function admission(job, jobs, room) {
   const active = jobs.filter(j => j !== job && j.running);
   const ahead = jobs.filter(j => !j.running);
   const quiet = active.find(j => j.quiet) || ahead.find(j => j.paused && j.quiet && j.release) || ahead.find(j => j.paused && j.quiet);
-  if (quiet && quiet !== job) return `quiet requested by ${quiet.name}`;
+  if (quiet && quiet !== job) return `a quiet measurement by ${quiet.name} goes first`;
   const paused = ahead.find(j => j !== job && j.paused && j.folder === job.folder);
   if (paused) return `${paused.name} is using this folder`;
   if (!job.paused) {
     const next = ahead.find(j => j.release && !blocked(j, active, room)) || ahead.find(j => j.quiet);
-    if (next && next !== job) return `${next.release ? "release" : "quiet"} requested by ${next.name}`;
+    if (next && next !== job) return next.release ? `release ${next.name} goes first` : `a quiet measurement by ${next.name} goes first`;
   }
   return blocked(job, active, room);
 }
