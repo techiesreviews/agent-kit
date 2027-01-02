@@ -1222,10 +1222,13 @@ wait
   const parent = await queue.enter({ ...normal, need: 6, folder: f.root });
   const specs = spawn(kit, ["specs"], { cwd: f.root, env: { ...f.env, ...parent.env, KIT_COMMANDS_DIR: commands } });
   const exited = once(specs, "exit");
+  let messages = "";
+  specs.stderr.on("data", chunk => { messages += chunk; });
   try {
     await until(() => existsSync(join(f.root, "ready")));
     specs.kill("SIGTERM");
     await until(() => existsSync(join(f.root, "stopping")));
+    await until(() => messages.includes("waiting for the remaining tests to exit before releasing the browser"));
     const next = queue.enter({ ...normal, folder: "/other", browser: true, name: "next" }, { log() {}, signal: AbortSignal.timeout(10000) });
     await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
     const reason = queue.list()[1].reason;
@@ -1256,7 +1259,7 @@ echo "RESULT: ok build"
   try {
     await until(() => messages.includes("waiting for the remaining processes of build"));
     assert.equal(build.exitCode, null);
-    f.run("go", "other", "--", "true");
+    assert.equal(f.run("go", "other", "--", "true").status, 75);
     await until(() => readFileSync(join(f.jobs, "other", "log"), "utf8").includes("using this folder"));
   } finally { writeFileSync(join(f.root, "finish"), ""); }
   assert.deepEqual(await exited, [0, null]);
