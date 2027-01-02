@@ -187,6 +187,8 @@ Kit waits for other heavy jobs to finish before starting a quiet run, including 
 its parent's place until both finish. Nested jobs that share a parent take turns. If a shell
 starts a larger suite, Kit checks for room before the suite starts. A foreground command keeps
 its place and waits for every process in its group to exit so that Stop can still reach them.
+To stop all the tests in a queued unit run, use Ctrl-C in the foreground or `kit bg --stop`
+for a background job. Stopping only the inner `kit unit` process can leave tests running.
 A server left running in that group will keep the command open. A program that starts a separate session outside Kit
 leaves that group. Queued foreground commands keep standard input but have no controlling
 terminal. A program that needs to open `/dev/tty` for a password or PIN may fail.
@@ -210,7 +212,10 @@ Only one job can use a worktree, land on a given branch or run a browser suite a
 A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.
 Kit starts work only if at least 8 GiB will stay available and Kit jobs will use less than 10 GiB of
 anonymous memory. It allows for each job's measured peak, or 6 GiB for a full suite or landing and
-3 GiB for a smaller job. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
+3 GiB for a smaller job. Kit also assumes 3 GiB for a command it does not recognise as a suite.
+Once the oldest ordinary job has waited two minutes, Kit lets newer ordinary jobs start only
+if they leave it enough room and do not take its folder, branch or browser. Releases and
+quiet measurements still go first. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
 Below 5 GiB available or above 5 for `full avg60`, Kit pauses starts and names the newest job.
 The queue never stops a running job. The usual memory and time limits still apply.
 
