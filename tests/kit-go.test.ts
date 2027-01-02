@@ -368,6 +368,9 @@ test("go refuses quiet measurements without a queue or with a repeated flag", t 
   Object.assign(f.env, { XDG_STATE_HOME: f.root });
   assert.equal(queueFor(f.env), null);
   const disabled = f.run("speed", "--quiet", "--", "true");
+  let build = f.run("build", "--", "true");
+  for (let i = 0; i < 10 && build.status === 75; i++) build = f.run("build");
+  assert.equal(build.status, 0, build.stdout + build.stderr);
   assert.equal(existsSync(join(f.root, "agent-kit/queue.json")), false);
   assert.equal(disabled.status, 1);
   assert.match(disabled.stdout, /queue.*disabled/i);
