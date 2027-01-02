@@ -908,6 +908,26 @@ wait
   assert.equal(queue.list().length, 0);
 });
 
+linuxTest("saved memory estimates keep recent runs and never forget a job over the limit", async t => {
+  const f = fixture(t);
+  f.enable();
+  const path = join(f.state, "queue.json");
+  const peaks = Object.fromEntries(Array.from({ length: 1024 }, (_, i) => ["job" + i, 1]));
+  writeFileSync(path, JSON.stringify({ jobs: [], anonymous: true, peaks: { blocked: 10, ...peaks } }));
+  const queue = queueFor(f.env, () => roomy);
+  await (await queue.enter({ ...normal, key: "job0" })).release(2);
+  await (await queue.enter({ ...normal, key: "new" })).release(3);
+  const saved = JSON.parse(readFileSync(path, "utf8")).peaks;
+  assert.equal(Object.keys(saved).length, 1025);
+  assert.equal(saved.blocked, 10);
+  assert.equal(saved.job0, 2);
+  assert.equal(saved.job1, undefined);
+  assert.equal(saved.new, 3);
+  const again = await queue.enter({ ...normal, key: "job1" });
+  assert.equal(queue.list()[0].need, normal.need);
+  await again.release();
+});
+
 linuxTest("an old cache-heavy peak cannot leave a job waiting forever", async t => {
   const f = fixture(t);
   f.enable();
@@ -1396,7 +1416,7 @@ linuxTest("a review defers for a shortage or folder conflict while help stays av
   assert.equal(low.list().length, 0);
   const queue = queueFor(f.env, () => roomy);
   const place = await queue.enter({ ...normal, folder: f.root });
-  await assert.rejects(queue.enter({ ...normal, folder: f.root, review: true }), /review deferred for GM.*folder.*evidence none/);
+  await assert.rejects(queue.enter({ ...normal, folder: f.root, review: true }), /review deferred for GM.*folder.*retry when the queue has room.*evidence none/);
   for (const command of ["pr", "unit"]) {
     const result = f.run(command, "--help");
     assert.equal(result.status, 0, result.stdout + result.stderr);

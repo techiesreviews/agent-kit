@@ -17,6 +17,7 @@ const minAvailable = MIN_AVAILABLE_MEMORY_BYTES / GiB;
 const queueLoadLimit = MAX_LOAD_PER_16_CPUS;
 const sharedLimit = DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES / GiB;
 const protectAfterMs = 2 * 60 * 1000;
+const maxEstimates = 1024;
 const text = path => readFileSync(path, "utf8");
 const number = (path, pattern) => {
   const value = Number(pattern.exec(text(path))?.[1]);
@@ -249,10 +250,17 @@ function savePeak(data, job) {
   if (job.failed || !job.peak) return;
   const key = job.key || job.name;
   // A documentation-only landing can use much less than a code change with the same flags.
-  const previous = job.landingPeak ? data.peaks[key] || 0 : 0;
-  data.peaks[key] = Math.max(previous, Math.ceil(job.peak * 10) / 10);
-  for (const [landing, peak] of Object.entries(job.landingPeaks || {}))
-    data.peaks[landing] = Math.max(data.peaks[landing] || 0, Math.ceil(peak * 10) / 10);
+  // Reinsert the command's hash so the most recent readings come last in the file.
+  function remember(key, peak, keepHighest) {
+    const previous = keepHighest ? data.peaks[key] || 0 : 0;
+    delete data.peaks[key];
+    data.peaks[key] = Math.max(previous, Math.ceil(peak * 10) / 10);
+  }
+  remember(key, job.peak, job.landingPeak);
+  for (const [landing, peak] of Object.entries(job.landingPeaks || {})) remember(landing, peak, true);
+  // Never drop a safety stop just because other commands ran in the meantime.
+  const estimates = Object.keys(data.peaks).filter(id => data.peaks[id] < sharedLimit);
+  for (const id of estimates.slice(0, -maxEstimates)) delete data.peaks[id];
 }
 
 export function queueFor(env = process.env, sample = machineRoom) {
@@ -324,7 +332,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
         // A standalone review already has a retry protocol. Return it to GM without starting a provider.
         unreadable = reason?.startsWith("cannot measure room:") ? unreadable + 1 : 0;
         if (reason && job.review && (!unreadable || unreadable >= 3))
-          throw new Error(`${deferralMessage("review", reason)} evidence none`);
+          throw new Error(`${deferralMessage("review", reason, "when the queue has room")} evidence none`);
         job.reason = reason;
         if (!reason) {
           if (!job.paused) job.since = Date.now();
