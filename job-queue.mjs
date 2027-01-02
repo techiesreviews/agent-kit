@@ -238,6 +238,8 @@ function savePeak(data, job) {
   // A documentation-only landing can use much less than a code change with the same flags.
   const previous = job.landingPeak ? data.peaks[key] || 0 : 0;
   data.peaks[key] = Math.max(previous, Math.ceil(job.peak * 10) / 10);
+  for (const [landing, peak] of Object.entries(job.landingPeaks || {}))
+    data.peaks[landing] = Math.max(data.peaks[landing] || 0, Math.ceil(peak * 10) / 10);
 }
 
 export function queueFor(env = process.env, sample = machineRoom) {
@@ -381,8 +383,10 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const before = Object.fromEntries(Object.keys(request).map(key => [key, job[key] ?? null]));
       // A nested background command can outlive its wrapper. Keep its extra room or
       // quiet time until the same process group that owns the child place has exited.
-      const child = job.children?.find(c => c.pid === pid && c.started === started);
-      job.request = { pid, started, group: child?.group, leader: child?.leader, before, previous: job.request };
+      const family = [job, ...job.children ?? []];
+      const owner = family.flatMap(j => [j, j.worker]).find(member => member?.pid === pid && member.started === started);
+      job.request = { pid, started, group: owner?.group, leader: owner?.leader, before, previous: job.request };
+      if (request.landingKey) job.landingPeak = true;
       Object.assign(job, request, { running: false, paused: true, waitSince: Date.now() });
       return job.id;
     });
@@ -462,6 +466,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
         owner.sampling = true;
       });
       let peak = scopeUsage(scope);
+      const landings = new Map();
       const samplePeak = () => {
         // Read only the scope names here. The queue lock and process scans belong to admission.
         let job;
@@ -470,6 +475,9 @@ export function queueFor(env = process.env, sample = machineRoom) {
         let used = 0;
         for (const name of familyScopes(job)) used += scopeUsage(name);
         peak = Math.max(peak, used);
+        // Keep unrelated work in a wrapping script out of the landing's own estimate.
+        if (job.running && job.landingKey && used > 0)
+          landings.set(job.landingKey, Math.max(landings.get(job.landingKey) || 0, used));
       };
       const timer = setInterval(samplePeak, 100);
       timer.unref();
@@ -482,6 +490,10 @@ export function queueFor(env = process.env, sample = machineRoom) {
           const owner = job.pid === group ? job : job.children?.find(child => child.group === group);
           if (owner) owner.sampling = false;
           job.peak = Math.max(job.peak || 0, peak);
+          for (const [key, used] of landings) {
+            job.landingPeaks ??= {};
+            job.landingPeaks[key] = Math.max(job.landingPeaks[key] || 0, used);
+          }
         });
       };
     },
@@ -572,7 +584,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
     landing(request, signal) {
       const { project, land, dryRun, release } = request;
       const need = estimate(read(), request, path);
-      return upgrade({ project, land, dryRun, release, need, checked: false }, signal);
+      return upgrade({ project, land, dryRun, release, need, landingKey: request.key, checked: false }, signal);
     },
   };
 }

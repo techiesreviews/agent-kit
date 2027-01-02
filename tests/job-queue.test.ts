@@ -1289,3 +1289,63 @@ linuxTest("an existing browser step can finish if a quiet release no longer fits
     await b.release();
   }
 });
+
+linuxTest("a foreground PR keeps quiet while timing tests survive its worker", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "pr"), `#!/usr/bin/env node
+// kit: check a project
+import { queueFor } from "${resolve("job-queue.mjs")}";
+import { spawn } from "node:child_process";
+await queueFor().quiet();
+spawn("bash", ["-c", "echo $PPID > ready; for i in {1..100}; do test -e finish && break; sleep .1; done"]);
+setInterval(() => {}, 1000);
+`, { mode: 0o755 });
+  const pr = spawn(kit, ["pr"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  const exit = once(pr, "exit");
+  const queue = queueFor(f.env, () => roomy);
+  try {
+    const ready = join(f.root, "ready");
+    await until(() => existsSync(ready) && !!readFileSync(ready, "utf8").trim());
+    const pid = Number(readFileSync(ready, "utf8"));
+    assert.ok(pid > 1 && pid === queue.list()[0].worker.pid);
+    process.kill(pid, "SIGKILL");
+    await until(() => !kitJobProcess(pid));
+    const other = queue.enter({ ...normal, folder: "/other", project: "other", name: "next" }, { log() {}, signal: AbortSignal.timeout(10000) });
+    await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "next" && j.reason !== "checking room"));
+    const reason = queue.list()[1].reason;
+    writeFileSync(join(f.root, "finish"), "");
+    await (await other).release();
+    assert.match(reason ?? "", /quiet/);
+  } finally { writeFileSync(join(f.root, "finish"), ""); pr.kill("SIGTERM"); await exit; }
+});
+
+linuxTest("a shell wrapping a PR shares the highest measured peak with direct landings", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "pr"), '#!/bin/sh\n# kit: check a project\nsleep .3\necho "RESULT: ok landing"\n', { mode: 0o755 });
+  writeFileSync(join(f.root, "room.mjs"), `
+    const previous = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/self/cgroup") return "0::/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/app.slice/app-kitjobs.slice/run-wrapper.scope";
+      if (String(path).endsWith("run-wrapper.scope/memory.stat")) return "anon " + fs.readFileSync("peak", "utf8");
+      return previous(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const shell = ["bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" pr`];
+  for (const [name, peak] of [["first", 8], ["other", 0.5]] as const) {
+    writeFileSync(join(f.root, "peak"), String(peak * 2 ** 30));
+    f.run("go", name, "--", ...shell);
+    await until(() => existsSync(join(f.jobs, name, "exit")));
+    assert.equal(readFileSync(join(f.jobs, name, "exit"), "utf8").trim(), "0");
+  }
+  const queue = queueFor(f.env, () => roomy);
+  for (const command of [[kit, "pr"], shell]) {
+    const place = await queue.enter(describeJob("repeat", command, f.env));
+    assert.equal(queue.list()[0].need, 8);
+    await place.release();
+  }
+});
