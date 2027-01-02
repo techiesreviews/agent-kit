@@ -186,7 +186,8 @@ Kit waits for other heavy jobs to finish before starting a quiet run, including 
 `kit pr`. The time allowed by `--max` starts when Kit admits the job. A nested Kit command shares
 its parent's place until both finish. Nested jobs that share a parent take turns. If a shell
 starts a larger suite, Kit checks for room before the suite starts. A foreground command keeps
-its place until its process group exits. A program that starts a separate session outside Kit
+its place and waits for every process in its group to exit so that Stop can still reach them.
+A server left running in that group will keep the command open. A program that starts a separate session outside Kit
 leaves that group. Queued foreground commands keep standard input but have no controlling
 terminal. A program that needs to open `/dev/tty` for a password or PIN may fail.
 Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,

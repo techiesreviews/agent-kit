@@ -39,7 +39,7 @@ export function machineRoom(proc = "/proc", slice = kitSlice()) {
     full: number(pressure, /^full .*?avg60=([\d.]+)/m),
     load: number(join(proc, "loadavg"), /^([\d.]+)/),
     // systemd removes an idle slice. A missing counter inside a live slice is still an error.
-    anon: proc === "/proc" && slice === kitSlice() && !existsSync(slice) && existsSync(dirname(slice)) ? 0
+    anon: !existsSync(slice) && existsSync(dirname(slice)) ? 0
       : number(join(slice, "memory.stat"), /^anon (\d+)/m) / GiB,
   };
 }
@@ -228,7 +228,7 @@ function memoryUse(job) {
 function estimate(data, request, path) {
   const key = request.key || request.name;
   const peak = data.peaks[key];
-  if (peak >= sharedLimit) throw new Error(`The last run reached the ${sharedLimit} GiB limit. After reducing memory use, stop Kit jobs and delete only the entry peaks.${key} in ${path} to measure again.`);
+  if (peak >= sharedLimit) throw new Error(`The last run of ${request.name} (${request.project}) reached the ${sharedLimit} GiB limit. After reducing memory use, stop Kit jobs and delete only the entry peaks.${key} in ${path} to measure again.`);
   return peak || request.need;
 }
 
@@ -612,7 +612,11 @@ async function direct([name, program, ...args]) {
       gate.end(stopped ? "" : "launch\n");
     }
     code = await finished;
-    if (register) while (kitJobGroup(child.pid).length) await delay(100);
+    if (register && kitJobGroup(child.pid).length) {
+      // Keep forwarding stop signals until all the work has ended.
+      console.error(`kit: waiting for the remaining processes of ${name} to exit before releasing its place`);
+      do { await delay(100); } while (kitJobGroup(child.pid).length);
+    }
     return stopped || code;
   } catch (error) {
     if (!stopped) kitResult("fail", error.message);

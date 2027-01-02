@@ -174,6 +174,9 @@ test("the host reads available pages and anonymous memory, not free pages or the
   assert.deepEqual(machineRoom(f.root, f.state), { available: 12, some: 0.25, full: 0.01, load: 6, anon: 2 });
   rmSync(join(f.state, "memory.stat"));
   assert.throws(() => machineRoom(f.root, f.state), /memory.stat/);
+  const idle = join(f.state, "app-kitjobs.slice");
+  assert.equal(machineRoom(f.root, idle).anon, 0);
+  assert.throws(() => machineRoom(f.root, join(idle, "missing")), /memory.stat/);
 });
 
 const linuxTest = process.platform === "linux" ? test : test.skip;
@@ -887,7 +890,7 @@ linuxTest("an old cache-heavy peak cannot leave a job waiting forever", async t 
   const place = await queue.enter(normal, { signal: AbortSignal.timeout(2000) });
   assert.equal(queue.list()[0].need, normal.need);
   await place.release(11);
-  await assert.rejects(queue.enter(normal, { signal: AbortSignal.timeout(2000) }), /10 GiB.*peaks[.]tests in .*queue.json/);
+  await assert.rejects(queue.enter(normal, { signal: AbortSignal.timeout(2000) }), /tests .*editor.*10 GiB.*peaks[.]tests in .*queue.json/);
   assert.equal(queue.list().length, 0);
   const path = join(f.state, "queue.json");
   const saved = JSON.parse(readFileSync(path, "utf8"));
@@ -1234,4 +1237,30 @@ wait
     assert.equal(blocked, 1);
     assert.equal(spawnSync("flock", ["-n", lock, "true"]).status, 0);
   } finally { writeFileSync(join(f.root, "finish"), ""); specs.kill("SIGTERM"); await exited; await parent.release(); }
+});
+
+linuxTest("a foreground command explains why it waits for a leftover process and protects the folder", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), `#!/bin/bash
+# kit: build a project
+(for i in {1..100}; do test -e finish && exit; sleep .1; done) >/dev/null 2>&1 &
+echo "RESULT: ok build"
+`, { mode: 0o755 });
+  const build = spawn(kit, ["build"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  const exited = once(build, "exit");
+  let messages = "", output = "";
+  build.stderr.on("data", chunk => { messages += chunk; });
+  build.stdout.on("data", chunk => { output += chunk; });
+  try {
+    await until(() => messages.includes("waiting for the remaining processes of build"));
+    assert.equal(build.exitCode, null);
+    f.run("go", "other", "--", "true");
+    await until(() => readFileSync(join(f.jobs, "other", "log"), "utf8").includes("using this folder"));
+  } finally { writeFileSync(join(f.root, "finish"), ""); }
+  assert.deepEqual(await exited, [0, null]);
+  assert.match(output, /RESULT: ok build/);
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  assert.equal(queueFor(f.env, () => roomy).list().length, 0);
 });

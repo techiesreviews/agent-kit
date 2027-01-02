@@ -19,7 +19,10 @@ try {
   });
   if (before) {
     const testsRemain = () => kitJobGroup(lock.group).some(m => !before.some(b => b.pid === m.pid && b.started === m.started));
-    while (testsRemain()) await delay(100);
+    if (testsRemain()) {
+      console.error("kit: waiting for the remaining tests to exit before releasing the browser");
+      do { await delay(100); } while (testsRemain());
+    }
   }
 } catch (error) {
   if (error.code === "KIT_PARENT_BROWSER_LOCK") console.error(`kit: ${error.message}`);
