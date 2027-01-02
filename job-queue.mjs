@@ -5,11 +5,15 @@ import { constants } from "node:os";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { deferralMessage } from "./review-resources.mjs";
+import {
+  deferralMessage, GIB as GiB, MIN_AVAILABLE_MEMORY_BYTES, DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES,
+  MAX_PRESSURE_SOME_AVG60, MAX_PRESSURE_FULL_AVG60, MAX_LOAD_PER_16_CPUS,
+} from "./review-resources.mjs";
 import { writeAtomic } from "./atomic-write.mjs";
 import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitResult, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
 
-const GiB = 2 ** 30;
+const minAvailable = MIN_AVAILABLE_MEMORY_BYTES / GiB;
+const sharedLimit = DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES / GiB;
 const text = path => readFileSync(path, "utf8");
 const number = (path, pattern) => {
   const value = Number(pattern.exec(text(path))?.[1]);
@@ -42,7 +46,9 @@ export function machineRoom(proc = "/proc", slice = kitSlice()) {
 export function describeJob(name, command, env = process.env, direct = "") {
   const index = command.findIndex(arg => basename(arg) === "kit");
   const kind = direct || (index >= 0 ? command[index + 1] : "");
-  const args = direct ? command.slice(1) : index >= 0 ? command.slice(index + 2) : command;
+  // The front door runs a browser command through node, browser-command.mjs and the command file.
+  const wrapped = direct && command[1] === join(import.meta.dirname, "browser-command.mjs");
+  const args = direct ? command.slice(wrapped ? 3 : 1) : index >= 0 ? command.slice(index + 2) : command;
   if (env.KIT_GO_QUIET !== "1" && env.KIT_GO_BROWSER !== "1" &&
       (["wait", "score", "doctor", "version", "rulebook"].includes(kind) || ["specs", "unit"].includes(kind) && args.includes("--list"))) return null;
   const folder = realpathSync(env.KIT_ROOT || kitRoot());
@@ -50,12 +56,13 @@ export function describeJob(name, command, env = process.env, direct = "") {
   try { settings = kitSettings(folder); } catch { /* A standalone command needs no kit settings. */ }
   const project = settings?.project || env.KIT_MAIN_ROOT || kitMainRoot();
   const base = args.indexOf("--base");
-  const land = kind === "pr" ? (base >= 0 ? args[base + 1] : settings?.branches?.land || "dev") : null;
+  const dryRun = kind === "pr" && args.includes("--dry-run");
+  const land = kind === "pr" && !dryRun ? (base >= 0 ? args[base + 1] : settings?.branches?.land || "dev") : null;
   const browser = env.KIT_GO_BROWSER === "1" || kind === "specs" && settings?.specs?.browser !== false || kind === "shots";
-  const full = land || browser || kind === "specs" || (kind === "unit" && !args.length) || kind === "test" || kind === "e2e" || command.includes("test");
-  const identity = land ? [land, args.includes("--full"), args.includes("--release"), args.includes("--sync-main")] : command;
+  const full = kind === "pr" || browser || kind === "specs" || (kind === "unit" && !args.length) || kind === "test" || kind === "e2e" || command.includes("test");
+  const identity = kind === "pr" ? [land, args.includes("--full"), args.includes("--release"), args.includes("--sync-main")] : args;
   const key = createHash("sha256").update(JSON.stringify([project, kind, identity])).digest("hex");
-  return { name, project, folder, key, land, review: kind === "review", release: !!land && args.includes("--release"),
+  return { name, project, folder, key, land, dryRun, review: kind === "review", release: !!land && args.includes("--release"),
     browser, quiet: env.KIT_GO_QUIET === "1", need: full ? 6 : 3 };
 }
 
@@ -66,7 +73,7 @@ const emergency = (jobs, room) => {
   for (const [field, label] of Object.entries(readings)) {
     if (!Number.isFinite(room?.[field]) || room[field] < 0) return `cannot measure room: ${label} could not be read`;
   }
-  if (room.available >= 5 && room.full <= 5) return null;
+  if (room.available >= 5 && room.full <= MAX_PRESSURE_FULL_AVG60) return null;
   const last = jobs.filter(j => j.running).sort((a, b) => b.since - a.since)[0];
   return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
 };
@@ -100,6 +107,10 @@ export function admission(job, jobs, room) {
         || (!folderBusy && !blocked(release, active, room)) || roomProblem([...remaining, job, release], after))
         return `release ${release.name} goes first`;
     }
+    // A shell waiting to start a larger suite keeps first claim on the extra memory.
+    const larger = ahead.find(j => j.paused && !j.release);
+    if (larger && !job.release && roomProblem([...active, larger, job], room))
+      return `${larger.name} is waiting for room to continue`;
     const next = !release && ahead.find(j => j.quiet);
     if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;
   }
@@ -123,16 +134,16 @@ function blocked(job, active, room, skipBrowser = false) {
 }
 
 function roomProblem(jobs, room) {
-  if (room.some >= 1) return "memory pressure is at least 1";
-  if (room.load >= 12) return "one-minute load is at least 12";
+  if (room.some >= MAX_PRESSURE_SOME_AVG60) return `memory pressure is at least ${MAX_PRESSURE_SOME_AVG60}`;
+  if (room.load >= MAX_LOAD_PER_16_CPUS) return `one-minute load is at least ${MAX_LOAD_PER_16_CPUS}`;
   // Available memory and slice anon already count what each job is using now.
   let growth = 0, outside = 0;
   for (const j of jobs) {
     growth += Math.max(0, j.need - (j.used || 0));
     outside += j.outside || 0;
   }
-  if (room.available - growth < 8) return "less than 8 GiB would be left";
-  if (room.anon + outside + growth >= 10) return "Kit jobs would use at least 10 GiB of memory";
+  if (room.available - growth < minAvailable) return `less than ${minAvailable} GiB would be left`;
+  if (room.anon + outside + growth >= sharedLimit) return `Kit jobs would use at least ${sharedLimit} GiB of memory`;
   return null;
 }
 
@@ -190,7 +201,7 @@ function memoryUse(job) {
 function estimate(data, request, path) {
   const key = request.key || request.name;
   const peak = data.peaks[key];
-  if (peak >= 10) throw new Error(`The last run reached the 10 GiB limit. After reducing memory use, stop Kit jobs and delete only the entry peaks.${key} in ${path} to measure again.`);
+  if (peak >= sharedLimit) throw new Error(`The last run reached the ${sharedLimit} GiB limit. After reducing memory use, stop Kit jobs and delete only the entry peaks.${key} in ${path} to measure again.`);
   return peak || request.need;
 }
 
@@ -290,6 +301,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const job = mine(data);
       if (!job) throw new Error("this job left the queue");
       if (request.quiet && job.quiet && !request.need) return;
+      if (request.dryRun && (job.land || job.dryRun)) return;
       if (request.land && job.land === request.land && job.project === request.project && job.release === request.release) return;
       if (request.need) request.need = Math.max(request.need, job.need);
       if (job.claims?.length || env.KIT_BROWSER_HOLDER)
@@ -330,7 +342,10 @@ export function queueFor(env = process.env, sample = machineRoom) {
     async attach(background = true) {
       // A landing owns its read-only checks. They use the parent's browser connection
       // and cannot write the shared queue.
-      if (!background && mine(read())?.land) return;
+      if (!background) {
+        const parent = mine(read());
+        if (parent?.land || parent?.dryRun) return;
+      }
       const pid = process.pid, started = kitJobProcess(pid).started, id = randomUUID();
       await update(data => {
         const job = mine(data);
@@ -344,7 +359,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const data = read(), parent = mine(data);
       if (!parent) throw new Error("the parent job left the queue");
       const need = estimate(data, request, path);
-      const larger = !parent.land && request.key !== parent.key && need > parent.need;
+      const larger = !parent.land && !parent.dryRun && request.key !== parent.key && need > parent.need;
       if (larger || request.quiet && !parent.quiet)
         return upgrade({ ...(larger && { need }), ...(request.quiet && { quiet: true }) }, signal);
     },
@@ -433,7 +448,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
             if (other) {
               job.browserWait = { id, pid, started, target: other.id };
               job.waitSince ||= Date.now();
-              job.reason = `${other.release ? "release" : "browser in"} ${other.name} has the browser`;
+              job.reason = `${other.release ? "release " : ""}${other.name} is using the browser`;
               return job.reason;
             }
             clearBrowserWait(job);
@@ -447,7 +462,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       } catch (error) { await done(); throw error; }
     },
     quiet: signal => upgrade({ quiet: true }, signal),
-    landing: ({ project, land, release, need }, signal) => upgrade({ project, land, release, need, checked: false }, signal),
+    landing: ({ project, land, dryRun, release, need }, signal) => upgrade({ project, land, dryRun, release, need, checked: false }, signal),
   };
 }
 

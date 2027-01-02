@@ -81,6 +81,26 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   assert.match(held({}, [{ ...running, browser: true }], suite), /browser/);
 });
 
+test("a paused suite gets room before new jobs can spend it", () => {
+  const paused = { ...normal, paused: true, need: 6 };
+  const newcomer = { ...normal, folder: "/other", project: "other" };
+  assert.match(held({ available: 14 }, [paused], newcomer), /tests/);
+  assert.equal(held({ available: 17 }, [paused], newcomer), null);
+  assert.equal(held({ available: 14 }, [paused], { ...newcomer, release: true, land: "main" }), null);
+});
+
+test("dry runs still need room for checks but never lock a branch or jump ahead", () => {
+  const real = describeJob("real", ["kit", "pr", "--base", "dev"], {});
+  for (const flags of [[], ["--release", "--base", "main"]]) {
+    const plan = describeJob("plan", ["kit", "pr", "--dry-run", ...flags], {});
+    assert.equal(plan.need, 6);
+    assert.equal(plan.land, null);
+    assert.equal(plan.release, false);
+    assert.notEqual(plan.key, real.key);
+    assert.equal(held({}, [{ ...plan, running: true, folder: "/plan", need: 3 }], real), null);
+  }
+});
+
 test("a request for quiet drains existing work, holds new work and accepts one upgrade at a time", () => {
   const quiet = { ...normal, quiet: true, paused: true };
   const paused = { ...running, running: false, quiet: true, paused: true };
@@ -331,6 +351,11 @@ linuxTest("a direct build participates in the same machine queue as a job from a
   const review = spawnSync(kit, ["review"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands }, encoding: "utf8", timeout: 5000 });
   assert.equal(review.status, 1, review.stdout + review.stderr);
   assert.match(review.stdout.trim().split("\n").at(-1)!, /^RESULT: fail review deferred for GM: .*quiet.* evidence none$/);
+  f.run("go", "first", "--", "env", `KIT_COMMANDS_DIR=${commands}`, kit, "review");
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  assert.equal(readFileSync(join(f.jobs, "first", "exit"), "utf8").trim(), "1");
+  const log = readFileSync(join(f.jobs, "first", "log"), "utf8");
+  assert.match(log.trim().split("\n").at(-1)!, /^RESULT: fail review deferred for GM: .*quiet.* evidence none$/);
   const build = spawn(kit, ["build"], { cwd: other, env: { ...f.env, KIT_ROOT: other, KIT_COMMANDS_DIR: commands } });
   t.after(() => { build.kill(); });
   const exited = once(build, "exit");
@@ -561,10 +586,10 @@ linuxTest("waiting for admission does not consume a scoped job's two-second allo
   const f = commandFixture(t);
   if (spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "true"], { env: f.env }).status !== 0)
     return t.skip("needs user systemd");
-  Object.assign(f.env, { KIT_BG_SCOPE: undefined });
+  Object.assign(f.env, { KIT_BG_SCOPE: undefined, KIT_BG_MEMORY_MAX: "1G" });
   const queue = queueFor(f.env, () => roomy);
   const a = await queue.enter({ ...normal, folder: f.root });
-  const command = ["bash", "-c", "echo started; cat /proc/self/cgroup > group; sleep 0.2; echo finished"];
+  const command = ["bash", "-c", "echo started; cat /proc/self/cgroup > group; cat /sys/fs/cgroup$(cut -d: -f3 group)/memory.max > cap; sleep 0.2; echo finished"];
   const result = f.run("go", "speed", "--max", "2", "--", ...command);
   assert.equal(result.status, 75, result.stdout + result.stderr);
   const log = () => readFileSync(join(f.jobs, "speed", "log"), "utf8");
@@ -576,6 +601,7 @@ linuxTest("waiting for admission does not consume a scoped job's two-second allo
   assert.equal(readFileSync(join(f.jobs, "speed", "exit"), "utf8").trim(), "0");
   const group = readFileSync(join(f.root, "group"), "utf8");
   assert.match(group, /app-kitjobs[.]slice\/run-.*[.]scope/);
+  assert.equal(Number(readFileSync(join(f.root, "cap"), "utf8")), 2 ** 30);
   const request = describeJob("speed", command, f.env);
   const peak = JSON.parse(readFileSync(join(f.state, "queue.json"), "utf8")).peaks[request.key];
   assert.ok(peak > 0, "the timed scope saved a memory peak");
@@ -740,6 +766,27 @@ linuxTest("a dead browser waiter no longer makes its parent look idle", async t 
   assert.match(queue.status()[0], /running.*tests/);
   await release.release();
   await a.release();
+});
+
+linuxTest("a saved peak survives the handoff from kit go to kit unit", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), '#!/bin/sh\n# kit: run tests\ncat "$XDG_STATE_HOME/agent-kit/queue.json" > during\n', { mode: 0o755 });
+  const queue = queueFor(f.env, () => roomy);
+  const command = ["env", `KIT_COMMANDS_DIR=${commands}`, kit, "unit"];
+  const request = describeJob("first", command, f.env);
+  await (await queue.enter(request)).release(1);
+  f.run("go", "first", "--", ...command);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  const { jobs } = JSON.parse(readFileSync(join(f.root, "during"), "utf8"));
+  assert.equal(jobs[0].need, 1);
+  assert.equal(jobs[0].request, undefined);
+  for (const kind of ["shots", "specs"]) {
+    const wrapped = describeJob("first", [kit, kind, "suite"], f.env);
+    const direct = describeJob(kind, ["node", resolve("browser-command.mjs"), "file", "suite"], f.env, kind);
+    assert.equal(wrapped.key, direct.key);
+  }
 });
 
 linuxTest("a full suite inside a shell needs room for 6 GiB before it starts", async t => {
