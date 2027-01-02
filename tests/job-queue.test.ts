@@ -32,7 +32,9 @@ test("fit uses available memory after the peak, both pressures, load and slice a
   assert.equal(held({}, [running]), null, "two small jobs can fit");
   for (const room of [{ available: 4.99 }, { full: 5.01 }]) {
     const newest = { ...running, name: "videos", since: 2, id: "v" };
-    assert.match(held(room, [newest, running]), /newest.*videos/);
+    const reason = held(room, [newest, running]);
+    assert.match(reason, /newest.*videos/);
+    assert.match(reason, room.full ? /full memory pressure is high/ : /available memory is low/);
     assert.ok(newest.running);
   }
   assert.equal(held({ full: 5 }), null);
@@ -1075,4 +1077,54 @@ linuxTest("a nested background job waits for another folder and keeps it until t
   assert.equal(f.run("bg", "--stop", "first").status, 0);
   await (await next).release();
   assert.match(reason, /folder/);
+});
+
+linuxTest("a queued release behind a paused folder lets another job finish its browser step", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  const b = await queue.enter({ ...normal, name: "other", folder: "/other", need: 6 });
+  const script = queueFor({ ...f.env, ...a.env }, () => roomy);
+  const browser = queueFor({ ...f.env, ...b.env }, () => roomy);
+  const abort = new AbortController();
+  const paused = script.landing({ ...normal, land: "dev", need: 6 }, abort.signal);
+  await until(() => queue.list()[0].paused);
+  const release = queue.enter({ ...normal, name: "publish", release: true, land: "main" }, { signal: abort.signal, log() {} });
+  try {
+    await until(() => queue.list()[2]?.reason?.includes("folder"));
+    const done = await browser.browser(AbortSignal.timeout(2000));
+    await done();
+  } finally {
+    const stopped = Promise.allSettled([paused, release]);
+    abort.abort();
+    await stopped;
+    await b.release();
+    await a.release();
+  }
+});
+
+linuxTest("a landing's own estimate covers checks with an old over-limit peak", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const request = describeJob("u", ["kit", "unit"], f.env);
+  await (await queue.enter(request)).release(11);
+  for (const flags of [{ land: "dev" }, { dryRun: true }]) {
+    const a = await queue.enter({ ...normal, ...flags, need: 6 });
+    const nested = queueFor({ ...f.env, ...a.env }, () => roomy);
+    await nested.reserve(request);
+    const resume = await nested.reserve({ ...request, quiet: true });
+    assert.ok(queue.list()[0].quiet);
+    await resume();
+    await a.release();
+  }
+});
+
+linuxTest("a missing flock stops queued commands", t => {
+  const f = commandFixture(t);
+  Object.assign(f.env, { KIT_FLOCK: join(f.root, "absent") });
+  const result = f.run("unit");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /^RESULT: fail .*needs flock/m);
 });
