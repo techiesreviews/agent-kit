@@ -612,8 +612,8 @@ export function orbitStore({ client, role, who, logPath, redact, secrets = [], d
       // A parent's key already names the card, on whichever board it sits; a status name needs one board.
       const everywhere = project?.toLowerCase() === "all" || (project === undefined && parent !== undefined && status === undefined);
       if (everywhere && status !== undefined) throw new OrbitError("--status names differ per board: use it with one --project");
-      // Asking for the boards too keeps the saved list of board keys current (saveOrbitBoards); the cards do not need it.
-      if (project?.toLowerCase() === "all") await client.projects().catch(() => {});
+      // Asking for the boards too keeps the saved list of board keys current (saveOrbitBoards). A failure is told by the cards call below.
+      if (project?.toLowerCase() === "all") await client.projects().catch(() => { /* Safe to drop: the cards do not need the board keys, and the last saved list stays. */ });
       // With a parent and no board named, a status name is read on the parent's own board.
       const board = everywhere ? null : project === undefined && parent !== undefined ? { id: (await client.task(orbitCardKey(parent))).project_id } : await projectFrom(project);
       const assigneeId = assignee === undefined || String(assignee).toLowerCase() === "none" ? assignee : (await assigneeIds(assignee, { anyId: true }))[0];
