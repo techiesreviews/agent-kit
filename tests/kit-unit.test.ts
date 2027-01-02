@@ -453,7 +453,8 @@ function check(want) { assert.equal(spawnSync("flock", ["-n", folder + "/browser
   for (const file of ["simple", "chrome"]) result(f.runWith({ NODE_OPTIONS: "" }, `tests/${file}.test.ts`), 0, /RESULT: ok unit 1\/1/);
 });
 
-test("queued unit tests keep the folder after their command dies and stop with the job", { skip: process.platform !== "linux" }, async t => {
+for (const signal of ["SIGKILL", "SIGTERM"] as const)
+test(`queued unit tests keep the folder after ${signal} to their command and stop with the job`, { skip: process.platform !== "linux" }, async t => {
   const f = fixture(t);
   // @ts-expect-error The process helper has no TypeScript declarations.
   const { kitJobProcess } = await import("../kit-lib.mjs");
@@ -481,11 +482,12 @@ for i in {1..150}; do test -e finish && break; sleep .1; done`);
     const [job] = JSON.parse(readFileSync(join(f.root, "agent-kit/queue.json"), "utf8")).jobs;
     const unit = job.children[0].worker.pid;
     assert.ok(Number.isSafeInteger(unit) && unit > 1);
-    process.kill(unit, "SIGKILL");
+    process.kill(unit, signal);
     run("go", "other", "--", "touch", "ran");
     const log = () => readFileSync(join(f.root, ".scratch/kit-jobs/other/log"), "utf8");
     await until(() => log().includes("waiting") || existsSync(join(f.root, "ran")));
     assert.match(log(), /using this folder/);
+    assert.ok(kitJobProcess(runner), "the surviving test still holds the folder");
     const stop = run("bg", "--stop", "first");
     assert.equal(stop.status, 0, stop.stdout + stop.stderr);
     await until(() => !kitJobProcess(runner));
