@@ -85,10 +85,12 @@ export function admission(job, jobs, room) {
     const release = ahead.find(j => j.release);
     if (release && release !== job) {
       // A stream of small starts must not spend the room a waiting release needs.
-      // While the browser is busy, unrelated jobs may use what will be left when it is free.
-      const remaining = active.filter(j => !usesBrowser(j));
+      // A landing, browser or folder conflict must finish first. Reserve the room
+      // the release needs after those jobs finish, leaving the rest for other projects.
+      const remaining = active.filter(j => !usesBrowser(j) && j.folder !== release.folder
+        && !(j.land && j.project === release.project));
       if (job.browser || job.release || job.quiet || job.land && job.project === release.project
-        || remaining.length === active.length || blocked(release, [...remaining, job], room, true))
+        || !blocked(release, active, room) || roomProblem([...remaining, job, release], room))
         return `release ${release.name} goes first`;
     }
     const next = !release && ahead.find(j => j.quiet);
@@ -110,11 +112,15 @@ function blocked(job, active, room, skipBrowser = false) {
     if (!skipBrowser && (job.browser || job.release) && (usesBrowser(other) || other.release && !other.checked))
       return `${other.name} has reserved the browser`;
   }
+  return roomProblem([...active, job], room);
+}
+
+function roomProblem(jobs, room) {
   if (room.some >= 1) return "memory pressure is at least 1";
   if (room.load >= 12) return "one-minute load is at least 12";
   // Available memory and slice anon already count what each job is using now.
   let growth = 0, outside = 0;
-  for (const j of [...active, job]) {
+  for (const j of jobs) {
     growth += Math.max(0, j.need - (j.used || 0));
     outside += j.outside || 0;
   }
@@ -174,9 +180,10 @@ function memoryUse(job) {
 
 // Older files saved the peak including the file cache. Use the default until the first
 // anonymous reading. An estimate at or above the shared limit cannot ever fit.
-function estimate(data, request) {
-  const peak = data.peaks[request.key || request.name];
-  if (peak >= 10) throw new Error("The last run used at least 10 GiB of memory. Split this job into smaller steps.");
+function estimate(data, request, path) {
+  const key = request.key || request.name;
+  const peak = data.peaks[key];
+  if (peak >= 10) throw new Error(`The last run reached the 10 GiB limit. After reducing memory use, stop Kit jobs and clear only peaks.${key} in ${path} to measure again.`);
   return peak || request.need;
 }
 
@@ -326,7 +333,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
     async reserve(request, signal) {
       const data = read(), parent = mine(data);
       if (!parent) throw new Error("the parent job left the queue");
-      const need = estimate(data, request);
+      const need = estimate(data, request, path);
       const larger = !parent.land && request.key !== parent.key && need > parent.need;
       if (larger || request.quiet && !parent.quiet)
         return upgrade({ ...(larger && { need }), ...(request.quiet && { quiet: true }) }, signal);
@@ -355,7 +362,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const key = request.key || request.name;
       await update(data => data.jobs.push({ ...request, id, pid, started, group, leader: group && kitJobProcess(group)?.started,
         scope: group && currentScope(), owner: env.ASE_OWNER || kitOwner(),
-        need: estimate(data, request), running: false, since: Date.now(), reason: "checking room" }));
+        need: estimate(data, request, path), running: false, since: Date.now(), reason: "checking room" }));
       const release = peak => update(data => {
         const job = data.jobs.find(j => j.id === id);
         if (!job) return;

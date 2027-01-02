@@ -200,7 +200,8 @@ or jobs under another user or state folder. For background jobs, Kit asks system
 under `app-kitjobs.slice`. Kit samples anonymous memory every 100 ms. After a successful job,
 its sampled peak replaces the previous estimate. Short spikes can fall between samples.
 Kit uses the defaults below for missing readings and old peaks that include file cache.
-If the last run used 10 GiB or more of anonymous memory, Kit asks for a smaller job.
+A peak at the 10 GiB limit stops the next run. After reducing the job's memory use, pause
+Kit jobs and clear the single reading named in the message. Kit will measure the next run.
 
 Only one job can use a worktree, land on a given branch or run a browser suite at a time.
 A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.
