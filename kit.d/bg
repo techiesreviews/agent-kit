@@ -288,7 +288,9 @@ function list() {
   if (!windows) {
     try { for (const row of queueFor()?.status() ?? []) console.log(row); }
     catch (error) {
-      const why = error instanceof SyntaxError ? "the file is damaged" : error.code || "unknown error";
+      const why = error instanceof SyntaxError || error instanceof TypeError ? "the file is damaged"
+        : ["EACCES", "EPERM"].includes(error.code) ? "no permission to read it"
+        : error.code === "EISDIR" ? "a folder is in place of the file" : "the file is unavailable";
       console.log(`queue: cannot read the shared queue (${why}). Showing local jobs.`);
     }
   }
