@@ -141,6 +141,10 @@ async function wrapper(kind, directory, cwd, command) {
           const childTurn = await queue.attach(true, request.folder);
           process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
           resume = await queue.reserve(request, controller.signal);
+        } else {
+          // A status or list command owns no part of the caller's reservation.
+          delete process.env.KIT_QUEUE_JOB;
+          delete process.env.KIT_QUEUE_CHILDREN;
         }
       } catch (error) {
         if (!terminated) {
