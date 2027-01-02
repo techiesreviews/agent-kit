@@ -1065,6 +1065,8 @@ linuxTest("a nested background job waits for another folder and keeps it until t
   assert.match(queue.status()[0], /waiting.*busy.*folder/);
   // A second script asking for the first one's folder would leave both waiting forever.
   Object.assign(f.env, busy.env);
+  const owner = queueFor(f.env, () => roomy);
+  await assert.rejects(owner.quiet(AbortSignal.timeout(1500)), /quiet.*folder/);
   assert.equal(f.run("bg", "other", "--cwd", f.root, "--", "true").status, 0);
   await until(() => existsSync(join(f.jobs, "other", "exit")));
   assert.match(readFileSync(join(f.jobs, "other", "log"), "utf8"), /would wait for each other's folders/);
@@ -1127,4 +1129,54 @@ linuxTest("a missing flock stops queued commands", t => {
   const result = f.run("unit");
   assert.equal(result.status, 1, result.stdout + result.stderr);
   assert.match(result.stdout, /^RESULT: fail .*needs flock/m);
+});
+
+linuxTest("a nested browser keeps its claim and lock when its wrapper dies", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const parent = await queue.enter({ ...normal, need: 6, folder: f.root });
+  Object.assign(f.env, parent.env);
+  const command = 'echo "$PPID" > wrapper; for i in {1..150}; do test -e finish && break; sleep .1; done';
+  f.run("go", "first", "--browser", "--", "bash", "-c", command);
+  const available = () => spawnSync("flock", ["-n", join(f.state, "browser-run.lock"), "true"]).status === 0;
+  try {
+    await until(() => existsSync(join(f.root, "wrapper")) && !!readFileSync(join(f.root, "wrapper"), "utf8").trim());
+    const pid = Number(readFileSync(join(f.root, "wrapper"), "utf8"));
+    assert.ok(pid > 1 && queue.list()[0].claims[0].pid === pid);
+    assert.ok(!available());
+    process.kill(pid, "SIGKILL");
+    await until(() => !kitJobProcess(pid));
+    const other = queue.enter({ ...normal, browser: true, name: "other", folder: "/other" }, { log() {}, signal: AbortSignal.timeout(10000) });
+    await until(() => queue.list().some((j: { name: string; reason: string }) => j.name === "other" && j.reason !== "checking room"));
+    const reason = queue.list()[1].reason;
+    const locked = !available();
+    writeFileSync(join(f.root, "finish"), "");
+    await (await other).release();
+    assert.match(reason ?? "", /browser/);
+    assert.ok(locked);
+    await until(available);
+  } finally { writeFileSync(join(f.root, "finish"), ""); await parent.release(); }
+});
+
+linuxTest("a nested job saves a late peak after the parent has finished", async t => {
+  const f = commandFixture(t);
+  writeFileSync(join(f.root, "room.mjs"), `
+    const previous = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/self/cgroup") return "0::/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/app.slice/app-kitjobs.slice/run-" + (process.env.INNER ? "child" : "parent") + ".scope";
+      if (String(path).endsWith("run-parent.scope/memory.stat")) return "anon " + (fs.existsSync("late") ? 0 : 1073741824);
+      if (String(path).endsWith("run-child.scope/memory.stat")) return "anon " + (fs.existsSync("late") ? 5368709120 : 0);
+      return previous(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const command = ["bash", "-c", `INNER=1 "${kit}" go other -- bash -c 'for i in {1..100}; do test -e late && break; sleep .1; done; sleep .4'; exit 0`];
+  f.run("go", "first", "--", ...command);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  writeFileSync(join(f.root, "late"), "");
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter(describeJob("first", command, f.env));
+  assert.equal(queue.list()[0].need, 5);
+  await place.release();
 });
