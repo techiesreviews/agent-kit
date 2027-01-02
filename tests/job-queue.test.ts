@@ -96,6 +96,8 @@ test("after two minutes smaller arrivals leave the oldest waiting job room to st
   assert.equal(held({ available: 11, anon: 2 }, [{ ...busy, need: 2, used: 2 }, landing], small), null);
   assert.match(held({ available: 11, anon: 3 }, [busy, landing], small), /landing/);
   assert.match(held({ load: 12 }, [landing], small), /load/);
+  const larger = { ...landing, id: "h", name: "larger", folder: "/h", need: 9 };
+  assert.match(held({ available: 13, anon: 3 }, [busy, larger, landing], small), /landing has waited/);
   assert.match(held({}, [landing], { ...small, land: "dev" }), /landing/);
   assert.match(held({}, [landing], { ...small, folder: landing.folder }), /landing/);
   assert.match(held({}, [{ ...landing, browser: true }], { ...small, browser: true }), /landing/);
