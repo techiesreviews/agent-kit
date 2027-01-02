@@ -4,6 +4,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+import { queueHost } from "./support/queue-host.ts";
 import { kitEnv } from "./support/kit-env.ts";
 import { loadLimit } from "./support/machine-load.ts";
 
@@ -358,4 +359,30 @@ echo "RESULT: ok specs"
   } finally { writeFileSync(release, ""); }
   done(first);
   done(second);
+});
+
+test("go refuses quiet measurements without a queue or with a repeated flag", t => {
+  const f = fixture(t);
+  const disabled = f.run("speed", "--quiet", "--", "true");
+  assert.equal(disabled.status, 1);
+  assert.match(disabled.stdout, /queue.*disabled/i);
+  const repeated = f.run("speed", "--quiet", "--quiet", "--", "true");
+  assert.equal(repeated.status, 1);
+  assert.match(repeated.stdout, /unexpected --quiet/);
+});
+
+test("go accepts quiet and browser in either order and waits for a browser run", { skip: process.platform !== "linux" }, t => {
+  const f = fixture(t, { KIT_BG_SCOPE: "off" });
+  Object.assign(f.env, { XDG_STATE_HOME: f.root, NODE_OPTIONS: queueHost(f.root) });
+  mkdirSync(join(f.root, "agent-kit"));
+  writeFileSync(join(f.root, "agent-kit/queue.enabled"), "");
+  assert.equal(f.run("active", "--browser", "--", "sleep", "30").status, 75);
+  for (const flags of [["--quiet", "--browser"], ["--browser", "--quiet"]]) {
+    const result = f.run("speed", ...flags, "--", "true");
+    assert.equal(result.status, 75, result.stdout + result.stderr);
+    const list = spawnSync(kit, ["bg", "--list"], { cwd: f.root, env: f.env, encoding: "utf8" });
+    assert.match(list.stdout, /queue: waiting .*speed.*quiet, browser.*active/);
+    const stop = spawnSync(kit, ["bg", "--stop", "speed"], { cwd: f.root, env: f.env, encoding: "utf8" });
+    assert.equal(stop.status, 0, stop.stdout + stop.stderr);
+  }
 });

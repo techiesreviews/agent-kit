@@ -123,10 +123,17 @@ async function wrapper(kind, directory, cwd, command) {
       const cancel = () => controller.abort();
       process.once("SIGTERM", cancel);
       try {
+        const root = realpathSync(kitRoot());
+        if (cwd !== root && !cwd.startsWith(root + "/")) {
+          // --cwd can point into a different worktree. Use its project and branches for
+          // both the reservation and the command, keeping the job log in the caller's folder.
+          const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
+          process.env.KIT_ROOT = top.status === 0 ? top.stdout.trim() : cwd;
+          delete process.env.KIT_MAIN_ROOT;
+        }
         request = describeJob(basename(directory), command);
         if (browser && request) Object.assign(request, { browser: true, need: 6 });
         if (request && !queue.inherited()) {
-          if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
           place = await queue.enter(request, { background: true, signal: controller.signal });
           Object.assign(process.env, place.env);
         } else if (request) {

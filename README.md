@@ -197,8 +197,10 @@ stops and the log names the missing reading.
 
 Kit cannot schedule programs started outside Kit, unrecognised project commands run directly,
 or jobs under another user or state folder. For background jobs, Kit asks systemd to put each job in its own scope
-under `app-kitjobs.slice`. Kit samples anonymous memory every 100 ms. After a successful job,
-its sampled peak replaces the previous estimate. Short spikes can fall between samples.
+under `app-kitjobs.slice`. Kit samples their anonymous memory every 100 ms. Short spikes can
+fall between samples. Kit uses the last successful background run's peak for the next run.
+For `kit pr`, it keeps the highest peak because different changes need different checks.
+Foreground commands use these estimates but do not save new ones.
 Kit uses the defaults below for missing readings and old peaks that include file cache.
 A peak at the 10 GiB limit stops the next run. After reducing the job's memory use, stop
 Kit jobs and delete only the entry named in the message. Kit will measure the next run.
