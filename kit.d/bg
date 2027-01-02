@@ -119,18 +119,21 @@ async function wrapper(kind, directory, cwd, command) {
     const request = queue && describeJob(basename(directory), command);
     if (request) {
       const inherited = queue.inherited();
-      if (inherited) await queue.attach();
+      const childTurn = inherited && await queue.attach();
       publish(); // The group is already stoppable while it waits for admission.
       const controller = new AbortController();
       const cancel = () => controller.abort();
       process.once("SIGTERM", cancel);
       try {
+        if (browser) Object.assign(request, { browser: true, need: 6 });
         if (!inherited) {
           if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
-          if (browser) Object.assign(request, { browser: true, need: 6 });
           place = await queue.enter(request, { background: true, signal: controller.signal });
           Object.assign(process.env, place.env);
-        } else if (request.quiet) resume = await queue.quiet(controller.signal);
+        } else {
+          process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
+          resume = await queue.reserve(request, controller.signal);
+        }
       } catch (error) {
         if (!terminated) {
           kitResult("fail", error.message);

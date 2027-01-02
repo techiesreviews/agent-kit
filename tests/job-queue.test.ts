@@ -696,3 +696,69 @@ linuxTest("a dead browser waiter no longer makes its parent look idle", async t 
   await release.release();
   await a.release();
 });
+
+linuxTest("a full suite inside a shell needs room for 6 GiB before it starts", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), '#!/bin/sh\n# kit: run tests\ncat "$XDG_STATE_HOME/agent-kit/queue.json" > during\n', { mode: 0o755 });
+  const queue = queueFor(f.env, () => roomy);
+  const other = await queue.enter({ ...normal, name: "big", folder: "/other", need: 6 });
+  const result = f.run("go", "first", "--", "bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" unit`);
+  assert.equal(result.status, 75, result.stdout + result.stderr);
+  const during = join(f.root, "during");
+  const log = () => readFileSync(join(f.jobs, "first", "log"), "utf8");
+  await until(() => existsSync(during) || log().includes("10 GiB"));
+  await other.release();
+  assert.match(log(), /10 GiB/);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  const { jobs } = JSON.parse(readFileSync(during, "utf8"));
+  assert.equal(jobs.length, 1);
+  assert.equal(jobs[0].need, 6);
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("a quiet nested job waits for its sibling to finish", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter({ ...normal, folder: f.root });
+  Object.assign(f.env, a.env);
+  const log = (name: string) => readFileSync(join(f.jobs, name, "log"), "utf8");
+  assert.equal(f.run("go", "first", "--", "bash", "-c", "echo ready; exec sleep 30").status, 75);
+  await until(() => log("first").includes("ready"));
+  f.run("go", "speed", "--quiet", "--", "bash", "-c", "echo measured");
+  await until(() => /waiting|measured/.test(log("speed")));
+  assert.doesNotMatch(log("speed"), /measured/);
+  assert.equal(f.run("bg", "--stop", "first").status, 0);
+  await until(() => existsSync(join(f.jobs, "speed", "exit")));
+  assert.match(log("speed"), /measured/);
+  await a.release();
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("foreground cancellation keeps the folder until a surviving grandchild exits", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), `#!/bin/bash
+# kit: build a project
+trap 'exit 143' TERM
+bash -c 'trap "echo stopping > stopping" TERM; echo $$ > grandchild; for i in {1..150}; do [[ -f finish ]] && exit; sleep .1; done' &
+wait
+`, { mode: 0o755 });
+  const build = spawn(kit, ["build"], { cwd: f.root, env: { ...f.env, KIT_COMMANDS_DIR: commands } });
+  const exited = once(build, "exit");
+  const queue = queueFor(f.env, () => roomy);
+  try {
+    await until(() => existsSync(join(f.root, "grandchild")) && queue.list()[0]?.worker);
+    build.kill("SIGTERM");
+    await until(() => existsSync(join(f.root, "stopping")) || !queue.list().length);
+    assert.equal(queue.list().length, 1);
+    assert.equal(f.run("go", "other", "--", "true").status, 75);
+    await until(() => readFileSync(join(f.jobs, "other", "log"), "utf8").includes("using this folder"));
+    assert.ok(existsSync(join(f.root, "stopping")));
+  } finally { writeFileSync(join(f.root, "finish"), ""); build.kill("SIGTERM"); }
+  assert.deepEqual(await exited, [143, null]);
+  await until(() => existsSync(join(f.jobs, "other", "exit")));
+  assert.equal(queue.list().length, 0);
+});

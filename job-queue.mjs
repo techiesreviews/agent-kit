@@ -122,7 +122,7 @@ function validJob(job) {
 
 function live(job) {
   if (kitJobProcess(job.pid)?.started === job.started) return true;
-  if (job.worker && kitJobProcess(job.worker.pid)?.started === job.worker.started) return true;
+  if (job.worker && live(job.worker)) return true;
   if (!job.group) return false;
   const leader = kitJobProcess(job.group);
   return leader ? leader.started === job.leader : kitJobGroup(job.group).length > 0;
@@ -205,14 +205,37 @@ export function queueFor(env = process.env, sample = machineRoom) {
       await delay(500, undefined, { signal });
     }
   };
-  // A timing step or a landing hidden in a shell script changes what its live parent needs.
+  // Nested background jobs can outlive their caller. Let one branch of that family use the
+  // shared place at a time. A job never waits on the parents that called it.
+  const childTurn = async (id, signal) => {
+    const ancestors = (env.KIT_QUEUE_CHILDREN || "").split(",").filter(Boolean);
+    let said = false;
+    for (;;) {
+      signal?.throwIfAborted();
+      const ready = await update(data => {
+        const job = mine(data);
+        const child = job?.children?.find(c => c.id === id);
+        if (!child) throw new Error("the nested job left the queue");
+        if (job.children.some(c => c.active && !ancestors.includes(c.id))) return false;
+        child.active = true;
+        return true;
+      });
+      if (ready) return [...ancestors, id].join(",");
+      if (!said) console.error("kit: waiting for another nested job to finish");
+      said = true;
+      await delay(500, undefined, { signal });
+    }
+  };
+  // A timing step, a landing or a larger suite in a shell script can change its parent's needs.
   // Put the parent down first. Otherwise two jobs asking for quiet would each wait for the other.
   const upgrade = async (request, signal) => {
     const pid = process.pid, started = kitJobProcess(pid).started;
     const id = await update(data => {
       const job = mine(data);
       if (!job) throw new Error("this job left the queue");
-      if (request.quiet ? job.quiet : job.land === request.land && job.project === request.project && job.release === request.release) return;
+      if (request.quiet && job.quiet && !request.need) return;
+      if (request.land && job.land === request.land && job.project === request.project && job.release === request.release) return;
+      if (request.need) request.need = Math.max(request.need, job.need);
       if (job.claims?.length || env.KIT_BROWSER_HOLDER)
         throw new Error("This job already holds the browser. Start the landing first or request --quiet --browser together.");
       const before = Object.fromEntries(Object.keys(request).map(key => [key, job[key] ?? null]));
@@ -245,13 +268,26 @@ export function queueFor(env = process.env, sample = machineRoom) {
     },
     inherited: () => !!env.KIT_QUEUE_JOB && !!mine(read()),
     // A nested go can outlive the caller. Keep the same reservation through its last process group.
-    async attach() {
-      const pid = process.pid, started = kitJobProcess(pid).started;
+    async attach(background = true) {
+      // A landing owns its read-only checks. They use the parent's browser connection
+      // and cannot write the shared queue.
+      if (!background && mine(read())?.land) return;
+      const pid = process.pid, started = kitJobProcess(pid).started, id = randomUUID();
       await update(data => {
         const job = mine(data);
         if (!job) throw new Error("the parent job left the queue");
-        (job.children ??= []).push({ pid, started, group: pid, leader: started });
+        (job.children ??= []).push({ id, pid, started, ...(background && { group: pid, leader: started }) });
       });
+      return signal => childTurn(id, signal);
+    },
+    // The full landing estimate already covers its own checks, including read-only checks.
+    async reserve(request, signal) {
+      const data = read(), parent = mine(data);
+      if (!parent) throw new Error("the parent job left the queue");
+      const need = data.peaks[request.key] || request.need;
+      const larger = !parent.land && request.key !== parent.key && need > parent.need;
+      if (larger || request.quiet && !parent.quiet)
+        return upgrade({ ...(larger && { need }), ...(request.quiet && { quiet: true }) }, signal);
     },
     // Sample the timed scope before systemd removes it. Nested jobs keep the same place.
     async trackScope(group) {
@@ -280,12 +316,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
       });
       try { await wait(id, options); }
       catch (error) { await release(0); throw error; }
-      // Unlike bg jobs, a foreground command has no process group of its own.
+      // Keep the command group pinned even if its queue wrapper dies first.
       const pin = pid => {
         const worker = pid && kitJobProcess(pid);
         if (worker) return update(data => {
           const job = data.jobs.find(j => j.id === id);
-          if (job) job.worker = { pid, started: worker.started };
+          if (job) job.worker = { pid, started: worker.started, group: pid, leader: worker.started };
         });
       };
       return { env: { KIT_QUEUE_JOB: id }, release, pin };
@@ -355,18 +391,26 @@ async function direct([name, program, ...args]) {
   for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) process.on(signal, () => {
     stopped = 128 + constants.signals[signal];
     controller.abort();
-    child?.kill(signal);
+    if (place && child?.pid) {
+      try { process.kill(-child.pid, signal); }
+      catch (error) { if (error.code !== "ESRCH") throw error; }
+    } else child?.kill(signal);
   });
   let code = 1;
   try {
     const inherited = queue?.inherited();
-    if (queue && (!inherited || name === "pr")) {
+    if (queue) {
       const job = describeJob(name, [program, ...args], process.env, name);
-      if (inherited) resume = await queue.landing(job, controller.signal);
-      else place = await queue.enter(job, { signal: controller.signal });
+      if (inherited) {
+        const childTurn = await queue.attach(false);
+        if (childTurn) process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
+        resume = name === "pr" ? await queue.landing(job, controller.signal) : await queue.reserve(job, controller.signal);
+      } else place = await queue.enter(job, { signal: controller.signal });
     }
     if (stopped) return stopped;
-    child = spawn(program, args, { stdio: "inherit", env: { ...process.env, ...place?.env } });
+    // A nested command stays in its caller's group. Give a top-level command a group that
+    // we can signal and wait for even when its immediate child exits before the tests.
+    child = spawn(program, args, { detached: !!place, stdio: "inherit", env: { ...process.env, ...place?.env } });
     const finished = new Promise((resolve, reject) => {
       child.once("error", reject);
       child.once("exit", (status, signal) => resolve(status ?? 128 + constants.signals[signal]));
@@ -374,6 +418,7 @@ async function direct([name, program, ...args]) {
     try { await place?.pin(child.pid); }
     catch (error) { console.error(`kit: could not record the foreground command: ${error.message}`); }
     code = await finished;
+    if (place) while (kitJobGroup(child.pid).length) await delay(100);
     return stopped || code;
   } catch (error) {
     if (!stopped) kitResult("fail", error.message);
