@@ -51,6 +51,13 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   assert.equal(held({}, [landing, queued], { ...normal, project: "elsewhere" }), null);
   const browserJob = { ...running, folder: "/browser", id: "browser", browser: true, need: 6 };
   assert.match(held({ available: 15 }, [browserJob, running, queued]), /release publish goes first/);
+  const elsewhere = { ...normal, project: "elsewhere" };
+  assert.equal(held({ available: 12, anon: 6 }, [{ ...browserJob, used: 6 }, queued], elsewhere), null);
+  assert.equal(held({}, [{ ...running, folder: "/p" }, queued], elsewhere), null);
+  assert.equal(held({}, [{ ...normal, folder: "/p", paused: true }, queued], elsewhere), null);
+  assert.match(held({ available: 12, anon: 6 }, [{ ...browserJob, used: 6, outside: 6 }, queued], elsewhere), /release/);
+  assert.match(held({ available: 12, anon: 6 }, [{ ...running, used: 6, claims: [{}] }, queued], elsewhere), /release/);
+  assert.match(held({ available: 10, anon: 6 }, [{ ...browserJob, used: 6 }, queued], elsewhere), /release|8 GiB/);
   assert.match(held({}, [landing], release), /dev|landing/);
   assert.match(held({}, [active], suite), /release|browser/);
   assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
