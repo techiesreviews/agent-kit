@@ -8,6 +8,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
 import { queueHost } from "./support/queue-host.ts";
 import { kitEnv } from "./support/kit-env.ts";
+// @ts-expect-error The process helper has no TypeScript declarations.
+import { kitJobProcess } from "../kit-lib.mjs";
 // @ts-expect-error The queue has no TypeScript declarations.
 import { admission, describeJob, machineRoom, queueFor } from "../job-queue.mjs";
 
@@ -469,6 +471,36 @@ linuxTest("a killed quiet request gives the live parent its place back", async t
   const c = await queue.enter({ ...normal, name: "next", folder: "/other" });
   await c.release();
   await a.release();
+});
+
+linuxTest("a nested measurement keeps other projects waiting when its wrapper dies first", async t => {
+  const f = commandFixture(t);
+  const queue = queueFor(f.env, () => roomy);
+  const a = await queue.enter(normal);
+  Object.assign(f.env, a.env);
+  const finish = () => writeFileSync(join(f.root, "finish"), "");
+  try {
+    const result = f.run("go", "speed", "--quiet", "--", "bash", "-c",
+      "touch ready; for i in {1..300}; do test -e finish && break; sleep 0.1; done");
+    assert.equal(result.status, 75, result.stdout + result.stderr);
+    await until(() => existsSync(join(f.root, "ready")));
+    const wrapper = Number(readFileSync(join(f.jobs, "speed", "pid"), "utf8"));
+    assert.ok(Number.isSafeInteger(wrapper) && wrapper > 1);
+    assert.equal(queue.list()[0].request.pid, wrapper);
+    process.kill(wrapper, "SIGKILL");
+    await until(() => !kitJobProcess(wrapper));
+    const next = queue.enter({ ...normal, name: "next", project: "other", folder: "/other" },
+      { signal: AbortSignal.timeout(10000), log() {} });
+    await until(() => {
+      const [, other] = queue.list();
+      return other && other.reason !== "checking room";
+    });
+    const waiting = queue.list()[1];
+    finish();
+    await (await next).release();
+    assert.match(waiting.reason ?? "", /quiet/);
+    assert.ok(!queue.list()[0].quiet);
+  } finally { finish(); await a.release(); }
 });
 
 linuxTest("resuming a measurement preserves the original start and newest job", async t => {

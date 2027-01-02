@@ -295,7 +295,10 @@ export function queueFor(env = process.env, sample = machineRoom) {
       if (job.claims?.length || env.KIT_BROWSER_HOLDER)
         throw new Error("This job already holds the browser. Start the landing first or request --quiet --browser together.");
       const before = Object.fromEntries(Object.keys(request).map(key => [key, job[key] ?? null]));
-      job.request = { pid, started, before, previous: job.request };
+      // A nested background command can outlive its wrapper. Keep its extra room or
+      // quiet time until the same process group that owns the child place has exited.
+      const child = job.children?.find(c => c.pid === pid && c.started === started);
+      job.request = { pid, started, group: child?.group, leader: child?.leader, before, previous: job.request };
       Object.assign(job, request, { running: false, paused: true, waitSince: Date.now() });
       return job.id;
     });
