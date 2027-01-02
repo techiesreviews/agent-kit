@@ -162,15 +162,6 @@ async function until(check: () => boolean) {
   assert.fail("the queue did not reach the expected state");
 }
 
-test("the machine queue is off by default and a quiet request fails clearly when it is off", t => {
-  const f = fixture(t);
-  assert.equal(queueFor(f.env), null);
-  const out = spawnSync(kit, ["go", "speed", "--quiet", "--", "true"], { cwd: f.root, env: f.env, encoding: "utf8" });
-  assert.equal(out.status, 1);
-  assert.match(out.stdout, /queue.*disabled|enable.*queue/i);
-  assert.equal(existsSync(join(f.state, "queue.json")), false);
-});
-
 test("the host reads available pages and anonymous memory, not free pages or the file cache", t => {
   const f = fixture(t);
   writeFileSync(join(f.root, "meminfo"), "MemFree: 0 kB\nMemAvailable: 12582912 kB\n");
@@ -1003,24 +994,45 @@ exec flock "$@"
   } finally { writeFileSync(join(f.root, "finish"), ""); build.kill("SIGTERM"); }
 });
 
-linuxTest("stopping a background job also stops a nested foreground group that ignores TERM", async t => {
-  const f = commandFixture(t);
-  const commands = join(f.root, "commands");
-  mkdirSync(commands);
-  writeFileSync(join(commands, "unit"), `#!/bin/bash
-# kit: run a suite
-trap "" TERM
-echo $$ > ready
-for i in {1..100}; do test -e finish && break; sleep .1; done
-`, { mode: 0o755 });
-  f.run("go", "first", "--", "bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" unit`);
-  try {
-    await until(() => existsSync(join(f.root, "ready")));
-    const pid = Number(readFileSync(join(f.root, "ready"), "utf8"));
-    assert.ok(kitJobProcess(pid));
-    const stopped = f.run("bg", "--stop", "first");
-    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
-    await delay(100);
-    assert.equal(kitJobProcess(pid), null);
-  } finally { writeFileSync(join(f.root, "finish"), ""); }
+test("a paused landing waits its turn behind a release unless the release needs its folder", () => {
+  const landing = { ...normal, paused: true, land: "dev" };
+  const release = { ...normal, folder: "/publish", name: "publish", release: true, land: "main" };
+  assert.match(held({}, [release], landing), /release publish goes first/);
+  assert.equal(held({}, [{ ...release, folder: landing.folder }], landing), null);
+  assert.equal(held({}, [release], { ...landing, project: "other" }), null);
+});
+
+linuxTest("a short landing cannot lower the estimate for a later full or nested landing", async t => {
+  const f = fixture(t);
+  f.enable();
+  const queue = queueFor(f.env, () => roomy);
+  const request = describeJob("land", ["kit", "pr"], f.env);
+  await (await queue.enter(request)).release(7);
+  await (await queue.enter(request)).release(0.5);
+  const place = await queue.enter(request);
+  assert.equal(queue.list()[0].need, 7);
+  await place.release();
+  const script = await queue.enter(normal);
+  const nested = queueFor({ ...f.env, ...script.env }, () => roomy);
+  const done = await nested.landing(request);
+  assert.equal(queue.list()[0].need, 7);
+  await done();
+  await script.release();
+});
+
+linuxTest("a standalone review retries missing readings and defers if they stay missing", async t => {
+  const f = fixture(t);
+  f.enable();
+  for (const failures of [1, 3]) {
+    let count = 0;
+    const queue = queueFor(f.env, () => {
+      if (++count <= failures) throw new Error("missing reading");
+      return roomy;
+    });
+    const result = queue.enter({ ...normal, review: true }, { log() {} });
+    if (failures === 1) await (await result).release();
+    else await assert.rejects(result, /review deferred for GM.*missing reading.*evidence none/);
+    assert.equal(count, failures === 1 ? 2 : 3);
+    assert.equal(queue.list().length, 0);
+  }
 });

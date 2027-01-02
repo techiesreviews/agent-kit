@@ -7,6 +7,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
+import { queueHost } from "./support/queue-host.ts";
 import { kitEnv } from "./support/kit-env.ts";
 
 const kit = resolve("kit");
@@ -584,4 +585,64 @@ test("a wrapper that misses the launch deadline cannot start work later", async 
   const launch = JSON.parse(readFileSync(join(f.directory("late"), "launch"), "utf8"));
   await until(() => !live(launch.pid));
   assert.equal(existsSync(ran), false);
+});
+
+function queueFixture(t: TestContext) {
+  const f = fixture(t);
+  Object.assign(f.env, { XDG_STATE_HOME: f.root, NODE_OPTIONS: queueHost(f.root) });
+  mkdirSync(join(f.root, "agent-kit"));
+  writeFileSync(join(f.root, "agent-kit/queue.enabled"), "");
+  return f;
+}
+
+test("bg still lists jobs when the queue cannot read pressure", { skip: process.platform !== "linux" }, t => {
+  const f = queueFixture(t);
+  writeFileSync(join(f.root, "room.mjs"), `
+    const previous = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/pressure/memory") throw new Error("no pressure reading");
+      return previous(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const result = f.run("--list");
+  ok(result);
+  assert.match(result.stdout, /queue: cannot measure room: no pressure reading/);
+});
+
+test("bg uses the destination project's landing branch with --cwd", { skip: process.platform !== "linux" }, async t => {
+  const f = queueFixture(t);
+  const target = mkdtempSync(join(tmpdir(), "kit-bg-project-"));
+  t.after(() => rmSync(target, { recursive: true, force: true }));
+  mkdirSync(join(target, "scripts/agents"), { recursive: true });
+  writeFileSync(join(target, "scripts/agents/kit.json"), JSON.stringify({ project: "destination", branches: { land: "preview" } }));
+  const pr = join(target, "pr");
+  writeFileSync(pr, '#!/bin/sh\n# kit: check a project\ncat "$XDG_STATE_HOME/agent-kit/queue.json" > during\n', { mode: 0o755 });
+  ok(f.run("plan", "--cwd", target, "--", "env", `KIT_COMMANDS_DIR=${target}`, kit, "pr"));
+  await until(() => existsSync(join(f.directory("plan"), "exit")));
+  const { jobs } = JSON.parse(readFileSync(join(target, "during"), "utf8"));
+  assert.equal(jobs[0].folder, target);
+  assert.equal(jobs[0].project, "destination");
+  assert.equal(jobs[0].land, "preview");
+});
+
+test("stopping a background job also stops a nested foreground group that ignores TERM", { skip: process.platform !== "linux" }, async t => {
+  const f = queueFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), `#!/bin/bash
+# kit: run a suite
+trap "" TERM
+echo $$ > ready
+for i in {1..100}; do test -e finish && break; sleep .1; done
+`, { mode: 0o755 });
+  ok(f.run("first", "--cwd", f.root, "--", "bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" unit`));
+  try {
+    await until(() => existsSync(join(f.root, "ready")));
+    const pid = Number(readFileSync(join(f.root, "ready"), "utf8"));
+    assert.ok(live(pid));
+    const stopped = f.run("--stop", "first");
+    assert.equal(stopped.status, 0, stopped.stdout + stopped.stderr);
+    await until(() => !live(pid));
+  } finally { writeFileSync(join(f.root, "finish"), ""); }
 });

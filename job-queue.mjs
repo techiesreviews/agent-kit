@@ -13,7 +13,7 @@ import { writeAtomic } from "./atomic-write.mjs";
 import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitResult, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
 
 const minAvailable = MIN_AVAILABLE_MEMORY_BYTES / GiB;
-// The queue uses the fixed limit for this 16-CPU host. Only review checks scale it on other hosts.
+// The queue uses a fixed load limit of 12. Only review checks scale it with CPU count.
 const queueLoadLimit = MAX_LOAD_PER_16_CPUS;
 const sharedLimit = DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES / GiB;
 const text = path => readFileSync(path, "utf8");
@@ -90,8 +90,12 @@ export function admission(job, jobs, room) {
   if (quiet && quiet !== job) return `a quiet measurement by ${quiet.name} goes first`;
   const paused = ahead.find(j => j !== job && j.paused && j.folder === job.folder);
   if (paused) return `${paused.name} is using this folder`;
+  const release = ahead.find(j => j.release);
+  // A new landing inside a script waits too, unless the release needs the script
+  // to finish first. A paused measurement must still be able to drain the queue.
+  if (job.paused && !job.quiet && job.land && release && release !== job && release.folder !== job.folder
+    && (job.release || job.project === release.project)) return `release ${release.name} goes first`;
   if (!job.paused) {
-    const release = ahead.find(j => j.release);
     if (release && release !== job) {
       const folderBusy = ahead.some(j => j !== release && j.paused && j.folder === release.folder);
       if (job.browser || job.release || job.quiet || job.land && job.project === release.project
@@ -281,7 +285,9 @@ export function queueFor(env = process.env, sample = machineRoom) {
         try { reason = admission(job, data.jobs, sample()); }
         catch (error) { reason = `cannot measure room: ${error.message}`; }
         // A standalone review already has a retry protocol. Return it to GM without starting a provider.
-        if (reason && job.review) throw new Error(`${deferralMessage("review", reason)} evidence none`);
+        unreadable = reason?.startsWith("cannot measure room:") ? unreadable + 1 : 0;
+        if (reason && job.review && (!unreadable || unreadable >= 3))
+          throw new Error(`${deferralMessage("review", reason)} evidence none`);
         job.reason = reason;
         if (!reason) {
           if (!job.paused) job.since = Date.now();
@@ -290,7 +296,6 @@ export function queueFor(env = process.env, sample = machineRoom) {
         return reason;
       });
       if (!why) return;
-      unreadable = why.startsWith("cannot measure room:") ? unreadable + 1 : 0;
       if (unreadable >= 3) throw new Error(why);
       if (why !== said) log(`kit: waiting because ${why}`);
       said = why;
@@ -434,7 +439,11 @@ export function queueFor(env = process.env, sample = machineRoom) {
         const job = data.jobs.find(j => j.id === id);
         if (!job) return;
         const measured = peak ?? job.peak;
-        if (job.running && measured > 0) data.peaks[key] = Math.ceil(measured * 10) / 10;
+        if (job.running && measured > 0) {
+          // A documentation-only landing can use much less than a code change with the same flags.
+          const previous = request.land || request.dryRun ? data.peaks[key] || 0 : 0;
+          data.peaks[key] = Math.max(previous, Math.ceil(measured * 10) / 10);
+        }
         if (job.children?.length) job.finished = true;
         else data.jobs = data.jobs.filter(j => j !== job);
       });
@@ -497,7 +506,11 @@ export function queueFor(env = process.env, sample = machineRoom) {
       } catch (error) { await done(); throw error; }
     },
     quiet: signal => upgrade({ quiet: true }, signal),
-    landing: ({ project, land, dryRun, release, need }, signal) => upgrade({ project, land, dryRun, release, need, checked: false }, signal),
+    landing(request, signal) {
+      const { project, land, dryRun, release } = request;
+      const need = estimate(read(), request, path);
+      return upgrade({ project, land, dryRun, release, need, checked: false }, signal);
+    },
   };
 }
 
