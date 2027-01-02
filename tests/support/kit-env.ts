@@ -135,7 +135,7 @@ export function healthyResourceSnapshot() {
     ],
   };
 }
-for (const name of ["KIT_QUEUE_JOB", "KIT_GO_QUIET", "KIT_GO_BROWSER", "KIT_BROWSER_SOCKET", "KIT_BROWSER_HOLDER", "ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "KIT_REVIEW_RESOURCES", "KIT_REVIEW_RESOURCES_REQUIRE_SLICE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
+for (const name of ["KIT_QUEUE_CHILDREN", "KIT_QUEUE_JOB", "KIT_GO_QUIET", "KIT_GO_BROWSER", "KIT_BROWSER_SOCKET", "KIT_BROWSER_HOLDER", "ASE_KEY_GUARD", "KIT_KEY_PATHS", "KIT_NODE_PIN", "KIT_NODE_FOUND_FOR", "ASE_SECOND_LOOK", "KIT_REVIEW_RESOURCES", "KIT_REVIEW_RESOURCES_REQUIRE_SLICE", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "ZDOTDIR", "GIT_CONFIG_GLOBAL"]) delete process.env[name];
 // KIT_SKILL_HOME names a folder that never exists, so kit doctor's skills map note reads no real skill folder.
 const noSkills = resolve(import.meta.dirname, "../fixtures/no-skill-home");
 // KIT_TALK_STYLE=plain keeps briefs in plain English, and KIT_BG_SCOPE=off keeps kit bg jobs out of the user's

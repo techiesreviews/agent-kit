@@ -184,7 +184,10 @@ Run a build or a suite with `kit go`. Add `--browser` for a standalone browser s
 use `kit go speed --quiet -- <command>`. Add both flags if the measurement needs a browser.
 Kit waits for other heavy jobs to finish before starting a quiet run, including a timing test in
 `kit pr`. The time allowed by `--max` starts when Kit admits the job. A nested Kit command shares
-its parent's place until both finish. Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
+its parent's place until both finish. Nested jobs that share a parent take turns. If a shell
+starts a larger suite, Kit checks for room before the suite starts. A foreground command keeps
+its place until its process group exits. A program that starts a separate session outside Kit
+leaves that group. Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
 `kit ux`, `kit build`, `kit test`, `kit e2e` and `kit check` join the queue too. A standalone
 `kit review` reserves space or asks GM to retry. Its usual checks still run before each review.
 Other jobs wait and check again. If Kit cannot read the counters three times in a row, the job
