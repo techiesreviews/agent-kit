@@ -232,6 +232,14 @@ function estimate(data, request, path) {
   return peak || request.need;
 }
 
+function savePeak(data, job) {
+  if (job.failed || !job.peak) return;
+  const key = job.key || job.name;
+  // A documentation-only landing can use much less than a code change with the same flags.
+  const previous = job.landingPeak ? data.peaks[key] || 0 : 0;
+  data.peaks[key] = Math.max(previous, Math.ceil(job.peak * 10) / 10);
+}
+
 export function queueFor(env = process.env, sample = machineRoom) {
   const dir = kitStateDir(env);
   if (process.platform !== "linux" || !existsSync(join(dir, "queue.enabled"))) return null;
@@ -250,8 +258,14 @@ export function queueFor(env = process.env, sample = machineRoom) {
       throw damaged();
     if (!data.anonymous) { data.peaks = {}; data.anonymous = true; }
     data.jobs = data.jobs.filter(job => {
-      if (job.children) job.children = job.children.filter(live);
-      return job.children?.length || !job.finished && live(job);
+      if (job.children) job.children = job.children.filter(child => {
+        if (live(child)) return true;
+        if (child.sampling) job.failed = true;
+        return false;
+      });
+      if (job.children?.length) return true;
+      if (job.finished) savePeak(data, job);
+      return !job.finished && live(job);
     });
     for (const j of data.jobs) {
       while (j.request && !live(j.request)) restore(j);
@@ -325,6 +339,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
         if (job.children.some(c => c.active && !ancestors.includes(c.id))) return "for another nested job to finish";
         const busy = data.jobs.find(j => j !== job && (j.running || j.paused) && holdsFolder(j, child.folder));
         if (busy) {
+          if (busy.paused && busy.quiet)
+            throw new Error("a quiet measurement needs this job to finish before it can free the folder");
           // A pair of scripts cannot trade folders while each holds its own.
           const pending = [busy.id], seen = new Set();
           while (pending.length) {
@@ -355,6 +371,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const job = mine(data);
       if (!job) throw new Error("this job left the queue");
       if (request.quiet && job.quiet && !request.need) return;
+      if (request.quiet && data.jobs.some(j => j.running && j.children?.some(c => c.waitingFor === job.id)))
+        throw new Error("cannot run a quiet measurement while another job is waiting for this folder");
       if (request.dryRun && (job.land || job.dryRun)) return;
       if (request.land && job.land === request.land && job.project === request.project && job.release === request.release) return;
       if (request.need) request.need = Math.max(request.need, job.need);
@@ -427,14 +445,13 @@ export function queueFor(env = process.env, sample = machineRoom) {
     async trackScope(group) {
       const scope = currentScope();
       if (!scope) return;
-      const root = await update(data => {
+      await update(data => {
         const job = mine(data);
         const owner = job?.pid === group ? job : job?.children?.find(child => child.group === group);
         if (!owner) throw new Error("the command lost its place before measuring memory");
         owner.scope = scope;
-        return owner === job;
+        owner.sampling = true;
       });
-      if (!root) return;
       let peak = scopeUsage(scope);
       const samplePeak = () => {
         // Read only the scope names here. The queue lock and process scans belong to admission.
@@ -452,28 +469,29 @@ export function queueFor(env = process.env, sample = machineRoom) {
         samplePeak();
         return update(data => {
           const job = mine(data);
-          if (job) job.peak = peak;
+          if (!job) return;
+          const owner = job.pid === group ? job : job.children?.find(child => child.group === group);
+          if (owner) owner.sampling = false;
+          job.peak = Math.max(job.peak || 0, peak);
         });
       };
     },
     async enter(request, options = {}) {
       const id = randomUUID(), pid = process.pid, { started, pgid } = kitJobProcess(pid);
       const group = options.background ? pgid : undefined;
-      const key = request.key || request.name;
-      await update(data => data.jobs.push({ ...request, id, pid, started, group, leader: group && kitJobProcess(group)?.started,
+      await update(data => data.jobs.push({ ...request, id, pid, started, group, landingPeak: !!(request.land || request.dryRun), leader: group && kitJobProcess(group)?.started,
         scope: group && currentScope(), owner: env.ASE_OWNER || kitOwner(),
         need: estimate(data, request, path), running: false, since: Date.now(), reason: "checking room" }));
       const release = peak => update(data => {
         const job = data.jobs.find(j => j.id === id);
         if (!job) return;
-        const measured = peak ?? job.peak;
-        if (job.running && measured > 0) {
-          // A documentation-only landing can use much less than a code change with the same flags.
-          const previous = request.land || request.dryRun ? data.peaks[key] || 0 : 0;
-          data.peaks[key] = Math.max(previous, Math.ceil(measured * 10) / 10);
-        }
+        if (peak === 0 || job.sampling) job.failed = true;
+        if (peak > 0) job.peak = Math.max(job.peak || 0, peak);
         if (job.children?.length) job.finished = true;
-        else data.jobs = data.jobs.filter(j => j !== job);
+        else {
+          savePeak(data, job);
+          data.jobs = data.jobs.filter(j => j !== job);
+        }
       });
       try { await wait(id, options); }
       catch (error) { await release(0); throw error; }
@@ -484,7 +502,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
     },
     // Reserve the step under the same lock as release admission. flock still covers older Kit versions.
     async browser(signal) {
-      const id = randomUUID(), pid = process.pid, started = kitJobProcess(pid).started;
+      const id = randomUUID(), pid = process.pid, { started, pgid } = kitJobProcess(pid);
       const done = () => update(data => {
         const job = mine(data);
         if (!job) return;
@@ -524,7 +542,12 @@ export function queueFor(env = process.env, sample = machineRoom) {
               return job.reason;
             }
             clearBrowserWait(job);
-            (job.claims ??= []).push({ id, pid, started });
+            // The browser wrapper can die before the suite. Only follow a group already
+            // registered by this job, never the interactive shell's process group.
+            const family = [job, ...job.children ?? []];
+            const owner = family.flatMap(j => [j, j.worker]).find(member => member?.group === pgid);
+            if (owner) done.group = { group: pgid, leader: owner.leader };
+            (job.claims ??= []).push({ id, pid, started, ...done.group });
           });
           if (!reason) return done;
           if (reason !== said) console.error(`kit: waiting because ${reason}`);

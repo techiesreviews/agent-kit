@@ -298,17 +298,27 @@ export async function kitMachineLock(name, { owner = kitOwner(), onWait, env = p
   const queue = name === "browser-run" && env.KIT_QUEUE_JOB && (await import("./job-queue.mjs")).queueFor(env);
   const done = queue && await queue.browser(signal);
   try {
-    const slot = await holdMachineLock(name, lock, mine, env, signal, onWait);
+    const slot = await holdMachineLock(name, lock, mine, env, signal, onWait, done?.group);
     if (!done) return slot;
     return { ...slot, async release() { try { await slot.release(); } finally { await done(); } } };
   } catch (error) { if (done) await done(); throw error; }
 }
 
-async function holdMachineLock(name, lock, mine, env, signal, onWait) {
+async function holdMachineLock(name, lock, mine, env, signal, onWait, group) {
   mkdirSync(dirname(lock), { recursive: true });
-  // flock prints "held" once it has the lock, then keeps it until its stdin closes (release, or this process ends).
+  // A normal release writes a line. EOF without a line means the browser wrapper
+  // died. Keep the kernel lock for its group so older Kit commands also wait.
+  const keeper = group ? ["sh", "-c", 'echo held; read -r done || exec "$@"', "kit", process.execPath, "--input-type=module", "-e", `
+    import { kitJobGroup, kitJobProcess } from ${JSON.stringify(import.meta.url)};
+    import { setTimeout as delay } from "node:timers/promises";
+    const { group, leader } = ${JSON.stringify(group)};
+    while (kitJobGroup(group).length) {
+      const current = kitJobProcess(group);
+      if (current && current.started !== leader) break;
+      await delay(100);
+    }`] : ["sh", "-c", "echo held; exec cat > /dev/null"];
   const hold = wait => new Promise((accept, reject) => {
-    const child = spawn(env.KIT_FLOCK || "flock", [...(wait ? [] : ["-n"]), "-o", "-x", lock, "sh", "-c", "echo held; exec cat > /dev/null"],
+    const child = spawn(env.KIT_FLOCK || "flock", [...(wait ? [] : ["-n"]), "-o", "-x", lock, ...keeper],
       // Group stop signals reach the suite first. The holder waits for its parent's pipe to close.
       { signal, detached: name === "browser-run", stdio: ["pipe", "pipe", "ignore"] });
     let held = false;
@@ -339,7 +349,7 @@ async function holdMachineLock(name, lock, mine, env, signal, onWait) {
       const ended = new Promise(accept => child.once("close", () => accept()));
       if (!child.stdin.destroyed) {
         try { if (readFileSync(lock, "utf8") === mine) writeFileSync(lock, ""); } catch { /* Already gone. */ }
-        child.stdin.end();
+        child.stdin.end(group ? "release\n" : undefined);
       }
       return ended;
     },
