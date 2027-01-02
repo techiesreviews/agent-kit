@@ -445,7 +445,7 @@ async function stop(name, directory) {
   const deadline = Date.now() + 2000;
   while (groups.some(alive) && Date.now() < deadline) await delay(25);
   const escalated = groups.map(group => signal(group, "SIGKILL")).some(Boolean);
-  if (groups.length > 1 || !wrapperAlive && !windows) {
+  if (groups.length > 1) {
     const ids = groups.slice(running ? 0 : 1).map(group => group.pgid).join(", ");
     const prefix = wrapperAlive ? "" : "The job wrapper ended. ";
     console.log(`${name}: ${prefix}Kit stopped the remaining work in process groups ${ids}`);
