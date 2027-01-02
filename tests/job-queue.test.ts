@@ -1349,3 +1349,34 @@ linuxTest("a shell wrapping a PR shares the highest measured peak with direct la
     await place.release();
   }
 });
+
+linuxTest("a foreground command keeps its result when the queue breaks during the run", t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "build"), '#!/bin/sh\n# kit: build a project\necho "{" > "$XDG_STATE_HOME/agent-kit/queue.json"\necho "RESULT: ok build"\n', { mode: 0o755 });
+  Object.assign(f.env, { KIT_COMMANDS_DIR: commands });
+  const result = f.run("build");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.equal(result.stdout.trim(), "RESULT: ok build");
+  assert.match(result.stderr, /could not update the shared queue/);
+  assert.doesNotMatch(result.stderr, /\n\s+at /);
+});
+
+linuxTest("a review defers for a shortage or folder conflict while help stays available", async t => {
+  const f = commandFixture(t);
+  const low = queueFor(f.env, () => ({ ...roomy, available: 9 }));
+  await assert.rejects(low.enter({ ...normal, review: true }), /review deferred for GM.*8 GiB.*evidence none/);
+  assert.equal(low.list().length, 0);
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter({ ...normal, folder: f.root });
+  await assert.rejects(queue.enter({ ...normal, folder: f.root, review: true }), /review deferred for GM.*folder.*evidence none/);
+  for (const command of ["pr", "unit"]) {
+    const result = f.run(command, "--help");
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /Usage: kit/);
+    assert.doesNotMatch(result.stderr, /waiting because/);
+  }
+  await place.release();
+  assert.equal(queue.list().length, 0);
+});

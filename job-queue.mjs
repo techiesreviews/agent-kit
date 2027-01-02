@@ -645,7 +645,12 @@ async function direct([name, program, ...args]) {
   } catch (error) {
     if (!stopped) kitResult("fail", error.message);
     return stopped || 1;
-  } finally { await place?.release(code === 0 ? undefined : 0); await resume?.(); }
+  } finally {
+    try {
+      await place?.release(code === 0 ? undefined : 0);
+      await resume?.();
+    } catch (error) { console.error(`kit: could not update the shared queue: ${error.message}`); }
+  }
 }
 
 if (import.meta.main) process.exitCode = await direct(process.argv.slice(2));
