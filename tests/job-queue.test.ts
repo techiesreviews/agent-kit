@@ -605,11 +605,13 @@ linuxTest("missing readings stop the job after a bounded retry and free its plac
 
 linuxTest("status still shows local jobs when the shared queue cannot be read", t => {
   const f = commandFixture(t);
-  writeFileSync(join(f.state, "queue.json"), "{");
-  const result = f.run("bg", "--list");
-  assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /queue: cannot read.*damaged/);
-  assert.match(result.stdout, /RESULT: ok bg list/);
+  for (const broken of ["{", "{}", "null"]) {
+    writeFileSync(join(f.state, "queue.json"), broken);
+    const result = f.run("bg", "--list");
+    assert.equal(result.status, 0, result.stdout + result.stderr);
+    assert.match(result.stdout, /queue: cannot read.*damaged/);
+    assert.match(result.stdout, /RESULT: ok bg list/);
+  }
 });
 
 linuxTest("stopping a direct command while it waits frees its place and prints one result", async t => {
@@ -643,7 +645,7 @@ linuxTest("a queued release with missing or low readings lets an existing browse
     .enter({ ...normal, name: "release", folder: "/r", release: true, land: "main" }, { signal: abort.signal, log() {} });
   try {
     await until(() => queue.list().some((job: { reason?: string }) => job.reason?.includes("memory is low")));
-    for (const sample of [() => { throw new Error("no load reading"); }, () => ({ ...roomy, available: 3 })]) {
+    for (const sample of [() => { throw new Error("no load reading"); }, () => ({ ...roomy, available: 3 }), () => ({ ...roomy, full: 6 })]) {
       const parent = queueFor({ ...f.env, ...a.env }, sample);
       const putDown = await parent.browser(AbortSignal.timeout(2000));
       await putDown();
