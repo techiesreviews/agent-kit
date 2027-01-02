@@ -141,6 +141,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
   const path = join(dir, "queue.json");
   const read = () => {
     const data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {} };
+    if (!Array.isArray(data?.jobs) || !data.peaks || typeof data.peaks !== "object" || Array.isArray(data.peaks))
+      throw new SyntaxError("the queue file needs a job list and memory readings");
     data.jobs = data.jobs.filter(job => {
       if (job.children) job.children = job.children.filter(live);
       return job.children?.length || !job.finished && live(job);

@@ -605,13 +605,20 @@ linuxTest("missing readings stop the job after a bounded retry and free its plac
 
 linuxTest("status still shows local jobs when the shared queue cannot be read", t => {
   const f = commandFixture(t);
-  for (const broken of ["{", "{}", "null"]) {
+  for (const broken of ["{", "{}", "null", '{"jobs":[]}', '{"jobs":[],"peaks":[]}']) {
     writeFileSync(join(f.state, "queue.json"), broken);
     const result = f.run("bg", "--list");
     assert.equal(result.status, 0, result.stdout + result.stderr);
     assert.match(result.stdout, /queue: cannot read.*damaged/);
     assert.match(result.stdout, /RESULT: ok bg list/);
   }
+  const path = join(f.state, "queue.json");
+  rmSync(path);
+  mkdirSync(path);
+  const result = f.run("bg", "--list");
+  assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /cannot read the shared queue \(a folder is in place of the file\)/);
+  assert.match(result.stdout, /RESULT: ok bg list/);
 });
 
 linuxTest("stopping a direct command while it waits frees its place and prints one result", async t => {
