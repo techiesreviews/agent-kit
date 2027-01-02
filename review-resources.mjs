@@ -339,8 +339,8 @@ export function checkReviewResources({
   };
 }
 
-export function deferralMessage(kind, summary) {
-  return `${kind} deferred for GM: ${summary}. Queue this review and retry when resources recover`;
+export function deferralMessage(kind, summary, retry = "when resources recover") {
+  return `${kind} deferred for GM: ${summary}. Queue this review and retry ${retry}`;
 }
 
 export function assertReviewResources(options, kind = "review") {

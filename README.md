@@ -204,7 +204,9 @@ under `app-kitjobs.slice`. Kit samples their anonymous memory every 100 ms. Shor
 fall between samples. Kit uses the last successful background run's peak for the next run.
 For `kit pr`, it keeps the highest peak because different changes need different checks.
 Foreground commands use these estimates but do not save new ones.
-Kit uses the defaults below for missing readings and old peaks that include file cache.
+Kit keeps estimates for the 1,024 most recently measured commands, plus every job that
+reached the memory limit. It uses the defaults below for missing readings and old peaks
+that include file cache.
 A peak at the 10 GiB limit stops the next run. After reducing the job's memory use, stop
 Kit jobs and delete only the entry named in the message. Kit will measure the next run.
 
