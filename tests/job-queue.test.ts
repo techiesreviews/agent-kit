@@ -1180,3 +1180,27 @@ linuxTest("a nested job saves a late peak after the parent has finished", async 
   assert.equal(queue.list()[0].need, 5);
   await place.release();
 });
+
+linuxTest("a nested list command in its own scope needs no heavy job reservation", async t => {
+  const f = commandFixture(t);
+  writeFileSync(join(f.root, "room.mjs"), `
+    const previous = fs.readFileSync;
+    fs.readFileSync = function(path, ...args) {
+      if (path === "/proc/self/cgroup") return "0::/user.slice/user-${process.getuid()}.slice/user@${process.getuid()}.service/app.slice/app-kitjobs.slice/run-list.scope";
+      if (String(path).endsWith("run-list.scope/memory.stat")) return "anon 1024";
+      return previous(path, ...args);
+    };
+    syncBuiltinESMExports();
+  `, { flag: "a" });
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "unit"), '#!/bin/sh\n# kit: list tests\necho "RESULT: ok listed"\n', { mode: 0o755 });
+  f.run("go", "first", "--", "bash", "-c",
+    `KIT_GO_WAIT_MS=5000 "${kit}" go other -- env KIT_COMMANDS_DIR="${commands}" "${kit}" unit --list`);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  const log = readFileSync(join(f.jobs, "other", "log"), "utf8");
+  assert.doesNotMatch(log, /lost its place/);
+  assert.match(log, /RESULT: ok listed/);
+  assert.equal(readFileSync(join(f.jobs, "other", "exit"), "utf8").trim(), "0");
+  assert.equal(queueFor(f.env, () => roomy).list().length, 0);
+});
