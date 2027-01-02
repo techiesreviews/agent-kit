@@ -128,9 +128,9 @@ async function wrapper(kind, directory, cwd, command) {
         let env = process.env;
         const root = realpathSync(kitRoot());
         if (cwd !== root && !cwd.startsWith(root + "/") && !command.some(arg => basename(arg) === "kit")) {
-          const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
-          const folder = top.status === 0 ? top.stdout.trim() : cwd;
-          env = { ...process.env, KIT_ROOT: folder, KIT_MAIN_ROOT: folder };
+          const top = spawnSync("git", ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"], { cwd, encoding: "utf8" });
+          const [folder, common] = top.status === 0 ? top.stdout.trimEnd().split("\n") : [cwd];
+          env = { ...process.env, KIT_ROOT: folder, KIT_MAIN_ROOT: common ? dirname(common) : folder };
         }
         request = describeJob(basename(directory), command, env);
         if (browser && request) Object.assign(request, { browser: true, need: 6 });

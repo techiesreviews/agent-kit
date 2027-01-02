@@ -660,3 +660,17 @@ for i in {1..100}; do test -e finish && break; sleep .1; done
     await until(() => !live(pid));
   } finally { writeFileSync(join(f.root, "finish"), ""); }
 });
+
+test("bg --cwd shares estimates across Git folders without Kit settings", { skip: process.platform !== "linux" }, async t => {
+  const f = queueFixture(t);
+  const project = mkdtempSync(join(tmpdir(), "kit-bg-common-"));
+  t.after(() => rmSync(project, { recursive: true, force: true }));
+  const target = join(project, "checkout");
+  const init = spawnSync("git", ["init", "-q", "--separate-git-dir", join(project, ".git"), target], { env: f.env });
+  assert.equal(init.status, 0);
+  ok(f.run("check", "--cwd", target, "--", "sh", "-c", 'cat "$XDG_STATE_HOME/agent-kit/queue.json" > during'));
+  await until(() => existsSync(join(f.directory("check"), "exit")));
+  const [job] = JSON.parse(readFileSync(join(target, "during"), "utf8")).jobs;
+  assert.equal(job.folder, target);
+  assert.equal(job.project, project);
+});
