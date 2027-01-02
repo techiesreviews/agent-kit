@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { availableParallelism, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 
@@ -67,7 +67,8 @@ test("unit.sh with no files passes the timeout and every tests/*.test.ts file to
   // Without the setting it is half the cores, at least one.
   delete env.ASE_UNIT_CONCURRENCY;
   assert.equal(unit().status, 0);
-  const half = Math.max(1, Math.floor(availableParallelism() / 2));
+  // Cores as unit.sh counts them: Node's own number also follows a job's CPU quota, which nproc leaves out.
+  const half = Math.max(1, Math.floor(Number(spawnSync("nproc", { encoding: "utf8" }).stdout) / 2));
   assert.ok(readFileSync(join(dir, "args.txt"), "utf8").split("\n").includes(`--test-concurrency=${half}`));
   for (const invalid of ["abc", "0", "-2", "08"]) {
     const bad = unit({ ASE_UNIT_CONCURRENCY: invalid });

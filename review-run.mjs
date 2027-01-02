@@ -24,7 +24,7 @@ import { loopBriefSection, loopReviewerNote, parseMarks, unmarkedIds } from "./r
 import { docsOnly as docsOnlyChange, parseChanges, reviewKinds, secondLookEffort, secondLookPick, secondLookTable } from "./pr-tier.mjs";
 import { durationMilliseconds } from "./sol-run.mjs";
 
-const { cardNamed, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitResult, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, scoreReview } = await import(
+const { cardNamed, kitBranch, kitGhCommand, kitGhEnv, kitHideUserInfo, kitResult, kitRoot, kitMainRoot, kitOwner, kitSettings, kitStateDir, nodeEnv, kitScore, orbitBoards, scoreReview } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "kit-lib.mjs")).href
 );
 
@@ -225,7 +225,7 @@ async function reviewOnce(flags, look, io, resourceOptions = {}) {
       // Without gh (Windows), gh-rest.mjs posts through GitHub's API; with no token either, the review stands unposted.
       // kit pr hands its in-process review the token it found (flags.ghEnv), for this call only.
       const ghEnv = { ...kitGhEnv(env, root), ...flags.ghEnv }, program = kitGhCommand(ghEnv);
-      if (!ticket && !cardNamed(branchName)) about ??= prText(flags.pr, program, root, ghEnv);
+      if (!ticket && !cardNamed(branchName, orbitBoards(root))) about ??= prText(flags.pr, program, root, ghEnv);
       const report = readFileSync(join(temporary, "out.md"), "utf8");
       writeFileSync(body, publicReview(report, model, Boolean(look), previous?.findings));
       const posted = spawnSync(program.command, [...program.args, "pr", "comment", flags.pr, "--body-file", body], { cwd: root, env: ghEnv, encoding: "utf8" });

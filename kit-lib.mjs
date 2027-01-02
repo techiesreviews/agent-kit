@@ -208,6 +208,30 @@ export function kitProjects(env = process.env) {
   return projects;
 }
 
+const orbitBoardsPath = env => join(kitStateDir(env), "orbit-boards.json");
+
+/** Save the key and name of each Orbit board whenever a command has asked Orbit for them. Never throws: the list only helps to read card names. */
+export function saveOrbitBoards(projects, env = process.env) {
+  const path = orbitBoardsPath(env), text = JSON.stringify(projects.map(({ key, name }) => ({ key, name })), null, 2) + "\n";
+  try {
+    if (existsSync(path) && readFileSync(path, "utf8") === text) return;
+    mkdirSync(dirname(path), { recursive: true });
+    writeAtomic(path, text);
+  } catch { /* The next command that asks Orbit saves it. */ }
+}
+
+/**
+ * The boards cardNamed reads: `keys`, every key saved from Orbit, and `own`, the project's own board: orbit.project in its
+ * settings, else the board named after its main folder.
+ */
+export function orbitBoards(root, main = kitMainRoot(), env = process.env) {
+  let saved = [], own;
+  try { saved = JSON.parse(readFileSync(orbitBoardsPath(env), "utf8")).filter(board => /^[A-Za-z][A-Za-z0-9_]*$/.test(board?.key)); } catch { /* None saved yet. */ }
+  try { own = kitSettings(root).orbit?.project; } catch { /* No settings: the folder's name still says it. */ }
+  own ??= saved.find(board => String(board.name).toLowerCase() === basename(resolve(main)).toLowerCase())?.key;
+  return { own, keys: saved.map(board => board.key) };
+}
+
 // Some unit suites open real pages. Keep this compatible with git grep -E for the check outside the PR sandbox.
 export const browserTest = /(launchChrome|launchBrowser|[.](newPage|launch|launchPersistentContext))\s*[(]|puppeteer-core|@playwright\/test/;
 
@@ -1056,25 +1080,29 @@ function takeLock(lock) {
 
 /**
  * The one Orbit card a text names, as KEY-<n> in capitals; "" when it names none, or several (which one it means is a guess).
- * Read are Lex's four boards and the project's own (orbit.project), never any word with a number: x-01 and vr-2026 are no cards.
+ * Lex's first four boards and the project's own (`own`) are read in any case. Every other Orbit board (`keys`, see orbitBoards)
+ * is read in capitals only, since many are ordinary words: CHAT-2 is a card, chat-2 is not. A date is never a card.
  */
-export function cardNamed(text, own) {
-  const boards = ["tools", "idea", "vid", "websi", ...(own ? [own] : [])].join("|");
-  const keys = new Set([...String(text ?? "").matchAll(new RegExp(`(?<![a-z0-9])(${boards})-([1-9]\\d*)(?![a-z0-9])`, "gi"))].map(([, board, number]) => `${board.toUpperCase()}-${number}`));
-  return keys.size === 1 ? [...keys][0] : "";
+export function cardNamed(text, { own, keys = [] } = {}) {
+  const anyCase = new Set(["TOOLS", "IDEA", "VID", "WEBSI", ...(own ? [own.toUpperCase()] : [])]);
+  const boards = [...new Set([...anyCase, ...keys.map(key => key.toUpperCase())])].join("|");
+  const found = [...String(text ?? "").matchAll(new RegExp(`(?<![a-z0-9])(${boards})-(?!20\\d\\d-?\\d\\d-?\\d\\d)([1-9]\\d*)(?![a-z0-9])`, "gi"))]
+    .filter(([, board]) => anyCase.has(board.toUpperCase()) || board === board.toUpperCase());
+  const cards = new Set(found.map(([, board, number]) => `${board.toUpperCase()}-${number}`));
+  return cards.size === 1 ? [...cards][0] : "";
 }
 
-const cardInName = (name, own) => cardNamed(name.replace(/%[0-9A-F]{2}/g, " "), own);
+const cardInName = (name, boards) => cardNamed(name.replace(/%[0-9A-F]{2}/g, " "), boards);
 
 // Older kit versions wrote card names into _untracked. Group those records when reading them, without moving
 // files during a sweep or racing a writer. Keep the actual path separate from the card shown in reports.
-export function scoreFiles(main, own) {
+export function scoreFiles(main, boards) {
   const board = join(main, ".scratch/scoreboard"), files = [];
   const list = path => { try { return readdirSync(path).sort(); } catch { return []; } };
   for (const folder of list(board)) for (const name of list(join(board, folder))) {
     if (!name.endsWith(".json")) continue;
     const piece = name.slice(0, -5);
-    const map = folder === "_untracked" ? cardInName(piece, own) || folder : folder;
+    const map = folder === "_untracked" ? cardInName(piece, boards) || folder : folder;
     files.push({ map, piece, path: join(board, folder, name) });
   }
   return files;
@@ -1085,11 +1113,11 @@ export function scoreFiles(main, own) {
  * card an earlier record of it is under, else _untracked. A record saved before its card was known moves to that card's
  * folder only when we can identify the piece.
  */
-function cardFolder(board, name, { card, branch, about, own, ticket }) {
+function cardFolder(board, name, { card, branch, about, boards, ticket }) {
   const file = `${name}.json`;
-  const named = card ? card.toUpperCase() : cardInName(name, own);
-  let key = named || cardNamed(branch, own);
-  for (const text of [about].flat()) key ||= cardNamed(text, own);
+  const named = card ? card.toUpperCase() : cardInName(name, boards);
+  let key = named || cardNamed(branch, boards);
+  for (const text of [about].flat()) key ||= cardNamed(text, boards);
   // Different branches can share a ticket filename. The branch and PR can place this review but cannot identify an older one.
   if (name === "unknown" || (ticket && !named)) return key || "_untracked";
   if (!key) {
@@ -1130,9 +1158,8 @@ export function kitScore({ ticket, branch, card, about, root = kitRoot() }, chan
     try { maps = kitMaps(kitSettings(root)); } catch { /* No maps: the record is _untracked. */ }
     const relativeTicket = file && relative(root, file);
     const board = join(kitMainRoot(), ".scratch/scoreboard"), map = scoreMap(relativeTicket, maps);
-    let own;
-    try { own = kitSettings(root).orbit?.project; } catch { /* No settings: Lex's four boards only. */ }
-    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, own, ticket: relativeTicket }) : map, `${name}.json`);
+    const boards = orbitBoards(root);
+    const place = () => join(board, map === "_untracked" ? cardFolder(board, name, { card, branch: current, about, boards, ticket: relativeTicket }) : map, `${name}.json`);
     // Another worktree (a lead's second-opinion review) may write the same record: lock read to rename. While this one waited,
     // that writer may have moved the record to its card, so the place is looked up again under the lock.
     let path = place(), release;

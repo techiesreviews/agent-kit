@@ -3,10 +3,10 @@ import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { once } from "node:events";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import test, { type TestContext } from "node:test";
-import { cardNamed, costTotal, kitScore, runCost, scoreMap, scoreReview } from "../kit-lib.mjs";
+import { cardNamed, costTotal, kitScore, orbitBoards, runCost, saveOrbitBoards, scoreMap, scoreReview } from "../kit-lib.mjs";
 import { allProjectsPage, ladder, scorePage } from "../score-page.mjs";
 import { kitEnv } from "./support/kit-env.ts";
 
@@ -283,9 +283,29 @@ test("cardNamed reads the one card a text names, and nothing that only looks lik
 });
 
 test("cardNamed also reads the project's own board, and no other", () => {
-  assert.equal(cardNamed("build/kit-12-names", "KIT"), "KIT-12");
+  assert.equal(cardNamed("build/kit-12-names", { own: "KIT" }), "KIT-12");
   assert.equal(cardNamed("build/kit-12-names"), "");
-  assert.equal(cardNamed("KIT-12 after TOOLS-3", "KIT"), "");
+  assert.equal(cardNamed("KIT-12 after TOOLS-3", { own: "KIT" }), "");
+  assert.equal(cardNamed("release/kit-2026-12-24", { own: "KIT" }), "", "a date is no card");
+  assert.equal(cardNamed("release/kit-20261224", { own: "KIT" }), "");
+});
+
+test("cardNamed reads a card of every Orbit board in capitals, and never an ordinary word with a number", () => {
+  const boards = { own: "EDITOR", keys: ["TOOLS", "AKIT", "CHAT", "STUDIO", "EDITOR"] };
+  for (const [text, key] of [["Move the button (AKIT-122)", "AKIT-122"], ["fix/CHAT-2", "CHAT-2"], ["build/gm-lead-editor-100", "EDITOR-100"], ["fix/tools-7", "TOOLS-7"],
+    ["fix/chat-2", ""], ["release/studio-3-panels", ""], ["NEW-4", ""], ["AKIT-1 and CHAT-2", ""], ["chat-2 for AKIT-1", "AKIT-1"]] as const)
+    assert.equal(cardNamed(text, boards), key, text);
+});
+
+test("a project's board is the one in its settings, else the Orbit board with its folder's name", t => {
+  const f = fixture(t), state = mkdtempSync(join(tmpdir(), "kit-boards-"));
+  t.after(() => rmSync(state, { recursive: true, force: true }));
+  const env = { XDG_STATE_HOME: state };
+  assert.deepEqual(orbitBoards(f.root, f.main, env), { own: undefined, keys: [] }, "no saved list yet");
+  saveOrbitBoards([{ key: "FRAME", name: basename(f.main).toUpperCase(), id: "1" }, { key: "CHAT", name: "chat" }], env);
+  assert.deepEqual(orbitBoards(f.root, f.main, env), { own: "FRAME", keys: ["FRAME", "CHAT"] });
+  writeFileSync(join(state, "agent-kit/orbit-boards.json"), "broken");
+  assert.deepEqual(orbitBoards(f.root, f.main, env), { own: undefined, keys: [] }, "a broken list never stops a command");
 });
 
 test("a writer that waited while the record moved to its card goes on with that record", async t => {

@@ -11,7 +11,7 @@ import { composeBundle, cssCounts } from "./ux";
 import { learn, learnUsage } from "../learn.mjs";
 import { checkSince, localDate } from "../dates.mjs";
 
-const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir, scoreFiles } = await import(
+const { kitRoot, kitMainRoot, kitProjects, kitResult, kitSettings, kitStateDir, orbitBoards, scoreFiles } = await import(
   pathToFileURL(process.env.KIT_LIB_MJS || resolve(import.meta.dirname, "../kit-lib.mjs")).href
 );
 
@@ -273,11 +273,11 @@ const reviewTime = (review, record) => {
 const countText = counts => Object.entries(counts).filter(([, count]) => count).map(([kind, count]) => `${kind} ${count}`).join(", ") || "none";
 
 /** Review findings by kind for reviews in the window, from main root .scratch/scoreboard/<map>/<piece>.json. */
-export function reviewSection(main, start, board) {
+export function reviewSection(main, start, boards) {
   const kinds = {}, severities = {}, pieces = [];
   let reviews = 0, declined = 0;
   const add = (into, counts) => { for (const [key, count] of Object.entries(counts ?? {})) into[key] = (into[key] ?? 0) + (count || 0); };
-  for (const { map, piece, path } of scoreFiles(main, board)) {
+  for (const { map, piece, path } of scoreFiles(main, boards)) {
     let record;
     try { record = JSON.parse(readFileSync(path, "utf8")); } catch { continue; }
     const recent = (record.reviews ?? []).filter(review => reviewTime(review, record) >= start.getTime());
@@ -467,7 +467,7 @@ function sweep(args) {
       ...warnings.length ? [{ title: "Sweep warnings", priority: 10, lines: warnings.map(warning => `- ${warning}`) }] : [],
       ...codeSections(nowTree, readTree(root, then, paths), pick("sharedFile")),
       ...testSections(prRuns(trees, start), Array.isArray(known) ? known : [], trees.length),
-      reviewSection(main, start, settings.orbit?.project),
+      reviewSection(main, start, orbitBoards(root, main)),
       grokSection(process.env, now, main, settings.project),
       flakySection(process.env, now, settings.project),
       correctionsSection(root, then, head, pick("maps")),
