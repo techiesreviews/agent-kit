@@ -610,20 +610,34 @@ test("bg still lists jobs when the queue cannot read pressure", { skip: process.
   assert.match(result.stdout, /queue: cannot measure room: no pressure reading/);
 });
 
-test("bg uses the destination project's landing branch with --cwd", { skip: process.platform !== "linux" }, async t => {
+test("bg --cwd keeps Kit's project and reserves the destination for other commands", { skip: process.platform !== "linux" }, async t => {
   const f = queueFixture(t);
   const target = mkdtempSync(join(tmpdir(), "kit-bg-project-"));
   t.after(() => rmSync(target, { recursive: true, force: true }));
   mkdirSync(join(target, "scripts/agents"), { recursive: true });
   writeFileSync(join(target, "scripts/agents/kit.json"), JSON.stringify({ project: "destination", branches: { land: "preview" } }));
+  mkdirSync(join(f.root, "scripts/agents"), { recursive: true });
+  writeFileSync(join(f.root, "scripts/agents/kit.json"), JSON.stringify({ project: "caller", branches: { land: "dev" } }));
   const pr = join(target, "pr");
   writeFileSync(pr, '#!/bin/sh\n# kit: check a project\ncat "$XDG_STATE_HOME/agent-kit/queue.json" > during\n', { mode: 0o755 });
   ok(f.run("plan", "--cwd", target, "--", "env", `KIT_COMMANDS_DIR=${target}`, kit, "pr"));
   await until(() => existsSync(join(f.directory("plan"), "exit")));
   const { jobs } = JSON.parse(readFileSync(join(target, "during"), "utf8"));
-  assert.equal(jobs[0].folder, target);
-  assert.equal(jobs[0].project, "destination");
-  assert.equal(jobs[0].land, "preview");
+  assert.equal(jobs[0].folder, f.root);
+  assert.equal(jobs[0].project, "caller");
+  assert.equal(jobs[0].land, "dev");
+  for (const name of ["enabled", "disabled"]) {
+    if (name === "disabled") rmSync(join(f.root, "agent-kit/queue.enabled"));
+    ok(f.run(name, "--cwd", target, "--", "sh", "-c",
+      'echo "$KIT_ROOT" > root; cat "$XDG_STATE_HOME/agent-kit/queue.json" > during'));
+    await until(() => existsSync(join(f.directory(name), "exit")));
+    assert.equal(readFileSync(join(target, "root"), "utf8").trim(), f.root);
+    if (name === "enabled") {
+      const [job] = JSON.parse(readFileSync(join(target, "during"), "utf8")).jobs;
+      assert.equal(job.folder, target);
+      assert.equal(job.project, "destination");
+    }
+  }
 });
 
 test("stopping a background job also stops a nested foreground group that ignores TERM", { skip: process.platform !== "linux" }, async t => {

@@ -123,15 +123,16 @@ async function wrapper(kind, directory, cwd, command) {
       const cancel = () => controller.abort();
       process.once("SIGTERM", cancel);
       try {
+        // A Kit command still works on its inherited KIT_ROOT. Other programs work
+        // in --cwd. Describe that folder without changing the command's environment.
+        let env = process.env;
         const root = realpathSync(kitRoot());
-        if (cwd !== root && !cwd.startsWith(root + "/")) {
-          // --cwd can point into a different worktree. Use its project and branches for
-          // both the reservation and the command, keeping the job log in the caller's folder.
+        if (cwd !== root && !cwd.startsWith(root + "/") && !command.some(arg => basename(arg) === "kit")) {
           const top = spawnSync("git", ["rev-parse", "--show-toplevel"], { cwd, encoding: "utf8" });
-          process.env.KIT_ROOT = top.status === 0 ? top.stdout.trim() : cwd;
-          delete process.env.KIT_MAIN_ROOT;
+          const folder = top.status === 0 ? top.stdout.trim() : cwd;
+          env = { ...process.env, KIT_ROOT: folder, KIT_MAIN_ROOT: folder };
         }
-        request = describeJob(basename(directory), command);
+        request = describeJob(basename(directory), command, env);
         if (browser && request) Object.assign(request, { browser: true, need: 6 });
         if (request && !queue.inherited()) {
           place = await queue.enter(request, { background: true, signal: controller.signal });

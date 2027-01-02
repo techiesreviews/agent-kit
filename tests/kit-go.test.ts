@@ -4,6 +4,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test, { type TestContext } from "node:test";
+// @ts-expect-error The queue has no TypeScript declarations.
+import { queueFor } from "../job-queue.mjs";
 import { queueHost } from "./support/queue-host.ts";
 import { kitEnv } from "./support/kit-env.ts";
 import { loadLimit } from "./support/machine-load.ts";
@@ -363,7 +365,10 @@ echo "RESULT: ok specs"
 
 test("go refuses quiet measurements without a queue or with a repeated flag", t => {
   const f = fixture(t);
+  Object.assign(f.env, { XDG_STATE_HOME: f.root });
+  assert.equal(queueFor(f.env), null);
   const disabled = f.run("speed", "--quiet", "--", "true");
+  assert.equal(existsSync(join(f.root, "agent-kit/queue.json")), false);
   assert.equal(disabled.status, 1);
   assert.match(disabled.stdout, /queue.*disabled/i);
   const repeated = f.run("speed", "--quiet", "--quiet", "--", "true");
