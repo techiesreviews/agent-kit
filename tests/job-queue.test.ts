@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -605,7 +605,10 @@ linuxTest("missing readings stop the job after a bounded retry and free its plac
 
 linuxTest("status still shows local jobs when the shared queue cannot be read", t => {
   const f = commandFixture(t);
-  for (const broken of ["{", "{}", "null", '{"jobs":[]}', '{"jobs":[],"peaks":[]}']) {
+  const where = { pid: process.pid, started: "1", need: 3 };
+  const brokenJobs = [null, {}, { ...where, children: 5 }, { ...where, claims: [null] }, { ...where, need: -1 }];
+  for (const broken of ["{", "{}", "null", '{"jobs":[]}', '{"jobs":[],"peaks":[]}', '{"jobs":[],"peaks":{"bad":-1}}',
+    ...brokenJobs.map(job => JSON.stringify({ jobs: [job], peaks: {} }))]) {
     writeFileSync(join(f.state, "queue.json"), broken);
     const result = f.run("bg", "--list");
     assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -613,6 +616,16 @@ linuxTest("status still shows local jobs when the shared queue cannot be read", 
     assert.match(result.stdout, /RESULT: ok bg list/);
   }
   const path = join(f.state, "queue.json");
+  if (process.getuid?.() !== 0) {
+    writeFileSync(path, JSON.stringify({ jobs: [], peaks: {} }));
+    chmodSync(path, 0);
+    try {
+      const result = f.run("bg", "--list");
+      assert.equal(result.status, 0, result.stdout + result.stderr);
+      assert.match(result.stdout, /cannot read the shared queue \(no permission to read it\)/);
+      assert.match(result.stdout, /RESULT: ok bg list/);
+    } finally { chmodSync(path, 0o600); }
+  }
   rmSync(path);
   mkdirSync(path);
   const result = f.run("bg", "--list");
