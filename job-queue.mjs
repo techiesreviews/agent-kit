@@ -5,8 +5,9 @@ import { constants } from "node:os";
 import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { deferralMessage } from "./review-resources.mjs";
 import { writeAtomic } from "./atomic-write.mjs";
-import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
+import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitResult, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
 
 const GiB = 2 ** 30;
 const text = path => readFileSync(path, "utf8");
@@ -60,8 +61,10 @@ export function describeJob(name, command, env = process.env, direct = "") {
 
 const usesBrowser = job => job.browser || !!job.claims?.length;
 const emergency = (jobs, room) => {
-  for (const field of ["available", "full", "some", "load", "anon"]) {
-    if (!Number.isFinite(room?.[field]) || room[field] < 0) return `cannot measure room: invalid ${field}`;
+  const readings = { available: "available memory", full: "full memory pressure", some: "memory pressure",
+    load: "processor load", anon: "Kit memory use" };
+  for (const [field, label] of Object.entries(readings)) {
+    if (!Number.isFinite(room?.[field]) || room[field] < 0) return `cannot measure room: ${label} could not be read`;
   }
   if (room.available >= 5 && room.full <= 5) return null;
   const last = jobs.filter(j => j.running).sort((a, b) => b.since - a.since)[0];
@@ -87,8 +90,8 @@ export function admission(job, jobs, room) {
 
 function blocked(job, active, room, skipBrowser = false) {
   // A browser step waiting for this release cannot run until the release finishes its checks.
-  const busy = active.find(j => !(job.release && j.browserWait === job.id));
-  if (job.quiet && busy) return `quiet needs ${busy.name} to finish`;
+  const busy = active.find(j => !(job.release && j.browserWait?.target === job.id));
+  if (job.quiet && busy) return `a quiet measurement is waiting for ${busy.name} to finish`;
   for (const other of active) {
     if (other.folder === job.folder) return `${other.name} is using this folder`;
     if (job.land && job.project === other.project && other.land) {
@@ -103,7 +106,7 @@ function blocked(job, active, room, skipBrowser = false) {
   // Available memory and slice anon already count what each job is using now.
   const need = active.concat(job).reduce((sum, j) => sum + Math.max(0, j.need - (j.used || 0)), 0);
   if (room.available - need < 8) return "less than 8 GiB would be left";
-  if (room.anon + need >= 10) return "Kit jobs would reach 10 GiB";
+  if (room.anon + need >= 10) return "Kit jobs would use at least 10 GiB of memory";
   return null;
 }
 
@@ -113,6 +116,10 @@ function live(job) {
   if (!job.group) return false;
   const leader = kitJobProcess(job.group);
   return leader ? leader.started === job.leader : kitJobGroup(job.group).length > 0;
+}
+
+function clearBrowserWait(job) {
+  Object.assign(job, { browserWait: null, waitSince: null, reason: null });
 }
 
 function restore(job) {
@@ -142,6 +149,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
       while (j.request && !live(j.request)) restore(j);
       j.used = usage(j, "current");
       if (j.claims) j.claims = j.claims.filter(live);
+      if (j.browserWait && !live(j.browserWait)) clearBrowserWait(j);
     }
     return data;
   };
@@ -167,7 +175,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
         try { reason = admission(job, data.jobs, sample()); }
         catch (error) { reason = `cannot measure room: ${error.message}`; }
         // A standalone review already has a retry protocol. Return it to GM without starting a provider.
-        if (reason && job.review) throw new Error(`review deferred for GM: ${reason}. Retry when resources recover.`);
+        if (reason && job.review) throw new Error(`${deferralMessage("review", reason)} evidence none`);
         job.reason = reason;
         if (!reason) {
           if (!job.paused) job.since = Date.now();
@@ -278,7 +286,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
         const job = mine(data);
         if (!job) return;
         job.claims = job.claims?.filter(claim => claim.id !== id);
-        if (job.browserWait) Object.assign(job, { browserWait: null, waitSince: null, reason: null });
+        if (job.browserWait?.id === id) clearBrowserWait(job);
       });
       let said;
       try {
@@ -294,17 +302,24 @@ export function queueFor(env = process.env, sample = machineRoom) {
             // finish before that step, even if a new release is waiting for the same browser.
             const draining = data.jobs.find(j => j.paused && j.quiet && j.release)
               || data.jobs.find(j => j.paused && j.quiet);
-            const next = !release && !job.quiet && !usesBrowser(job) && (draining
-              ? draining.release && draining
-              : data.jobs.find(j => !j.running && j.release && !blocked(j, active, sample(), true)));
+            let next;
+            if (!release && !job.quiet && !usesBrowser(job)) {
+              if (draining) next = draining.release && draining;
+              else if (data.jobs.some(j => !j.running && j.release)) {
+                // A missing reading keeps the release waiting. Let existing jobs finish.
+                let room;
+                try { room = sample(); } catch { /* The release reports the missing reading. */ }
+                if (!emergency(data.jobs, room)) next = data.jobs.find(j => !j.running && j.release && !blocked(j, active, room, true));
+              }
+            }
             const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));
             if (other) {
-              job.browserWait = other.id;
+              job.browserWait = { id, pid, started, target: other.id };
               job.waitSince ||= Date.now();
               job.reason = `${other.release ? "release" : "browser in"} ${other.name} has the browser`;
               return job.reason;
             }
-            Object.assign(job, { browserWait: null, waitSince: null, reason: null });
+            clearBrowserWait(job);
             (job.claims ??= []).push({ id, pid, started });
           });
           if (!reason) return done;
@@ -347,7 +362,7 @@ async function direct([name, program, ...args]) {
     code = await finished;
     return stopped || code;
   } catch (error) {
-    if (!stopped) console.error(`kit: ${error.message}`);
+    if (!stopped) kitResult("fail", error.message);
     return stopped || 1;
   } finally { await place?.release(code === 0 ? undefined : 0); await resume?.(); }
 }
