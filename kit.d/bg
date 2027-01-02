@@ -199,7 +199,10 @@ async function wrapper(kind, directory, cwd, command) {
   const status = await childStatus(child);
   // Recheck the original group after every await and before terminal records.
   // The supervisor excludes the leader to avoid waiting on each other.
-  const others = () => windows ? tree().length > 0 : kitJobGroup(pgid).some(member => member.pid !== pgid && member.pid !== process.pid);
+  const leader = queue && kitJobProcess(pgid)?.started;
+  const others = () => windows ? tree().length > 0
+    : kitJobGroup(pgid).some(member => member.pid !== pgid && member.pid !== process.pid)
+      || (leader && queue.workersOf(pgid, leader).length > 0);
   // On Windows a list that cannot be read (PowerShell failed) is looked at again; after ten failures in a row, once
   // no pinned process is alive (process.kill(pid, 0) needs no list), the job's own status stands, and the log says why
   // its leftover processes were not waited for. While a pin may still run (the work, should the command process have
@@ -401,22 +404,13 @@ async function start(config, directory) {
 
 async function stop(name, directory) {
   const job = kitJob(directory);
-  if (!kitJobRunning(job)) {
-    console.log(`${name}: not running (pid ${job.pid})`);
-    kitResult("ok", `bg stop ${name} not running`);
-    return;
-  }
-  if (windows) return stopTree(name, job);
-  // Keep the original start-time proofs through grace and escalation.
-  // Never escalate against a reused process group.
-  const groups = [{ pgid: job.pgid, members: kitJobMembers(job) }];
-  // A nested foreground command has its own group. Follow only a live wrapper
-  // in a group we already own. Its worker can exit before the tests. Reject
-  // a reused group leader and pin the remaining members before sending TERM.
-  try {
-    for (const queued of queueFor()?.list() ?? []) for (const child of queued.children ?? []) {
-      const worker = child.worker;
-      if (!worker || !groups.some(g => g.members.some(m => m.pid === child.pid && m.started === child.started))) continue;
+  const running = kitJobRunning(job);
+  if (windows && running) return stopTree(name, job);
+  // A registered worker can outlive its supervisor. Match the original background
+  // job and worker start times, then pin the surviving members before sending TERM.
+  const groups = windows ? [] : [{ pgid: job.pgid, members: kitJobMembers(job) }];
+  if (!windows) try {
+    for (const worker of queueFor()?.workersOf(job.pid, job.started) ?? []) {
       const pgid = worker.pid;
       if (!Number.isSafeInteger(pgid) || pgid <= 1 || pgid !== worker.group) continue;
       const leader = kitJobProcess(pgid);
@@ -424,14 +418,18 @@ async function stop(name, directory) {
       groups.push({ pgid, members: kitJobGroup(pgid) });
     }
   } catch (error) { console.error(`kit bg: could not check for nested commands: ${error.message}`); }
+  if (!running && groups.length < 2) {
+    console.log(`${name}: not running (pid ${job.pid})`);
+    kitResult("ok", `bg stop ${name} not running`);
+    return;
+  }
   const alive = group => group.members.some(({ pid, started }) => kitJobSame(kitJobProcess(pid), group, started));
   const signal = (group, value) => {
     if (!alive(group)) return false;
     try { process.kill(-group.pgid, value); return true; }
     catch (error) { if (error.code === "ESRCH") return false; throw error; }
   };
-  // Each foreground wrapper forwards TERM to its own group.
-  signal(groups[0], "SIGTERM");
+  for (const group of groups) signal(group, "SIGTERM");
   const deadline = Date.now() + 2000;
   while (groups.some(alive) && Date.now() < deadline) await delay(25);
   const escalated = groups.map(group => signal(group, "SIGKILL")).some(Boolean);
