@@ -61,6 +61,12 @@ test("releases go first, freeze dev, and reserve the browser without blocking un
   const leaving = { ...browserJob, need: 5, used: 4 };
   assert.match(held({ available: 12, anon: 4 }, [leaving, queued], elsewhere), /release publish goes first/);
   assert.equal(held({ available: 13, anon: 4 }, [leaving, queued], elsewhere), null);
+  // Only the part used inside the slice comes off its total when the browser exits.
+  for (const outside of [0, 2, 4]) {
+    const jobs = [{ ...leaving, outside }, queued];
+    assert.match(held({ available: 20, anon: 5 - outside }, jobs, elsewhere), /release publish goes first/);
+    assert.equal(held({ available: 20, anon: 4.99 - outside }, jobs, elsewhere), null);
+  }
   assert.match(held({}, [landing], release), /dev|landing/);
   assert.match(held({}, [active], suite), /release|browser/);
   assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
