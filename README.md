@@ -213,9 +213,9 @@ A ready release goes first. It freezes its project's landing branch and reserves
 Kit starts work only if at least 8 GiB will stay available and Kit jobs will use less than 10 GiB of
 anonymous memory. It allows for each job's measured peak, or 6 GiB for a full suite or landing and
 3 GiB for a smaller job. Kit also assumes 3 GiB for a command it does not recognise as a suite.
-Once the oldest ordinary job has waited two minutes, Kit lets newer ordinary jobs start only
-if they leave it enough room and do not take its folder, branch or browser. Releases and
-quiet measurements still go first. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
+Kit looks for the oldest ordinary job that will fit once running jobs finish. After it has
+waited two minutes, newer ordinary jobs can start only if they leave it enough room and
+do not take its folder, branch or browser. Releases and quiet measurements still go first. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
 Below 5 GiB available or above 5 for `full avg60`, Kit pauses starts and names the newest job.
 The queue never stops a running job. The usual memory and time limits still apply.
 
