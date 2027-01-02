@@ -187,7 +187,9 @@ Kit waits for other heavy jobs to finish before starting a quiet run, including 
 its parent's place until both finish. Nested jobs that share a parent take turns. If a shell
 starts a larger suite, Kit checks for room before the suite starts. A foreground command keeps
 its place until its process group exits. A program that starts a separate session outside Kit
-leaves that group. Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
+leaves that group. Queued foreground commands keep standard input but have no controlling
+terminal. A program that needs to open `/dev/tty` for a password or PIN may fail.
+Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
 `kit ux`, `kit build`, `kit test`, `kit e2e` and `kit check` join the queue too. A standalone
 `kit review` reserves space or asks GM to retry. Its usual checks still run before each review.
 Other jobs wait and check again. If Kit cannot read the counters three times in a row, the job
@@ -195,8 +197,10 @@ stops and the log names the missing reading.
 
 Kit cannot schedule programs started outside Kit, unrecognised project commands run directly,
 or jobs under another user or state folder. For background jobs, Kit asks systemd to put each job in its own scope
-under `app-kitjobs.slice`. Kit saves the peak after a successful run when that scope reports it.
-Without a reading, Kit uses the estimates below.
+under `app-kitjobs.slice`. Kit samples anonymous memory every 100 ms. After a successful job,
+its sampled peak replaces the previous estimate. Short spikes can fall between samples.
+Kit uses the defaults below for missing readings and old peaks that include file cache.
+If the last run used 10 GiB or more of anonymous memory, Kit asks for a smaller job.
 
 Only one job can use a worktree, land on a given branch or run a browser suite at a time.
 A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.

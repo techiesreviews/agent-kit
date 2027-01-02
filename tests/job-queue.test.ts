@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import test, { type TestContext } from "node:test";
+import { queueHost } from "./support/queue-host.ts";
 import { kitEnv } from "./support/kit-env.ts";
 // @ts-expect-error The queue has no TypeScript declarations.
 import { admission, describeJob, machineRoom, queueFor } from "../job-queue.mjs";
@@ -35,13 +36,16 @@ test("fit uses available memory after the peak, both pressures, load and slice a
 });
 
 test("releases go first, freeze dev, and reserve the browser without blocking unrelated work", () => {
-  const release = { ...normal, name: "publish", release: true, land: "main" };
+  const release = { ...normal, folder: "/release", name: "publish", release: true, land: "main" };
   const landing = { ...running, land: "dev" };
   const suite = { ...normal, browser: true };
   const active = { ...running, release: true, land: "main" };
   assert.match(held({}, [{ ...release, id: "p" }]), /release/);
   assert.equal(held({}, [{ ...release, id: "p", need: 6 }, { ...running, browser: true }]), null,
     "a release waiting for the browser leaves space for smaller work");
+  const queued = { ...release, need: 6, id: "p", folder: "/p" };
+  assert.match(held({ available: 15 }, [running, queued]), /release publish goes first/);
+  assert.match(held({ available: 15 }, [running, queued], { ...normal, land: "dev" }), /release publish goes first/);
   assert.match(held({}, [landing], release), /dev|landing/);
   assert.match(held({}, [active], suite), /release|browser/);
   assert.match(held({}, [active], { ...release, project: "elsewhere" }), /release|browser/);
@@ -148,7 +152,10 @@ linuxTest("one machine lists waiting and running jobs, updates reasons, and reus
   assert.equal(queue.list().length, 0);
   const again = await queue.enter({ ...normal, name: "first" });
   assert.equal(queue.list()[0].need, 4);
-  await again.release();
+  await again.release(2);
+  const latest = await queue.enter({ ...normal, name: "first" });
+  assert.equal(queue.list()[0].need, 2);
+  await latest.release();
 });
 
 linuxTest("low memory identifies the newest job, even when a folder is busy, and leaves both running", async t => {
@@ -230,23 +237,7 @@ linuxTest("two timing requests let one job finish, then the next, without waitin
 function commandFixture(t: TestContext) {
   const f = fixture(t);
   f.enable();
-  const probe = join(f.root, "room.mjs");
-  writeFileSync(probe, `
-    import fs from "node:fs";
-    import { syncBuiltinESMExports } from "node:module";
-    const read = fs.readFileSync;
-    fs.readFileSync = function(path, ...args) {
-      // Only the timed command sees the memory kill. Its parent must use the saved marker.
-      if (path === process.env.KIT_BG_MEMORY_EVENTS && process.argv[2] === "--wrapper") return "oom_kill 0";
-      if (path === "/proc/loadavg") return "1.0 0 0 1/100 10";
-      if (path === "/proc/meminfo") return "MemAvailable: 31457280 kB";
-      if (path === "/proc/pressure/memory") return "some avg10=0 avg60=0 avg300=0\\nfull avg10=0 avg60=0 avg300=0";
-      if (String(path).endsWith("/app-kitjobs.slice/memory.stat")) return "anon 0";
-      return read(path, ...args);
-    };
-    syncBuiltinESMExports();
-  `);
-  const env = { ...f.env, NODE_OPTIONS: "--import=" + probe, KIT_GO_WAIT_MS: "100" };
+  const env = { ...f.env, NODE_OPTIONS: queueHost(f.root), KIT_GO_WAIT_MS: "100" };
   const run = (...args: string[]) => spawnSync(kit, args, { cwd: f.root, env, encoding: "utf8", timeout: 10000 });
   const jobs = join(f.root, ".scratch/kit-jobs");
   f.beforeCleanup.push(() => { for (const job of ["first", "speed", "other"]) if (existsSync(join(jobs, job))) run("bg", "--stop", job); });
@@ -362,6 +353,7 @@ linuxTest("killing the queue wrapper leaves a foreground command's reservation u
   try {
     await until(() => queue.list()[0]?.worker?.pid === work);
     assert.equal(queue.list()[0].pid, parent);
+    assert.ok(queue.list()[0].used > 0, "a foreground command already occupies some memory");
     process.kill(parent, "SIGKILL");
     await until(() => { try { process.kill(parent, 0); return false; } catch { return true; } });
     assert.equal(queue.list().length, 1);
@@ -761,4 +753,24 @@ wait
   assert.deepEqual(await exited, [143, null]);
   await until(() => existsSync(join(f.jobs, "other", "exit")));
   assert.equal(queue.list().length, 0);
+});
+
+linuxTest("an old cache-heavy peak cannot leave a job waiting forever", async t => {
+  const f = fixture(t);
+  f.enable();
+  writeFileSync(join(f.state, "queue.json"), JSON.stringify({ jobs: [], peaks: { tests: 11 } }));
+  const queue = queueFor(f.env, () => roomy);
+  const place = await queue.enter(normal, { signal: AbortSignal.timeout(2000) });
+  assert.equal(queue.list()[0].need, normal.need);
+  await place.release(11);
+  await assert.rejects(queue.enter(normal, { signal: AbortSignal.timeout(2000) }), /10 GiB.*smaller/);
+  assert.equal(queue.list().length, 0);
+});
+
+linuxTest("a damaged queue stops a direct command with a recovery message", t => {
+  const f = commandFixture(t);
+  writeFileSync(join(f.state, "queue.json"), "{");
+  const result = f.run("unit");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stdout, /RESULT: fail .*queue[.]json.*repair/i);
 });

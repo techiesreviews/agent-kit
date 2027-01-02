@@ -82,8 +82,17 @@ export function admission(job, jobs, room) {
   const paused = ahead.find(j => j !== job && j.paused && j.folder === job.folder);
   if (paused) return `${paused.name} is using this folder`;
   if (!job.paused) {
-    const next = ahead.find(j => j.release && !blocked(j, active, room)) || ahead.find(j => j.quiet);
-    if (next && next !== job) return next.release ? `release ${next.name} goes first` : `a quiet measurement by ${next.name} goes first`;
+    const release = ahead.find(j => j.release);
+    if (release && release !== job) {
+      // A stream of small starts must not spend the room a waiting release needs.
+      // While the browser is busy, unrelated jobs may use what will be left when it is free.
+      const remaining = active.filter(j => !usesBrowser(j));
+      if (job.browser || job.release || job.quiet || job.land && job.project === release.project
+        || remaining.length === active.length || blocked(release, [...remaining, job], room, true))
+        return `release ${release.name} goes first`;
+    }
+    const next = !release && ahead.find(j => j.quiet);
+    if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;
   }
   return blocked(job, active, room);
 }
@@ -104,9 +113,13 @@ function blocked(job, active, room, skipBrowser = false) {
   if (room.some >= 1) return "memory pressure is at least 1";
   if (room.load >= 12) return "one-minute load is at least 12";
   // Available memory and slice anon already count what each job is using now.
-  const need = active.concat(job).reduce((sum, j) => sum + Math.max(0, j.need - (j.used || 0)), 0);
-  if (room.available - need < 8) return "less than 8 GiB would be left";
-  if (room.anon + need >= 10) return "Kit jobs would use at least 10 GiB of memory";
+  let growth = 0, outside = 0;
+  for (const j of [...active, job]) {
+    growth += Math.max(0, j.need - (j.used || 0));
+    outside += j.outside || 0;
+  }
+  if (room.available - growth < 8) return "less than 8 GiB would be left";
+  if (room.anon + outside + growth >= 10) return "Kit jobs would use at least 10 GiB of memory";
   return null;
 }
 
@@ -137,12 +150,34 @@ function restore(job) {
   job.request = job.request.previous;
 }
 
-function usage(job, file) {
-  if (!job.scope) return 0;
-  try {
-    if (file === "peak") return number(join(job.scope, "memory.peak"), /^(\d+)/) / GiB;
-    return number(join(job.scope, "memory.stat"), /^anon (\d+)/m) / GiB;
-  } catch { return 0; } // A scope can disappear while it is being read.
+function scopeUsage(scope) {
+  try { return number(join(scope, "memory.stat"), /^anon (\d+)/m) / GiB; }
+  catch { return 0; } // A scope can disappear while it is being read.
+}
+
+function memoryUse(job) {
+  if (job.scope) return { used: scopeUsage(job.scope), outside: 0 };
+  // Foreground commands and jobs without a user scope still count against available memory.
+  // Count memory outside the Kit slice against the shared budget too.
+  const group = job.worker?.group || job.group;
+  let used = 0, outside = 0;
+  if (group && job.running) for (const { pid } of kitJobGroup(group)) {
+    try {
+      const inSlice = text(`/proc/${pid}/cgroup`).includes("/app-kitjobs.slice/");
+      const anon = number(`/proc/${pid}/status`, /^RssAnon:\s+(\d+)/m) / 2 ** 20;
+      used += anon;
+      if (!inSlice) outside += anon;
+    } catch { /* Missing readings leave the full estimate in place. */ }
+  }
+  return { used, outside };
+}
+
+// Older files saved the peak including the file cache. Use the default until the first
+// anonymous reading. An estimate at or above the shared limit cannot ever fit.
+function estimate(data, request) {
+  const peak = data.peaks[request.key || request.name];
+  if (peak >= 10) throw new Error("The last run used at least 10 GiB of memory. Split this job into smaller steps.");
+  return peak || request.need;
 }
 
 export function queueFor(env = process.env, sample = machineRoom) {
@@ -150,18 +185,25 @@ export function queueFor(env = process.env, sample = machineRoom) {
   if (process.platform !== "linux" || !existsSync(join(dir, "queue.enabled"))) return null;
   const path = join(dir, "queue.json");
   const read = () => {
-    const data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {} };
+    let data;
+    const damaged = () => new SyntaxError(`The shared queue at ${path} is damaged. Stop Kit jobs and repair the file before retrying.`);
+    try { data = existsSync(path) ? JSON.parse(text(path)) : { jobs: [], peaks: {}, anonymous: true }; }
+    catch (error) {
+      if (error instanceof SyntaxError) throw damaged();
+      throw error;
+    }
     if (!Array.isArray(data?.jobs) || !data.jobs.every(validJob)
       || !data.peaks || typeof data.peaks !== "object" || Array.isArray(data.peaks)
       || Object.values(data.peaks).some(peak => !Number.isFinite(peak) || peak <= 0))
-      throw new SyntaxError("the queue file needs a job list and memory readings");
+      throw damaged();
+    if (!data.anonymous) { data.peaks = {}; data.anonymous = true; }
     data.jobs = data.jobs.filter(job => {
       if (job.children) job.children = job.children.filter(live);
       return job.children?.length || !job.finished && live(job);
     });
     for (const j of data.jobs) {
       while (j.request && !live(j.request)) restore(j);
-      j.used = usage(j, "current");
+      Object.assign(j, memoryUse(j));
       if (j.claims) j.claims = j.claims.filter(live);
       if (j.browserWait && !live(j.browserWait)) clearBrowserWait(j);
     }
@@ -284,7 +326,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
     async reserve(request, signal) {
       const data = read(), parent = mine(data);
       if (!parent) throw new Error("the parent job left the queue");
-      const need = data.peaks[request.key] || request.need;
+      const need = estimate(data, request);
       const larger = !parent.land && request.key !== parent.key && need > parent.need;
       if (larger || request.quiet && !parent.quiet)
         return upgrade({ ...(larger && { need }), ...(request.quiet && { quiet: true }) }, signal);
@@ -294,23 +336,31 @@ export function queueFor(env = process.env, sample = machineRoom) {
       const scope = currentScope();
       if (!scope || mine(read())?.pid !== group) return;
       await update(data => { mine(data).scope = scope; });
-      return () => update(data => {
-        const job = mine(data);
-        if (job) job.peak = usage(job, "peak");
-      });
+      let peak = scopeUsage(scope);
+      const samplePeak = () => { peak = Math.max(peak, scopeUsage(scope)); };
+      const timer = setInterval(samplePeak, 100);
+      timer.unref();
+      return () => {
+        clearInterval(timer);
+        samplePeak();
+        return update(data => {
+          const job = mine(data);
+          if (job) job.peak = peak;
+        });
+      };
     },
     async enter(request, options = {}) {
       const id = randomUUID(), pid = process.pid, { started, pgid } = kitJobProcess(pid);
       const group = options.background ? pgid : undefined;
       const key = request.key || request.name;
       await update(data => data.jobs.push({ ...request, id, pid, started, group, leader: group && kitJobProcess(group)?.started,
-        scope: currentScope(), owner: env.ASE_OWNER || kitOwner(),
-        need: data.peaks[key] || request.need, running: false, since: Date.now(), reason: "checking room" }));
+        scope: group && currentScope(), owner: env.ASE_OWNER || kitOwner(),
+        need: estimate(data, request), running: false, since: Date.now(), reason: "checking room" }));
       const release = peak => update(data => {
         const job = data.jobs.find(j => j.id === id);
         if (!job) return;
-        const measured = peak ?? job.peak ?? usage(job, "peak");
-        if (job.running && measured > 0) data.peaks[key] = Math.max(data.peaks[key] || 0, Math.ceil(measured * 10) / 10);
+        const measured = peak ?? job.peak;
+        if (job.running && measured > 0) data.peaks[key] = Math.ceil(measured * 10) / 10;
         if (job.children?.length) job.finished = true;
         else data.jobs = data.jobs.filter(j => j !== job);
       });

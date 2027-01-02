@@ -82,7 +82,7 @@ async function wrapper(kind, directory, cwd, command) {
   const browser = process.env.KIT_GO_BROWSER === "1" || !windows && projectBrowserCommand(command, cwd);
   let child, place, resume, savePeak;
   if (kind === "--command") {
-    if (deferred && queue?.inherited()) savePeak = await queue.trackScope(pgid);
+    if (queue?.inherited()) savePeak = await queue.trackScope(pgid);
     const requested = process.env.KIT_GO_BROWSER === "1";
     delete process.env.KIT_GO_BROWSER;
     delete process.env.KIT_GO_QUIET;
@@ -116,21 +116,21 @@ async function wrapper(kind, directory, cwd, command) {
     const publish = () => {
       renameSync(join(directory, "pid.tmp"), join(directory, "pid"));
     };
-    const request = queue && describeJob(basename(directory), command);
-    if (request) {
-      const inherited = queue.inherited();
-      const childTurn = inherited && await queue.attach();
+    let request;
+    if (queue) {
       publish(); // The group is already stoppable while it waits for admission.
       const controller = new AbortController();
       const cancel = () => controller.abort();
       process.once("SIGTERM", cancel);
       try {
-        if (browser) Object.assign(request, { browser: true, need: 6 });
-        if (!inherited) {
+        request = describeJob(basename(directory), command);
+        if (browser && request) Object.assign(request, { browser: true, need: 6 });
+        if (request && !queue.inherited()) {
           if (!cwd.startsWith(request.folder + "/")) request.folder = cwd;
           place = await queue.enter(request, { background: true, signal: controller.signal });
           Object.assign(process.env, place.env);
-        } else {
+        } else if (request) {
+          const childTurn = await queue.attach();
           process.env.KIT_QUEUE_CHILDREN = await childTurn(controller.signal);
           resume = await queue.reserve(request, controller.signal);
         }
@@ -155,7 +155,7 @@ async function wrapper(kind, directory, cwd, command) {
     }
     child = gatedSpawn(run[0], run.slice(1), ["ignore", "inherit", "inherit"], member => {
       writeFileSync(join(directory, "members"), JSON.stringify({ started, members: [member] }));
-      if (!request) publish();
+      if (!queue) publish();
     });
   }
   const since = Date.parse(kitJobRecord(directory, "admitted") ?? kitJobRecord(directory, "started") ?? "");
