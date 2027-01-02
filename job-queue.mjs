@@ -77,7 +77,8 @@ const emergency = (jobs, room) => {
   }
   if (room.available >= 5 && room.full <= MAX_PRESSURE_FULL_AVG60) return null;
   const last = jobs.filter(j => j.running).sort((a, b) => b.since - a.since)[0];
-  return `memory is low. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
+  const cause = room.available < 5 ? "available memory is low" : "full memory pressure is high";
+  return `${cause}. Starts paused${last ? ". The newest job is " + last.name + " (" + last.owner + ")" : ""}`;
 };
 
 // The slice counter omits foreground work outside systemd, even while a job is paused.
@@ -91,7 +92,7 @@ function holdsFolder(job, folder) {
 }
 
 // Paused jobs have put down the browser, so two requests for quiet can drain together.
-export function admission(job, jobs, room) {
+export function admission(job, jobs, room, skipBrowser = false) {
   const stop = emergency(jobs, room);
   if (stop) return stop;
   room = currentUse(room, jobs);
@@ -122,7 +123,7 @@ export function admission(job, jobs, room) {
     const next = !release && ahead.find(j => j.quiet);
     if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;
   }
-  return blocked(job, active, room);
+  return blocked(job, active, room, skipBrowser);
 }
 
 function sameBranch(a, b) {
@@ -262,7 +263,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
   };
   const update = async change => {
     const lock = await kitMachineLock("queue-admission", { env, owner: "queue" });
-    if (lock.missing) throw new Error("the job queue needs flock");
+    if (lock.missing) throw new Error("the job queue needs flock. Install util-linux and try again");
     try {
       const data = read();
       const result = change(data);
@@ -416,8 +417,9 @@ export function queueFor(env = process.env, sample = machineRoom) {
     async reserve(request, signal) {
       const data = read(), parent = mine(data);
       if (!parent) throw new Error("the parent job left the queue");
-      const need = estimate(data, request, path);
-      const larger = !parent.land && !parent.dryRun && request.key !== parent.key && need > parent.need;
+      const covered = parent.land || parent.dryRun || request.key === parent.key;
+      const need = covered ? parent.need : estimate(data, request, path);
+      const larger = need > parent.need;
       if (larger || request.quiet && !parent.quiet)
         return upgrade({ ...(larger && { need }), ...(request.quiet && { quiet: true }) }, signal);
     },
@@ -510,7 +512,7 @@ export function queueFor(env = process.env, sample = machineRoom) {
                 // A missing reading keeps the release waiting. Let existing jobs finish.
                 let room;
                 try { room = sample(); } catch { /* The release reports the missing reading. */ }
-                if (!emergency(data.jobs, room)) next = data.jobs.find(j => !j.running && j.release && !blocked(j, active, currentUse(room, data.jobs), true));
+                next = data.jobs.find(j => !j.running && j.release && !admission(j, data.jobs, room, true));
               }
             }
             const other = next || active.find(j => j !== job && (j === release || usesBrowser(j)));
