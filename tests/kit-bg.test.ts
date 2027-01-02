@@ -675,7 +675,7 @@ test("bg --cwd shares estimates across Git folders without Kit settings", { skip
   assert.equal(job.project, project);
 });
 
-test("Stop reaches a nested worker after its queue supervisor dies", { skip: process.platform !== "linux" }, async t => {
+for (const killSupervisor of [true, false]) test(`Stop reaches a nested worker with a ${killSupervisor ? "dead" : "live"} queue supervisor`, { skip: process.platform !== "linux" }, async t => {
   const f = queueFixture(t);
   const commands = join(f.root, "commands");
   mkdirSync(commands);
@@ -693,8 +693,10 @@ for i in {1..150}; do test -e finish && break; sleep .1; done
     const [job] = JSON.parse(readFileSync(join(f.root, "agent-kit/queue.json"), "utf8")).jobs;
     assert.equal(job.children[0].pid, supervisor);
     assert.ok(supervisor > 1);
-    process.kill(supervisor, "SIGKILL");
-    await until(() => !live(supervisor));
+    if (killSupervisor) {
+      process.kill(supervisor, "SIGKILL");
+      await until(() => !live(supervisor));
+    }
     ok(f.run("other", "--cwd", f.root, "--", "touch", "ran"));
     await until(() => readFileSync(join(f.directory("other"), "log"), "utf8").includes("using this folder"));
     const wrapper = Number(readFileSync(join(f.directory("first"), "pid"), "utf8"));
@@ -703,7 +705,12 @@ for i in {1..150}; do test -e finish && break; sleep .1; done
     await until(() => !live(wrapper));
     const stopped = f.run("--stop", "first");
     ok(stopped);
-    assert.match(stopped.stdout, /stopped remaining nested/);
+    assert.match(stopped.stdout, /wrapper ended.*stopped the remaining work/);
+    assert.ok(stopped.stdout.includes(String(pid)), stopped.stdout);
+    if (!killSupervisor) {
+      assert.ok(stopped.stdout.includes(String(wrapper)), stopped.stdout);
+      await until(() => !live(supervisor));
+    }
     assert.doesNotMatch(stopped.stdout, /stopped pid/);
     await until(() => !live(pid) && existsSync(join(f.root, "ran")));
   } finally { writeFileSync(join(f.root, "finish"), ""); }
@@ -714,7 +721,9 @@ test("bg keeps the exit record if the shared queue breaks during a job", { skip:
   ok(f.run("broken", "--cwd", f.root, "--", "sh", "-c", 'echo "{" > "$XDG_STATE_HOME/agent-kit/queue.json"; exit 7'));
   await until(() => existsSync(join(f.directory("broken"), "exit")));
   assert.equal(readFileSync(join(f.directory("broken"), "exit"), "utf8").trim(), "7");
-  assert.match(readFileSync(join(f.directory("broken"), "log"), "utf8"), /could not update the shared queue/);
+  const log = readFileSync(join(f.directory("broken"), "log"), "utf8");
+  assert.match(log, /could not read the shared queue.*did not wait for nested commands/);
+  assert.match(log, /could not update the shared queue/);
 });
 
 test("a missing browser reservation names the queue", { skip: process.platform !== "linux" }, t => {
