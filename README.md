@@ -160,7 +160,7 @@ failed spec file the change did not touch is rerun once alone. If it passes, the
 `flaky.jsonl` name the file. The PR shows the retry count. A file the change touched must pass in the full run,
 and a run that did not report every file it ran is never forgiven. The settings' `timing` spec files run after the
 rest, each alone; with a `timing` list the selection is listed first, and a change that selects nothing takes no lock.
-While a timing file or rerun holds the quiet lock, new jobs wait. Jobs already running carry on.
+By default, the quiet lock makes new jobs wait during a timing test or retry. Jobs already running carry on.
 You can still use `go <job>` to check a job, `bg --list`, `bg --stop`, `wait`, `version`, `rulebook` and help.
 If `flock` is missing, `kit doctor` warns you and runs go unlocked.
 The project's specs command reports its selection to `kit pr` with `--list`. It prints
@@ -174,7 +174,8 @@ their turn, one at a time per machine.
 
 ### Optional job queue on Linux
 
-The queue is off by default. To try it for one Linux user, create an empty `queue.enabled` in
+The queue is off by default. It needs Linux, `flock`, and readable memory and load counters.
+To try it for one user, create an empty `queue.enabled` in
 `${XDG_STATE_HOME:-$HOME/.local/state}/agent-kit`. Wait for jobs to finish before changing the setting.
 All projects that use that state folder share a queue. `kit bg --list` shows each job, who started it,
 when it started or began waiting, and why it waits. A job also logs each change in the reason.
@@ -183,13 +184,20 @@ Run a build or a suite with `kit go`. Add `--browser` for a standalone browser s
 use `kit go speed --quiet -- <command>`. Add both flags if the measurement needs a browser.
 Kit waits for other heavy jobs to finish before starting a quiet run, including a timing test in
 `kit pr`. The time allowed by `--max` starts when Kit admits the job. A nested Kit command shares
-its parent’s place until both finish. Direct calls such as `kit pr`, `kit unit`
-and `kit specs` join the same queue. Programs started outside Kit do not.
+its parent's place until both finish. Direct calls to `kit pr`, `kit unit`, `kit specs`, `kit shots`,
+`kit ux`, `kit build`, `kit test`, `kit e2e` and `kit check` join the queue too. A standalone
+`kit review` reserves space or asks GM to retry. Its usual checks still run before each review.
+Other jobs wait and check again. If Kit cannot read the counters three times in a row, the job
+stops and the log names the missing reading.
+
+Kit cannot schedule programs started outside Kit, unrecognised project commands run directly,
+or jobs under another user or state folder. It can measure a job's peak only in its own
+systemd scope under `app-kitjobs.slice`. Other jobs use the estimates below.
 
 Only one job can use a worktree, land on a given branch or run a browser suite at a time.
 A ready release goes first. It freezes its project's landing branch and reserves the browser for its checks.
 Kit starts work only if at least 8 GiB will stay available and Kit jobs will use less than 10 GiB of
-anonymous memory. It allows for each job’s measured peak, or 6 GiB for a full suite or landing and
+anonymous memory. It allows for each job's measured peak, or 6 GiB for a full suite or landing and
 3 GiB for a smaller job. The one-minute load must be below 12 and memory pressure (`some avg60`) below 1.
 Below 5 GiB available or above 5 for `full avg60`, Kit pauses starts and names the newest job.
 The queue never stops a running job. The usual memory and time limits still apply.
