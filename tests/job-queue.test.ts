@@ -89,6 +89,21 @@ test("a paused suite gets room before new jobs can spend it", () => {
   assert.equal(held({ available: 14 }, [paused], { ...newcomer, release: true, land: "main" }), null);
 });
 
+test("leave room for each paused suite after the landing it needs has finished", () => {
+  const paused = { ...normal, paused: true, land: "dev", need: 6, used: 1 };
+  const landing = { ...running, land: "dev", need: 6, used: 4 };
+  const newcomer = { ...normal, folder: "/other", project: "other", need: 2.9 };
+  const room = { available: 15, anon: 5 };
+  // At 3 GiB the new job would hit 10 GiB now, even though it fits after the landing.
+  assert.match(held(room, [paused, landing], { ...newcomer, need: 3 }), /10 GiB/);
+  assert.equal(held(room, [paused, landing], newcomer), null);
+  assert.equal(held(room, [paused, { ...landing, release: true, land: "main" }], newcomer), null);
+  assert.match(held(room, [paused, { ...landing, project: "elsewhere" }], newcomer), /tests/);
+  assert.match(held(room, [paused, { ...landing, land: "other" }], newcomer), /tests/);
+  const small = { ...normal, paused: true, folder: "/small", name: "small" };
+  assert.match(held({ available: 14 }, [small, paused], newcomer), /tests/);
+});
+
 test("dry runs still need room for checks but never lock a branch or jump ahead", () => {
   const real = describeJob("real", ["kit", "pr", "--base", "dev"], {});
   for (const flags of [[], ["--release", "--base", "main"]]) {
@@ -388,6 +403,20 @@ linuxTest("a script that calls kit pr waits for the destination without queuing 
   assert.equal(queue.list().length, 0);
 });
 
+linuxTest("a dry run inside a script leaves the branch free for a real landing", async t => {
+  const f = commandFixture(t);
+  const commands = join(f.root, "commands");
+  mkdirSync(commands);
+  writeFileSync(join(commands, "pr"), '#!/bin/sh\n# kit: check a project\ncat "$XDG_STATE_HOME/agent-kit/queue.json" > during\n', { mode: 0o755 });
+  f.run("go", "first", "--", "bash", "-c", `KIT_COMMANDS_DIR="${commands}" "${kit}" pr --dry-run`);
+  await until(() => existsSync(join(f.jobs, "first", "exit")));
+  const { jobs } = JSON.parse(readFileSync(join(f.root, "during"), "utf8"));
+  assert.equal(jobs[0].dryRun, true);
+  assert.equal(jobs[0].land, null);
+  assert.equal(jobs[0].need, 6);
+  assert.equal(held({}, jobs, { ...normal, project: jobs[0].project, land: "dev" }), null);
+});
+
 linuxTest("killing the queue wrapper leaves a foreground command's reservation until the command exits", async t => {
   const f = commandFixture(t);
   const commands = join(f.root, "commands"), ids = join(f.root, "ids");
@@ -584,8 +613,9 @@ linuxTest("a waiting release gets the browser before a running job can take it",
 
 linuxTest("waiting for admission does not consume a scoped job's two-second allowance", async t => {
   const f = commandFixture(t);
-  if (spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "true"], { env: f.env }).status !== 0)
-    return t.skip("needs user systemd");
+  if (spawnSync("systemd-run", ["--user", "--scope", "--quiet", "--collect", "--slice=app-kitjobs.slice",
+    "-p", "MemoryMax=1G", "-p", "MemorySwapMax=0", "true"], { env: f.env }).status !== 0)
+    return t.skip("needs user systemd with memory limits");
   Object.assign(f.env, { KIT_BG_SCOPE: undefined, KIT_BG_MEMORY_MAX: "1G" });
   const queue = queueFor(f.env, () => roomy);
   const a = await queue.enter({ ...normal, folder: f.root });

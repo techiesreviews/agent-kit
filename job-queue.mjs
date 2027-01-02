@@ -13,6 +13,8 @@ import { writeAtomic } from "./atomic-write.mjs";
 import { kitJobGroup, kitJobProcess, kitMachineLock, kitMainRoot, kitOwner, kitResult, kitRoot, kitSettings, kitStateDir } from "./kit-lib.mjs";
 
 const minAvailable = MIN_AVAILABLE_MEMORY_BYTES / GiB;
+// The queue uses the fixed limit for this 16-CPU host. Only review checks scale it on other hosts.
+const queueLoadLimit = MAX_LOAD_PER_16_CPUS;
 const sharedLimit = DEFAULT_SHARED_KIT_MEMORY_LIMIT_BYTES / GiB;
 const text = path => readFileSync(path, "utf8");
 const number = (path, pattern) => {
@@ -91,30 +93,39 @@ export function admission(job, jobs, room) {
   if (!job.paused) {
     const release = ahead.find(j => j.release);
     if (release && release !== job) {
-      // A stream of small starts must not spend the room a waiting release needs.
-      // A landing, browser or folder conflict must finish first. Reserve the room
-      // the release needs after those jobs finish, leaving the rest for other projects.
-      const after = { ...room };
-      const remaining = active.filter(j => {
-        // A temporary browser claim can end while the rest of the job keeps running.
-        if (!j.browser && j.folder !== release.folder && !(j.land && j.project === release.project)) return true;
-        after.available += j.used || 0;
-        after.anon = Math.max(0, after.anon - ((j.used || 0) - (j.outside || 0)));
-        return false;
-      });
       const folderBusy = ahead.some(j => j !== release && j.paused && j.folder === release.folder);
       if (job.browser || job.release || job.quiet || job.land && job.project === release.project
-        || (!folderBusy && !blocked(release, active, room)) || roomProblem([...remaining, job, release], after))
+        || (!folderBusy && !blocked(release, active, room)) || !leavesRoom(release, job, active, room))
         return `release ${release.name} goes first`;
     }
-    // A shell waiting to start a larger suite keeps first claim on the extra memory.
-    const larger = ahead.find(j => j.paused && !j.release);
-    if (larger && !job.release && roomProblem([...active, larger, job], room))
-      return `${larger.name} is waiting for room to continue`;
+    // Each paused suite must fit on its turn. They need not all fit at once.
+    if (!job.release) for (const waiting of ahead) {
+      if (waiting.paused && !waiting.release && (sameBranch(waiting, job) || !leavesRoom(waiting, job, active, room)))
+        return `${waiting.name} is waiting for room to continue`;
+    }
     const next = !release && ahead.find(j => j.quiet);
     if (next && next !== job) return `a quiet measurement by ${next.name} goes first`;
   }
   return blocked(job, active, room);
+}
+
+function sameBranch(a, b) {
+  return a.land && b.land && a.project === b.project && (a.release || b.release || a.land === b.land);
+}
+
+// A job blocking the folder, branch or browser must finish before the waiting job
+// can start. Count the memory it will return. A temporary browser claim can end
+// while its job is still running, so that job stays in the forecast.
+function leavesRoom(waiting, newcomer, active, room) {
+  const after = { ...room };
+  const remaining = active.filter(j => {
+    const browser = j.browser && (waiting.browser || waiting.release);
+    if (!browser && j.folder !== waiting.folder && !sameBranch(waiting, j)) return true;
+    after.available += j.used || 0;
+    after.anon = Math.max(0, after.anon - ((j.used || 0) - (j.outside || 0)));
+    return false;
+  });
+  return !roomProblem([...remaining, newcomer, waiting], after);
 }
 
 function blocked(job, active, room, skipBrowser = false) {
@@ -123,9 +134,9 @@ function blocked(job, active, room, skipBrowser = false) {
   if (job.quiet && busy) return `a quiet measurement is waiting for ${busy.name} to finish`;
   for (const other of active) {
     if (other.folder === job.folder) return `${other.name} is using this folder`;
-    if (job.land && job.project === other.project && other.land) {
+    if (sameBranch(job, other)) {
       if (other.release) return `release ${other.name} has frozen the landing branch`;
-      if (job.release || job.land === other.land) return `${other.name} is landing on ${other.land}`;
+      return `${other.name} is landing on ${other.land}`;
     }
     if (!skipBrowser && (job.browser || job.release) && (usesBrowser(other) || other.release && !other.checked))
       return `${other.name} has reserved the browser`;
@@ -135,7 +146,7 @@ function blocked(job, active, room, skipBrowser = false) {
 
 function roomProblem(jobs, room) {
   if (room.some >= MAX_PRESSURE_SOME_AVG60) return `memory pressure is at least ${MAX_PRESSURE_SOME_AVG60}`;
-  if (room.load >= MAX_LOAD_PER_16_CPUS) return `one-minute load is at least ${MAX_LOAD_PER_16_CPUS}`;
+  if (room.load >= queueLoadLimit) return `one-minute load is at least ${queueLoadLimit}`;
   // Available memory and slice anon already count what each job is using now.
   let growth = 0, outside = 0;
   for (const j of jobs) {
@@ -448,7 +459,8 @@ export function queueFor(env = process.env, sample = machineRoom) {
             if (other) {
               job.browserWait = { id, pid, started, target: other.id };
               job.waitSince ||= Date.now();
-              job.reason = `${other.release ? "release " : ""}${other.name} is using the browser`;
+              job.reason = other.release ? `release ${other.name} ${other.running ? "has reserved" : "goes first with"} the browser`
+                : `${other.name} is using the browser`;
               return job.reason;
             }
             clearBrowserWait(job);
