@@ -126,10 +126,14 @@ export function admission(job, jobs, room, skipBrowser = false) {
     // A stream of small jobs must eventually leave space for a full suite.
     // Use queue order to break ties, so two old jobs never wait for each other.
     if (!job.release && !job.quiet) {
-      const oldest = ahead.find(j => !j.paused && !j.release && !j.quiet);
+      // Do not idle the queue for a suite that cannot fit even after all
+      // running jobs give their memory back.
+      const freed = active.reduce((sum, j) => sum + (j.used || 0), 0);
+      const idle = { ...room, available: room.available + freed, anon: Math.max(0, room.anon - freed) };
+      const oldest = ahead.find(j => !j.paused && !j.release && !j.quiet && !roomProblem([j], idle));
       if (oldest && oldest !== job && Date.now() - oldest.since >= protectAfterMs
         && (holdsFolder(oldest, job.folder) || sameBranch(oldest, job) || oldest.browser && job.browser
-          || !leavesRoom(oldest, job, active, room))) return `${oldest.name} has waited two minutes and goes first`;
+          || !leavesRoom(oldest, job, active, room))) return `${oldest.name} has waited at least two minutes and goes first`;
     }
   }
   return blocked(job, active, room, skipBrowser);
